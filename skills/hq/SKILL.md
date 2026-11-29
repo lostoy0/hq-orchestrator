@@ -106,6 +106,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
   - **gemini**：系统提示表明是 Gemini CLI，或工具列表里有 `activate_skill`、`run_shell_command`，或存在 `.gemini/`、`~/.gemini/`。读 `references/hosts/gemini.md`（子代理同步执行、与主会话共用工作区，改代码任务要先建 worktree）。
   - **cursor / other**（Cursor 及其他支持 SKILL.md 的工具）：读 `references/hosts/generic.md`，按其识别表记 host；有 shell 且 `worker_clis` 允许时用 W，否则用降级模式。
   - 识别后读对应的 `references/hosts/<host>.md`，按其能力表使用下面的抽象能力。
+- **CI 触发规则**（`ci.prefer: local` 时）：读项目工作流（如 `.github/workflows/`）的 `on:` 触发规则，填进 PLAYBOOK `ci.push_triggers`（schedule 定时也记）。发现 push/pull_request/schedule 自动触发时，首次汇报里告诉用户费用影响，建议改成只手动触发（`workflow_dispatch`）；改工作流需用户授权。
 - **我在哪**：宿主文档说明怎样判断云端会话还是本地；只有云端会话通常才有 remote_workers 和 local_machine。
 - **有哪些派发通道**（通用规则见 `references/runtimes.md`，具体调用见宿主文档）：
   - **A 进程内子代理**：spawn_worker 的进程内形式，可设模型、思考深度、worktree 隔离、后台运行。
@@ -173,6 +174,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 - 用 spawn_worker 派发（具体调用见宿主文档）。分支：每个改代码的任务用独立分支 `hq/<任务id>`。A、W 用 worktree 隔离；B 指定产出分支 `hq/<id>`，基于已推送的基线。
 - **派 worktree 任务前**：确认宿主的 worktree 目录（见宿主文档；W 见 `cli-worker.sh`）已被 git 忽略（`git check-ignore -q <目录>/x`），没有就写进 `.git/info/exclude`。否则临时目录会显示成未跟踪文件，可能触发 hook 或被误提交。合并后用 `git worktree remove` 清理，并删掉临时分支。
 - 降级模式不派发：主会话按同一份说明亲自做，同样遵守归属文件和验证级别。
+- create_session 一类调用返回超时或无结果时，先列出子会话确认是否已创建，再决定是否重派，避免同一任务被派两次（两个会话写同一分支）。
 - 派发后立即在台账记下：通道、模型、深度、worker id、分支、开始时间、预计时长。
 
 ## 第 7 步：监控与动态调档
@@ -219,10 +221,16 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 1. **看报告**：必须按模板交付，缺验证证据的视为没完成。完成判定看 `## 交付` 小节标题、其中的 `STATUS: DONE` 和有结果的 `VERIFY:`（或约定的完成文件），用 `scale.py delivered`；正文里出现“交付”两个字（如“交付段待补记”）不算。
 2. **查漂移**：`git fetch origin hq/<id>`，`git diff --stat`，确认没越出归属文件。只有 high 级任务才由主会话逐个复跑验收命令。
 3. **独立审核**（high 级，或 T3 及以上，或改动超过约 300 行；辅助执行者的产出超过约 150 行）：另派只读审核子代理，只给代码和验收标准，不给实现者的结论。审核发现的每个问题记进审核任务的 `found_issues`（标严重度和引入它的来源任务），汇总时计到来源任务头上（来源任务的 `issues.integration` 不再重复记）；只做了部分验证（如只核对文档、没实机运行）的，`verify_pass` 记 `"partial"`，不记 `true`。
-4. **归并**：按 DAG 拓扑顺序合进 `hq/integration`，全部合入后主会话统一跑一次全量测试（有 e2e 的也在这时跑）。**分片任务**改为：每次巡检把这一轮所有已交付的分片作为一组（`scale.py merge-group`：推迟文件重叠、依赖未完成、改了别人归属文件的），合入后一次校验（类型检查 + 各片改动并集的关联测试）；全量测试只在一批全部合入后、推主干前、CI 要求的节点跑（PLAYBOOK 可选“每 N 片”）；一起校验失败时用 `scale.py locate` 定位到具体分片，只回退或修复那一片。汇报写清这组合入了哪些、跑了哪些校验、为什么跑或没跑全量。小冲突自己解决，大冲突派子任务。规则见 `references/scale-out.md` 第 5、6 节。
+4. **归并**：普通任务也按组，按 DAG 拓扑顺序合进 `hq/integration`（分片任务用 `scale.py merge-group` 取这一组）：
+   - doc 级与配置/数字类小改动（改枚举、改超时数字）：看 diff + 机械检查即合，不跑测试。
+   - 普通代码：每次巡检把已交付的攒成一组合入，合完统一跑一次受影响部分的校验（分片任务：类型检查 + 各片改动并集的关联测试）。
+   - high 级（数据、安全、资金、迁移）：合入前仍逐条复跑验收并另派独立审核。
+   - **全量测试只在一组合完、推主干前、发版前、CI 要求的节点跑**（PLAYBOOK 可选“每 N 片”），不按任务各跑一次；e2e 也在这时跑。一起校验失败时用 `scale.py locate` 定位到具体分片，只回退或修复那一片。
+   - 推送按 `ci.push_policy`：只改记录类文件可直接推，代码改动攒批推。`ci.prefer: local` 时不手动触发 workflow，不为跑 CI 推额外分支或开 PR，检查用项目本地脚本跑。
+   - 汇报写清这组合入了哪些、跑了哪些校验、为什么跑或没跑全量。小冲突自己解决，大冲突派子任务。规则见 `references/scale-out.md` 第 5、6 节。
 5. **收尾**：通过的标 `DONE`，按宿主文档归档或停止 worker（B 归档会话，W 用 `cli-worker.sh stop`），worktree 按第 6 步清理。不通过的按 `calibration.md` 的失败规则处理。
    - **远程 `hq/*` 分支**：确认已完全合入（`git merge-base --is-ancestor origin/hq/<id> <目标分支>`）后再删。有的宿主可能不允许删除远程分支（如云端会话报 `unexpected disconnect` 或 `remote end hung up`），试一次就停，不要反复重试或绕路，把没删掉的分支列进汇报，交给用户删除。
-6. 合入默认分支、开 PR：按 PLAYBOOK“授权”区的 `merge_default`、`open_pr`，默认 `ask`。
+6. 合入哪个分支、开 PR：按 PLAYBOOK“授权”区的 `merge_default`、`open_pr`，默认 `ask`；`merge_default: hq` 时主会话按安排决定合到哪个分支（含 main），`open_pr: never` 时不开 PR。
 
 ## 第 9 步：记录数据与小结
 
@@ -262,8 +270,9 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 **被权限检查拒绝的操作**：主会话和子会话都不得重试，也不得换一种方式绕过（换命令、换工具、换通道都算），一律记进“待问用户”交给用户决定。说明里要把这条写给子会话。
 
 **授权配置**（写在 `.hq/PLAYBOOK.md` 的“授权”区）：
-- `merge_default: auto-if-gates-pass | ask`（默认 `ask`）：质量门槛通过后是否自动合入默认分支。
-- `open_pr: auto | ask`（默认 `ask`）。
+- `merge_default: auto-if-gates-pass | ask | hq`（默认 `ask`）：`auto-if-gates-pass` 质量门槛通过后自动合入默认分支；`hq` 主会话按安排决定合到哪个分支（含 main，不开 PR）。
+- `open_pr: auto | ask | never`（默认 `ask`）。
+- `ci`：`prefer: local | github`（默认 `local`）、`push_triggers`、`push_policy`，见第 1 步和第 8 步。
 - `budget_usd: <数额>`：单次运行的花费上限，超出前按停止条件 2 处理。
 - `remote_concurrency: <数>`（默认 4）：远程子会话（B 通道）同时运行的上限；本地槽位仍按第 5 步的资源检查。调高前确认审核和归并跟得上，否则任务会堆在审核环节。
 - `max_subtasks: <数>`（默认 12）：单批最多派多少个子任务。按计划清单整版推进（`--backlog`）时可以设成该版本的任务数。
