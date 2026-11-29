@@ -28,7 +28,7 @@
   - `SKILL.md`：第 1 步新增“CI 触发规则”（读工作流 `on:`，发现 push/pull_request/schedule 自动触发就在首次汇报告知费用影响并建议改成只手动触发，改工作流需授权）；第 6 步加“create_session 超时先列出子会话确认再决定是否重派”；第 8 步第 4 条改为普通任务也按组归并（doc 与小改动看 diff 即合，普通代码攒组后统一校验，high 级仍逐条复跑并独立审核，全量只在一组合完、推主干前、发版前跑），推送按 `ci.push_policy`，`ci.prefer: local` 时不手动触发 workflow、不为跑 CI 推额外分支或开 PR；第 6 条与授权配置同步 `hq`、`never`。
   - `references/brief-template.md`：验证级别必填，默认写入“只跑受影响部分、不跑全量、不触发 GitHub Actions、不开 PR”。
   - `references/hosts/*.md` 无与此冲突的说法，未改。
-  - 净增约 26 行（SKILL.md +9、playbook-template +4、brief-template +0、CHANGELOG 另计）：`ci` 段和 CI 触发规则是全新规则，归并一条改写原有“分片任务改为”的内容而非追加。
+  - 净增约 13 行（skills 下 +21 −8，不含 CHANGELOG）：`ci` 段和 CI 触发规则是全新规则，归并一条改写原有“分片任务改为”的内容而非追加。
 - **原因/假设**：一次常驻运行里，几个很小的改动（改枚举、改超时数字）各自单独跑约 40 分钟全量，子会话也自己跑全量；工作流用 push/pull_request/schedule 自动触发，Actions 按量计费，插件不知道这点；还出现过一次重复派发（两个会话写同一分支）。原先“攒组合入”只写在分片任务里。没有运行数据，所以只改文字规则、不加脚本。预期每个合入任务摊到的全量次数下降，不再产生 Actions 费用和重复派发。
 - **验收指标**：每个合入任务平均摊到的全量测试次数 ≤ 0.5；`ci.prefer: local` 时每批手动触发的 Actions 次数 = 0；重复派发次数 = 0。
 - **验收判定**：暂无（metrics.py 尚未记录这三项，先人工从运行记录核对）
