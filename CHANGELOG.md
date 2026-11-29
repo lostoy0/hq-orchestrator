@@ -22,6 +22,8 @@
 
 ## 未发布
 
+## v0.11.1（2026-11-29）
+
 ### 本地优先的检查与合入：不为小改动各跑一次全量，不触发 GitHub Actions
 - **改动**：
   - `references/playbook-template.md`：授权区新增 `ci` 段（`prefer: local | github` 默认 local、`push_triggers`、`push_policy`）；`merge_default` 可取 `hq`（主会话按安排决定合到哪个分支，含 main，不开 PR），`open_pr` 可取 `never`。
