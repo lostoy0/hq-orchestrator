@@ -22,6 +22,20 @@
 
 ## 未发布
 
+## v0.11.2（2026-11-30）
+
+### 复盘数据口径：一次通过率只算已审核任务，关键字段覆盖率不足时报“数据不足”
+- **改动**：
+  - `scripts/metrics.py`：一次通过率的分母改为有 `review_outcome` 的任务（`reviewed_n`），没有审核结论的单列“未审核”（`unreviewed_n`），其中 `verify_pass` 为真、`attempts` ≤ 1 的另列“已验证未审核”（`verified_unreviewed_n`）；3a–3d 加这两列，各表备注写“未审核 N 条”；适用于按档位/模型/宿主/辅助、计划、版本、规则标记、打分维度的全部一次通过率，以及“一次通过率 < 60%”、降档、规则 9/11 信号和 `--check-changelog` 的样本量。
+  - `scripts/metrics.py`：1b 字段覆盖率先列 8 个关键字段（tier、model、effort、kind、verify_level、verify_evidence、issues、review_outcome；新增 model、effort、kind、verify_evidence 的统计）。关键字段覆盖率 < 50% 时，质量门槛表对应列写“数据不足”而不是 0%，备注写明字段和覆盖率；依赖它的信号不进第 7 节（JSON 移到 `suppressed_signals`），第 7 节末尾提示条数和字段。总览单列“有 task 行但没有 run 行的 run”（`overview.runs_without_run_record`）。
+  - `references/metrics-schema.md`：同步上述口径。`SKILL.md` 第 9 步：审核、集成、修复任务也各写一条 task 行，每批收尾必须写 run 行，写完用 metrics.py 确认关键字段覆盖率（原行改写，行数不变，307 行）。
+  - 测试：新增 `tests/test_metrics_review_coverage.py`（21 项）；`test_metrics_quality.py` 里 4 个“稀疏信号仍保留”的用例改为断言不输出。
+- **原因/假设**：opc-forge 复盘（2026-11-26，4 次运行、约 130 条任务记录）审核覆盖率约 22%，未审核任务被算成未通过，所有档位都报“一次通过率 < 60%”的假信号；首轮复盘时 issues、verify_evidence 覆盖率为 0%，约 35 个任务没有记录，报告却显示 0% 而不是“没有数据”。预期改后不再出现因缺审核结论造成的整列低通过率，低覆盖时明确显示“数据不足”，并促使主会话补全记录。
+- **验收指标**：下次复盘关键字段覆盖率 ≥ 90%；报告中不再出现由缺少审核结论造成的整列低通过率（人工核对 3a/3b 的“未审核”列与第 7 节）；低覆盖时报告显示“数据不足”。
+- **验收判定**：`coverage.fields.issues.rate >= 0.9 n>=20`；`coverage.fields.verify_evidence.rate >= 0.9 n>=20`；`coverage.fields.review_outcome.rate >= 0.9 n>=20`
+- **状态**：待验证
+- **复盘报告**：opc-forge 复盘（2026-11-26，报告在该项目 `.hq/retro/` 下，不在本仓库）
+
 ## v0.11.1（2026-11-29）
 
 ### 本地优先的检查与合入：不为小改动各跑一次全量，不触发 GitHub Actions

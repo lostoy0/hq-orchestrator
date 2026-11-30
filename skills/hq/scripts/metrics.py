@@ -21,6 +21,7 @@ import sys
 from datetime import datetime, timezone
 
 MIN_N = 3
+REVIEW_OUTCOMES = ("pass", "pass_with_fixes", "rework", "failed")
 TIER_ORDER = ["T0", "T1", "T2", "T3", "T4"]
 
 
@@ -174,6 +175,25 @@ def first_pass(t):
     return t.get("attempts") == 1 and t.get("review_outcome") in ("pass", "pass_with_fixes")
 
 
+def reviewed(t):
+    return t.get("review_outcome") in REVIEW_OUTCOMES
+
+
+def verified_unreviewed(t):
+    """No review outcome, but verified: verify_pass true and attempts <= 1 (a numeric attempts is required)."""
+    a = num(t.get("attempts"))
+    return not reviewed(t) and t.get("verify_pass") is True and a is not None and a <= 1
+
+
+def fp_stats(ts):
+    """First-pass rate counted over reviewed tasks only (v0.11.2): tasks without a review_outcome are
+    listed as unreviewed instead of being counted as not passed."""
+    rev = [t for t in ts if reviewed(t)]
+    k = sum(1 for t in rev if first_pass(t))
+    return {"first_pass_rate": rate(k, len(rev)), "first_pass_k": k, "reviewed_n": len(rev),
+            "unreviewed_n": len(ts) - len(rev), "verified_unreviewed_n": sum(1 for t in ts if verified_unreviewed(t))}
+
+
 def issue(t, k):
     i = t.get("issues")
     return cnt(i.get(k)) if isinstance(i, dict) else 0
@@ -249,11 +269,14 @@ def quality(tasks, runs, extra=None, unattributed=0):
         "major_issues": sum(1 for t in tasks if is_major(t, extra)),
         "rework_rate": rate(sum(1 for t in tasks if t.get("review_outcome") in ("rework", "failed")), n),
         "integration_pass_rate": rate(sum(ip), len(ip)),
+        "unreviewed_n": sum(1 for t in tasks if not reviewed(t)),
+        "verified_unreviewed_n": sum(1 for t in tasks if verified_unreviewed(t)),
+        # coverage of the key fields the quality columns are computed from (verify rate, issues, rework rate)
+        "key_coverage": {k: cov_frac(tasks, (k,)) for k in QUALITY_FIELDS},
     }
 
 
 SCORE_DIMS = ("scope", "ambiguity", "context", "risk", "verify")
-REVIEW_OUTCOMES = ("pass", "pass_with_fixes", "rework", "failed")
 VERIFY_LEVELS = ("doc", "code", "high", "e2e")
 IR_TRIGGERS = ("high", "tier", "lines", "assist_lines", "other")
 
@@ -277,7 +300,11 @@ VALID = {
     "tokens": lambda t: num(t.get("tokens")) is not None,
     "cost_usd": lambda t: num(t.get("cost_usd")) is not None,
     "tier": lambda t: t.get("tier") in TIER_ORDER,
+    "model": lambda t: isinstance(t.get("model"), str) and bool(t["model"].strip()),
+    "effort": lambda t: isinstance(t.get("effort"), str) and bool(t["effort"].strip()),
+    "kind": lambda t: isinstance(t.get("kind"), str) and bool(t["kind"].strip()),
     "verify_level": lambda t: t.get("verify_level") in VERIFY_LEVELS,
+    "verify_evidence": lambda t: isinstance(t.get("verify_evidence"), str) and bool(t["verify_evidence"].strip()),
     "verify_pass": lambda t: isinstance(t.get("verify_pass"), bool) or t.get("verify_pass") == "partial",
     "review_outcome": lambda t: t.get("review_outcome") in REVIEW_OUTCOMES,
     "attempts": lambda t: num(t.get("attempts")) is not None,
@@ -286,6 +313,12 @@ VALID = {
     "independent_review": lambda t: ir_rec(t) is not None,
     "review_wait_min": lambda t: num(t.get("review_wait_min")) is not None and t["review_wait_min"] >= 0,
 }
+
+
+# v0.11.2: key fields. Below SPARSE_BELOW coverage, signals that depend on one of them are not output
+# (kept under suppressed_signals) and the quality table shows "数据不足" instead of a rate.
+KEY_FIELDS = ("tier", "model", "effort", "kind", "verify_level", "verify_evidence", "issues", "review_outcome")
+QUALITY_FIELDS = ("verify_evidence", "issues", "review_outcome")
 
 
 def cov_frac(ts, fields):
@@ -298,8 +331,10 @@ def coverage(tasks):
     fields = {}
     for k in VALID:
         c = sum(1 for t in tasks if VALID[k](t))
-        fields[k] = {"n": c, "rate": rate(c, n), "sparse": n > 0 and c / n < SPARSE_BELOW}
-    return {"tasks": n, "fields": fields,
+        # tasks: the denominator, so `coverage.fields.<f>.rate` in a 验收判定 is sized by all tasks, not by n
+        fields[k] = {"n": c, "tasks": n, "rate": rate(c, n), "sparse": n > 0 and c / n < SPARSE_BELOW}
+    return {"tasks": n, "fields": fields, "key_fields": list(KEY_FIELDS),
+            "key_sparse": [k for k in KEY_FIELDS if fields[k]["sparse"]],
             "joint": {"est_min+actual_min": cov_frac(tasks, ("est_min", "actual_min")),
                       "attempts+review_outcome": cov_frac(tasks, ("attempts", "review_outcome"))}}
 
@@ -332,24 +367,26 @@ def group(tasks, keyf, skip=frozenset(), norm=None):
         toks = [num(t.get("tokens")) for t in ts if num(t.get("tokens")) is not None]
         cost = [num(t.get("cost_usd")) for t in ts if num(t.get("cost_usd")) is not None]
         rs = [ratio(t) for t in ts if id(t) not in skip and ratio(t) is not None]
-        fpk = sum(1 for t in ts if first_pass(t))
+        fp = fp_stats(ts)
         low = [t for t in ts if t.get("risk") == "low"]
         low_norm = [norm[id(t)] for t in low if norm.get(id(t)) is not None]
-        lfk = sum(1 for t in low if first_pass(t))
-        out.append({
+        lfp = fp_stats(low)
+        out.append(dict(fp, **{
             "key": k, "n": n, "insufficient": n < MIN_N,
             "cost_n": len(cost), "tokens_n": len(toks),
-            "first_pass_rate": rate(fpk, n), "first_pass_k": fpk, "first_pass_ci": wilson(fpk, n),
-            "low_n": len(low), "low_first_pass_k": lfk, "low_first_pass_rate": rate(lfk, len(low)),
+            "first_pass_ci": wilson(fp["first_pass_k"], fp["reviewed_n"]),
+            "low_n": len(low), "low_reviewed_n": lfp["reviewed_n"], "low_first_pass_k": lfp["first_pass_k"],
+            "low_first_pass_rate": lfp["first_pass_rate"],
             "low_norm_ratio_median": med(low_norm), "low_norm_ratio_n": len(low_norm),
             "cov_time": cov_frac(ts, ("est_min", "actual_min")),
             "cov_first_pass": cov_frac(ts, ("attempts", "review_outcome")),
+            "cov_review": cov_frac(ts, ("review_outcome",)),
             "escalation_rate": rate(sum(1 for t in ts if isinstance(t.get("tier_changes"), list) and t["tier_changes"]), n),
             "handoff_rate": rate(sum(1 for t in ts if cnt(t.get("handoffs")) > 0), n),
             "avg_cost_usd": mean(cost), "avg_tokens": mean(toks),
             "ratio_median": med(rs), "ratio_n": len(rs),
             "ratio_excluded": sum(1 for t in ts if id(t) in skip and ratio(t) is not None),
-        })
+        }))
     return out
 
 
@@ -442,7 +479,7 @@ def plan_accuracy(tasks):
         "under_rate": rate(sum(1 for x in d if x > 0), n),  # plan estimated lower than needed
         "over_rate": rate(sum(1 for x in d if x < 0), n),
         "under_k": sum(1 for x in d if x > 0), "over_k": sum(1 for x in d if x < 0),
-        "first_pass_rate": rate(sum(1 for t in ts if first_pass(t)), n),
+        **{k: v for k, v in fp_stats(ts).items() if k != "first_pass_k"},
     }
 
 
@@ -564,7 +601,8 @@ DOWNGRADE_RATIO = 0.7  # downgrade hint: run-normalized actual/est median of ris
 
 def make_add(out):
     """add(scope, msg, n, prop=(k, n, thr, side), deps=[(field, coverage)]) appends a signal.
-    prop adds confidence/ci (Wilson 95% vs thr); deps adds data='sparse' when a needed field covers < 50%."""
+    prop adds confidence/ci (Wilson 95% vs thr); deps adds data='sparse' when a needed field covers < 50%,
+    and suppressed=True when that field is one of KEY_FIELDS."""
     def add(scope, msg, n, prop=None, deps=()):
         sig = {"scope": scope, "message": msg, "n": n}
         if prop:
@@ -573,8 +611,11 @@ def make_add(out):
                 sig.update(confidence=conf, ci=[ci[0], ci[1]], threshold=prop[2])
         low = [(k, v) for k, v in deps if v is not None and v < SPARSE_BELOW]
         if low:
-            k, v = min(low, key=lambda x: x[1])
+            key = [x for x in low if x[0] in KEY_FIELDS]
+            k, v = min(key or low, key=lambda x: x[1])
             sig.update(data="sparse", data_field=k, data_coverage=v)
+            if key:  # a key field covers < 50%: the signal is not output (build() moves it to suppressed_signals)
+                sig["suppressed"] = True
         out.append(sig)
     return add
 
@@ -585,15 +626,17 @@ def signals(tiers, models, overall_ratio, effs, plan=None, scale=None, cov=None)
     jt = (cov or {}).get("joint", {})
     for label, groups in (("tier", tiers), ("model/effort", models)):
         for g in groups:
-            fp, n, rm = g["first_pass_rate"], g["n"], g["ratio_median"]
+            fp, rn, rm = g["first_pass_rate"], g.get("reviewed_n", g["n"]), g["ratio_median"]
             sc = "%s %s" % (label, g["key"])
-            d_fp = [("attempts+review_outcome", g.get("cov_first_pass"))]
+            d_fp = [("review_outcome", g.get("cov_review")), ("attempts+review_outcome", g.get("cov_first_pass"))]
             d_tm = [("est_min+actual_min", g.get("cov_time"))]
-            if n >= 3 and fp is not None and fp < 0.6:
-                add(sc, "一次通过率 %.0f%% (<60%%)" % (fp * 100), n, prop=(g["first_pass_k"], n, 0.6, "below"), deps=d_fp)
+            # denominator = reviewed tasks only; unreviewed ones are not counted as failures
+            if rn >= 3 and fp is not None and fp < 0.6:
+                add(sc, "一次通过率 %.0f%% (<60%%，已审核 %d 条)" % (fp * 100, rn), rn,
+                    prop=(g["first_pass_k"], rn, 0.6, "below"), deps=d_fp)
             # 降档（v0.3.3）：只看 risk=low 的任务；actual/est 先除以所在 run 全部任务的中位数做归一化，
             # 避免把“整次运行估时偏保守”读成“档位过高”。1e-9：恰好 0.7 的浮点误差不算触发
-            ln, lk, lnn, lrm = g["low_n"], g["low_first_pass_k"], g["low_norm_ratio_n"], g["low_norm_ratio_median"]
+            ln, lk, lnn, lrm = g.get("low_reviewed_n", g["low_n"]), g["low_first_pass_k"], g["low_norm_ratio_n"], g["low_norm_ratio_median"]
             if lnn >= 5 and ln and lk == ln and lrm is not None and lrm < DOWNGRADE_RATIO - 1e-9:
                 add(sc, "risk=low 任务一次通过率 100%%，归一化 actual/est 中位数 %.2f (<0.7)，可能存在降档空间" % lrm, ln,
                     prop=(lk, ln, FULL_PASS_FLOOR, "above"), deps=d_fp + d_tm)
@@ -686,7 +729,7 @@ def by_version(runs, extra=None, skip=frozenset()):
         rr = [ratio(t) for t in ts if id(t) not in skip and ratio(t) is not None]
         cost = [num(t.get("cost_usd")) for t in ts if num(t.get("cost_usd")) is not None]
         rows.append({"key": v, "runs": len(rs), "n": len(ts), "insufficient": len(ts) < MIN_N,
-                     "first_pass_rate": rate(sum(1 for t in ts if first_pass(t)), len(ts)),
+                     **fp_stats(ts),
                      "rework_rate": q["rework_rate"], "drift_rate": q["drift_rate"], "verify_rate": q["verify_rate"],
                      "verify_partial": q["verify_partial"],
                      "escaped_per_task": rate(sum(integ(t, extra) + issue(t, "user") for t in ts), len(ts)),
@@ -749,10 +792,9 @@ def by_flag(tasks):
         ts = g[k]
         n = len(ts)
         cost = [num(t.get("cost_usd")) for t in ts if num(t.get("cost_usd")) is not None]
-        rows.append({"key": k, "n": n, "insufficient": n < MIN_N,
-                     "first_pass_rate": rate(sum(1 for t in ts if first_pass(t)), n),
-                     "first_pass_k": sum(1 for t in ts if first_pass(t)),
+        rows.append({"key": k, "n": n, "insufficient": n < MIN_N, **fp_stats(ts),
                      "cov_first_pass": cov_frac(ts, ("attempts", "review_outcome")),
+                     "cov_review": cov_frac(ts, ("review_outcome",)),
                      "rework_rate": rate(sum(1 for t in ts if t.get("review_outcome") in ("rework", "failed")), n),
                      "escalation_rate": rate(sum(1 for t in ts if isinstance(t.get("tier_changes"), list) and t["tier_changes"]), n),
                      "avg_cost_usd": mean(cost)})
@@ -811,18 +853,19 @@ def recommendations(runs):
             "recommended_total": sum(cnt(x[3].get("recommended_next")) for x in rs)}
 
 
-def fp_dep(g):
-    return ("attempts+review_outcome", g.get("cov_first_pass"))
+def fp_deps(g):
+    return [("review_outcome", g.get("cov_review")), ("attempts+review_outcome", g.get("cov_first_pass"))]
 
 
 def extra_signals(add, flags, levels, rec):
     for g in flags:
-        if g["n"] >= 5 and g["key"].startswith("bias:+1") and g["first_pass_rate"] == 1 and (g["rework_rate"] or 0) == 0:
-            add("flag %s" % g["key"], "规则 9 上调的任务一次通过率 100%%、返工 0：可以小范围实验不上调", g["n"],
-                prop=(g["first_pass_k"], g["n"], FULL_PASS_FLOOR, "above"), deps=[fp_dep(g)])
-        if g["n"] >= 3 and g["key"].startswith("downgrade:") and g["first_pass_rate"] is not None and g["first_pass_rate"] < 0.6:
-            add("flag %s" % g["key"], "规则 11 授权降档的任务一次通过率 %.0f%% (<60%%)：降档代价偏高" % (g["first_pass_rate"] * 100), g["n"],
-                prop=(g["first_pass_k"], g["n"], 0.6, "below"), deps=[fp_dep(g)])
+        rn = g.get("reviewed_n", g["n"])
+        if rn >= 5 and g["key"].startswith("bias:+1") and g["first_pass_rate"] == 1 and (g["rework_rate"] or 0) == 0:
+            add("flag %s" % g["key"], "规则 9 上调的任务一次通过率 100%%、返工 0：可以小范围实验不上调", rn,
+                prop=(g["first_pass_k"], rn, FULL_PASS_FLOOR, "above"), deps=fp_deps(g))
+        if rn >= 3 and g["key"].startswith("downgrade:") and g["first_pass_rate"] is not None and g["first_pass_rate"] < 0.6:
+            add("flag %s" % g["key"], "规则 11 授权降档的任务一次通过率 %.0f%% (<60%%)：降档代价偏高" % (g["first_pass_rate"] * 100), rn,
+                prop=(g["first_pass_k"], rn, 0.6, "below"), deps=fp_deps(g))
     for g in levels:
         d_is = [("issues", g.get("cov_issues"))]
         if g["n"] >= 5 and g["escaped_per_task"] is not None and g["escaped_per_task"] > 0.3:
@@ -845,7 +888,8 @@ AGG = {"median": med, "mean": mean, "max": lambda xs: max(xs) if xs else None,
 SEG_RE = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?:\[(?P<sel>[^\]]+)\])?$")
 # sample size of a selected value: the count that value was computed from, else the row's own size
 N_FIELD = {"ratio_median": "ratio_n", "avg_cost_usd": "cost_n", "avg_tokens": "tokens_n", "cost_per_est_min": "cost_n",
-           "low_norm_ratio_median": "low_norm_ratio_n", "low_first_pass_rate": "low_n",
+           "low_norm_ratio_median": "low_norm_ratio_n", "low_first_pass_rate": "low_reviewed_n",
+           "first_pass_rate": "reviewed_n", "rate": "tasks",
            "unit_est_error_median": "unit_est_n", "unit_est_bias_median": "unit_est_n",
            "wait_median": "wait_n", "wait_max": "wait_n", "acceptance_rate": "offered"}
 N_KEYS = ("n", "tasks", "shards", "offered")
@@ -1076,9 +1120,9 @@ def by_score(tasks):
             if not ts:
                 continue
             n = len(ts)
-            fk, ek = sum(1 for t in ts if first_pass(t)), sum(1 for t in ts if esc(t))
-            rows.append({"value": v, "n": n, "insufficient": n < MIN_N,
-                         "first_pass_rate": rate(fk, n), "first_pass_k": fk, "first_pass_ci": wilson(fk, n),
+            fp, ek = fp_stats(ts), sum(1 for t in ts if esc(t))
+            rows.append({"value": v, "n": n, "insufficient": n < MIN_N, **fp,
+                         "first_pass_ci": wilson(fp["first_pass_k"], fp["reviewed_n"]),
                          "escalation_rate": rate(ek, n), "escalation_k": ek, "escalation_ci": wilson(ek, n)})
         if rows:
             out[d] = rows
@@ -1167,9 +1211,13 @@ def build(runs, corrupt):
     extra_signals(add, flags, levels, rec)
     bs, ir = by_score(tasks), independent_review(tasks)
     quality_signals(add, bs, ir, effs, cov)
+    suppressed = [s for s in sig if s.get("suppressed")]
+    sig = [s for s in sig if not s.get("suppressed")]
     return {
         "overview": {"runs": len(ids), "tasks": len(tasks), "corrupt_lines": corrupt,
                      "missing_task_records": sum(miss) if miss else None,
+                     # runs with task records but no run record (the batch was not closed with a run line)
+                     "runs_without_run_record": [i for i in ids if runs[i]["run"] is None and runs[i]["tasks"]],
                      "time_from": min(stamps)[1] if stamps else None, "time_to": max(stamps)[1] if stamps else None},
         "quality": {"overall": quality(tasks, rr, extra, sum(unattr.values())),
                     "per_run": [dict(quality(runs[i]["tasks"], [runs[i]["run"] or {}], extra, unattr[i]), run_id=i)
@@ -1186,7 +1234,7 @@ def build(runs, corrupt):
         "scale_out": sc,
         "coverage": cov, "by_score": bs, "independent_review": ir,
         "by_version": by_version(runs, extra, skip), "by_flag": flags, "by_verify_level": levels, "recommendations": rec,
-        "signals": sig,
+        "signals": sig, "suppressed_signals": suppressed,
     }
 
 
@@ -1221,21 +1269,31 @@ def sig_notes(s):
     return out
 
 
+def note(g):
+    """备注 of a row with a first-pass rate: sample size and how many tasks had no review outcome."""
+    return "；".join(x for x in ("样本不足" if g.get("insufficient") else "",
+                                 "未审核 %d 条" % g["unreviewed_n"] if g.get("unreviewed_n") else "") if x)
+
+
 def render_md(rep):
     o = rep["overview"]
     L = ["# HQ 指标报告 (schema v1)", "", "## 1. 总览", ""]
     L += table(["run 数", "task 数", "损坏行数", "缺记录任务数", "时间范围"],
                [[o["runs"], o["tasks"], o["corrupt_lines"], f(o["missing_task_records"], "d"),
                  "%s ~ %s" % (o["time_from"] or "-", o["time_to"] or "-")]])
+    orphan = o.get("runs_without_run_record") or []
+    if orphan:
+        L += ["", "- 有 task 行但没有 run 行的 run（%d 个）：%s。这些批次收尾时没写 run 行，wall_min、integration_pass 等 run 级指标缺失。"
+              % (len(orphan), ", ".join(orphan))]
     cv = rep.get("coverage")
     if cv:
-        names = {"est_min": "est_min", "actual_min": "actual_min", "tokens": "tokens", "cost_usd": "cost_usd", "tier": "tier",
-                 "verify_level": "verify_level", "verify_pass": "verify_pass", "review_outcome": "review_outcome",
-                 "attempts": "attempts", "issues": "issues", "score": "score（新）",
-                 "independent_review": "independent_review（新）", "review_wait_min": "review_wait_min（新）"}
-        L += ["", "## 1b. 字段覆盖率（有有效值的任务占比；< 50% 时依赖该字段的信号标“数据不足”）", ""]
-        L += table(["字段", "有值任务数", "覆盖率", "备注"],
-                   [[names.get(k, k), v["n"], f(v["rate"], "p"), "数据不足" if v["sparse"] else ""] for k, v in cv["fields"].items()])
+        keys = cv.get("key_fields") or []
+        order = [k for k in keys if k in cv["fields"]] + [k for k in cv["fields"] if k not in keys]
+        L += ["", "## 1b. 字段覆盖率（有有效值的任务占比；关键字段 < 50% 时，质量门槛表对应列写“数据不足”，"
+              "第 7 节不输出依赖它的信号；其他字段 < 50% 时信号标“数据不足”）", ""]
+        L += table(["字段", "关键字段", "有值任务数", "覆盖率", "备注"],
+                   [[k, "是" if k in keys else "", cv["fields"][k]["n"], f(cv["fields"][k]["rate"], "p"),
+                     "数据不足" if cv["fields"][k]["sparse"] else ""] for k in order])
     L += ["", "## 2. 质量门槛", ""]
     qo = rep["quality"]["overall"]
     # v0.3.3 columns appear only when the data has them, so old reports look the same
@@ -1244,12 +1302,20 @@ def render_md(rep):
           + ["问题/任务 review", "integration（含审核归因）" if show_attr else "integration"]
           + (["审核归因数", "未归因数"] if show_attr else []) + ["user", "major 数", "返工率", "合并通过率", "备注"])
     def qrow(name, q):
-        return ([name, q["n"], f(q["drift_rate"], "p"), f(q["verify_rate"], "p")]
+        kc = q.get("key_coverage") or {}
+        low = [k for k in QUALITY_FIELDS if kc.get(k) is not None and kc[k] < SPARSE_BELOW]
+        # a rate from a field present in < 50% is not shown; integration that includes review-attributed
+        # found_issues has a second data source and stays visible
+        g = lambda field, v: "数据不足" if field in low else v
+        note = ["样本不足" if q["insufficient"] else "",
+                "数据不足：" + "、".join("%s %.0f%%" % (k, kc[k] * 100) for k in low) if low else "",
+                "未审核 %d 条" % q["unreviewed_n"] if q.get("unreviewed_n") else ""]
+        return ([name, q["n"], f(q["drift_rate"], "p"), g("verify_evidence", f(q["verify_rate"], "p"))]
                 + ([q["verify_partial"]] if show_partial else [])
-                + [f(q["avg_issues_review"]), f(q["avg_issues_integration"])]
+                + [g("issues", f(q["avg_issues_review"])), (f(q["avg_issues_integration"]) if q["attributed_issues"] else g("issues", f(q["avg_issues_integration"])))]
                 + ([q["attributed_issues"], q["unattributed_found_issues"]] if show_attr else [])
-                + [f(q["avg_issues_user"]), q["major_issues"], f(q["rework_rate"], "p"),
-                   f(q["integration_pass_rate"], "p"), "样本不足" if q["insufficient"] else ""])
+                + [g("issues", f(q["avg_issues_user"])), q["major_issues"], g("review_outcome", f(q["rework_rate"], "p")),
+                   f(q["integration_pass_rate"], "p"), "；".join(x for x in note if x)])
     L += table(qh, [qrow("总体", qo)] + [qrow(q["run_id"], q) for q in rep["quality"]["per_run"]])
     if show_partial:
         L += ["", "验证到位率只算 verify_pass=true；partial（只做了部分验证，如只核对文档、未实机运行）单列，不算到位。"]
@@ -1257,18 +1323,23 @@ def render_md(rep):
         L += ["", "integration 含审核任务 found_issues 归到来源任务（同一 run 的 origin_task_id）的问题，不计入审核任务自己；"
               "被归因了 major 问题的来源任务计入 major 数；未归因数是 origin_task_id 缺失、不在本 run 或指向审核任务自己的问题。"
               "若审核任务的 found_issues 和来源任务自己的 issues.integration 都记了同一问题，会重复计数；按约定只记在审核任务里。"]
-    gh = ["分组", "n", "有值数 cost/tokens/ratio", "一次通过率", "升档率", "交接率", "平均 cost_usd", "平均 tokens",
+    gh = ["分组", "n", "有值数 cost/tokens/ratio", "一次通过率", "未审核", "已验证未审核", "升档率", "交接率", "平均 cost_usd", "平均 tokens",
           "actual/est 中位数", "备注"]
     def grow(g):
-        return [g["key"], g["n"], "%d/%d/%d" % (g["cost_n"], g["tokens_n"], g["ratio_n"]), f(g["first_pass_rate"], "p"), f(g["escalation_rate"], "p"), f(g["handoff_rate"], "p"),
+        return [g["key"], g["n"], "%d/%d/%d" % (g["cost_n"], g["tokens_n"], g["ratio_n"]),
+                f(g["first_pass_rate"], "p") if g["reviewed_n"] else "未审核", g["unreviewed_n"], g["verified_unreviewed_n"],
+                f(g["escalation_rate"], "p"), f(g["handoff_rate"], "p"),
                 f(g["avg_cost_usd"]), f(g["avg_tokens"], "d"), f(g["ratio_median"]),
                 "；".join(x for x in ("样本不足" if g["insufficient"] else "",
+                                     "未审核 %d 条" % g["unreviewed_n"] if g["unreviewed_n"] else "",
                                      "用时比排除矛盾 run 的 %d 条" % g["ratio_excluded"] if g["ratio_excluded"] else "") if x)]
     gh2 = gh[:4] + ["一次通过率 95% 区间"] + gh[4:]
     def grow2(g):
         r = grow(g)
         return r[:4] + [ci_s(g.get("first_pass_ci"))] + r[4:]
-    L += ["", "有值数：平均 cost_usd / 平均 tokens / actual/est 中位数实际用到的任务数；n 大而有值数小时均值不可靠。"]
+    L += ["", "有值数：平均 cost_usd / 平均 tokens / actual/est 中位数实际用到的任务数；n 大而有值数小时均值不可靠。",
+          "", "一次通过率只算有 review_outcome 的任务（attempts=1 且审核通过 ÷ 已审核数）；没有审核结论的单列为“未审核”，"
+          "其中 verify_pass 为 true、attempts ≤ 1 的另列“已验证未审核”。全组都未审核时一次通过率写“未审核”。"]
     L += ["", "## 3a. 按档位", ""] + table(gh2, [grow2(g) for g in rep["by_tier"]])
     L += ["", "## 3b. 按模型/思考深度", ""] + table(gh2, [grow2(g) for g in rep["by_model"]])
     L += ["", "## 3c. 按宿主/通道", ""] + table(gh, [grow(g) for g in rep["by_host_channel"]])
@@ -1279,14 +1350,14 @@ def render_md(rep):
         L += ["", "## 3e. 计划预估档位 vs 实际（按计划执行的任务，plan_tier）", ""] + table(
             ["n", "一致", "预估偏低", "预估偏高", "一次通过率", "备注"],
             [[p["n"], f(p["same_rate"], "p"), f(p["under_rate"], "p"), f(p["over_rate"], "p"),
-              f(p["first_pass_rate"], "p"), "样本不足" if p["insufficient"] else ""]])
+              f(p["first_pass_rate"], "p"), note(p)]])
     if any(g["key"] != "unknown" for g in rep["by_version"]):
         vh = ["版本", "run 数", "task 数", "一次通过率", "返工率", "漂移率", "验证到位率", "漏网问题/任务", "actual/est 中位数", "平均 cost_usd", "备注"]
         L += ["", "## 3f. 按插件版本（运行时生效的版本：plugin_version_at_start，解析不出时用 plugin_version；"
               "--since-version / --before-version 可只看一段）", ""] + table(vh, [
             [g["key"], g["runs"], g["n"], f(g["first_pass_rate"], "p"), f(g["rework_rate"], "p"), f(g["drift_rate"], "p"),
              f(g["verify_rate"], "p"), f(g["escaped_per_task"]), f(g["ratio_median"]), f(g["avg_cost_usd"]),
-             "样本不足" if g["insufficient"] else ""] for g in rep["by_version"]])
+             note(g)] for g in rep["by_version"]])
     if any(g["key"] != "unknown" for g in rep["by_verify_level"]):
         L += ["", "## 3g. 按验证级别（漏网 = 合并或用户环节才发现的问题）", ""] + table(
             ["级别", "n", "验证到位率", "漏到合并/任务", "漏到用户/任务", "漏网 major", "返工率", "备注"],
@@ -1296,12 +1367,12 @@ def render_md(rep):
         L += ["", "## 3h. 按规则标记（flags；旧数据从 notes 识别）", ""] + table(
             ["标记", "n", "一次通过率", "返工率", "升档率", "平均 cost_usd", "备注"],
             [[g["key"], g["n"], f(g["first_pass_rate"], "p"), f(g["rework_rate"], "p"), f(g["escalation_rate"], "p"),
-              f(g["avg_cost_usd"]), "样本不足" if g["insufficient"] else ""] for g in rep["by_flag"]])
+              f(g["avg_cost_usd"]), note(g)] for g in rep["by_flag"]])
     if rep.get("by_score"):
         L += ["", "## 3i. 按打分维度（score 各维 0-2；升档率高说明这一维打分偏低）", ""]
         L += table(["维度", "取值", "n", "一次通过率", "一次通过率 95% 区间", "升档率", "升档率 95% 区间", "备注"],
                    [[d, r["value"], r["n"], f(r["first_pass_rate"], "p"), ci_s(r["first_pass_ci"]), f(r["escalation_rate"], "p"),
-                     ci_s(r["escalation_ci"]), "样本不足" if r["insufficient"] else ""]
+                     ci_s(r["escalation_ci"]), note(r)]
                     for d, rows in rep["by_score"].items() for r in rows])
     L += ["", "## 4. 效率", ""]
     has_wait = any(e.get("wait_n") for e in rep["efficiency"])
@@ -1352,6 +1423,10 @@ def render_md(rep):
             L += [""] + ["- [%s/%s] %s" % (x["run_id"] or "-", x["task_id"] or "-", x["desc"] or "-") for x in fu["open_items"]]
     L += ["", "## 7. 信号", ""]
     L += ["- [%s] %s（n=%d）%s" % (s["scope"], s["message"], s["n"], sig_notes(s)) for s in rep["signals"]] or ["- 无"]
+    sup = rep.get("suppressed_signals") or []
+    if sup:
+        fs = sorted({s["data_field"] for s in sup})
+        L += ["", "另有 %d 条信号因关键字段覆盖率 < 50%% 未输出（%s）：先补齐这些字段的记录。" % (len(sup), "、".join(fs))]
     return "\n".join(L) + "\n"
 
 

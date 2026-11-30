@@ -154,11 +154,18 @@ class ConfidenceTest(Base):
 
 
 class SparseDepsTest(Base):
+    @staticmethod
+    def suppressed(rep, scope, text):
+        return [s for s in rep["suppressed_signals"] if s["scope"] == scope and text in s["message"]]
+
     def test_rule11_flag_sparse(self):
-        ts = ([task(i, tier="T2", flags=["downgrade:user_allowed(-1)"], attempts=2, review_outcome="rework") for i in range(2)]
+        # v0.11.2: 3 reviewed failures + 4 unreviewed → review_outcome covers 3/7 < 50%: not output, kept as suppressed
+        ts = ([task(i, tier="T2", flags=["downgrade:user_allowed(-1)"], attempts=2, review_outcome="rework") for i in range(3)]
               + [task(10 + i, tier="T2", flags=["downgrade:user_allowed(-1)"]) for i in range(4)])
-        s = self.sig(self.rep(ts), "flag downgrade:user_allowed(-1)", "规则 11")[0]
-        self.assertEqual((s["data"], s["data_field"]), ("sparse", "attempts+review_outcome"))
+        r = self.rep(ts)
+        self.assertEqual(self.sig(r, "flag downgrade:user_allowed(-1)", "规则 11"), [])
+        s = self.suppressed(r, "flag downgrade:user_allowed(-1)", "规则 11")[0]
+        self.assertEqual((s["data"], s["data_field"], s["n"]), ("sparse", "review_outcome", 3))
         full = [passing(i, flags=["downgrade:user_allowed(-1)"]) for i in range(1)] + \
                [failing(10 + i, flags=["downgrade:user_allowed(-1)"]) for i in range(3)]
         self.assertNotIn("data", self.sig(self.rep(full), "flag downgrade:user_allowed(-1)", "规则 11")[0])
@@ -174,7 +181,9 @@ class SparseDepsTest(Base):
 
     def test_plan_signal_sparse_on_tier(self):
         ts = [passing(i, plan_tier="T1") for i in range(5)] + [task(10 + i, plan_tier="T1") for i in range(6)]
-        s = self.sig(self.rep(ts), "plan", "打分偏低")[0]
+        r = self.rep(ts)
+        self.assertEqual(self.sig(r, "plan", "打分偏低"), [])  # tier is a key field: not output
+        s = self.suppressed(r, "plan", "打分偏低")[0]
         self.assertEqual((s["data"], s["data_field"]), ("sparse", "tier"))
         ok = [passing(i, plan_tier="T1") for i in range(6)]
         self.assertNotIn("data", self.sig(self.rep(ok), "plan", "打分偏低")[0])
@@ -182,7 +191,9 @@ class SparseDepsTest(Base):
     def test_verify_level_escape_sparse_on_issues(self):
         ts = ([task(i, verify_level="code", issues={"integration": 1}) for i in range(2)]
               + [task(10 + i, verify_level="code") for i in range(3)])
-        s = self.sig(self.rep(ts), "verify code", "漏到合并或用户环节")[0]
+        r = self.rep(ts)
+        self.assertEqual(self.sig(r, "verify code", "漏到合并或用户环节"), [])  # issues is a key field
+        s = self.suppressed(r, "verify code", "漏到合并或用户环节")[0]
         self.assertEqual((s["data"], s["data_field"]), ("sparse", "issues"))
         ok = [task(i, verify_level="code", issues={"integration": 1 if i < 2 else 0}) for i in range(5)]
         self.assertNotIn("data", self.sig(self.rep(ok), "verify code", "漏到合并或用户环节")[0])
@@ -219,18 +230,26 @@ class CoverageTest(Base):
     def test_md_has_section_1b(self):
         md = self.md([task(1, est_min=3)])
         self.assertIn("## 1b. 字段覆盖率", md)
-        self.assertIn("| est_min | 1 | 100.0% |", md)
+        self.assertIn("| est_min |  | 1 | 100.0% |", md)
 
     def test_sparse_first_pass_signal(self):
-        # 8 of 10 tasks lack attempts/review_outcome, so the "low pass rate" comes from missing data
-        ts = [failing(i) for i in range(2)] + [task(10 + i, tier="T2") for i in range(8)]
+        # 7 of 10 tasks lack review_outcome: the 3 reviewed failures would fire, but review_outcome (a key
+        # field) covers 30% < 50%, so the signal is not output; section 7 says how many were held back
+        ts = [failing(i) for i in range(3)] + [task(10 + i, tier="T2") for i in range(7)]
         r = self.rep(ts)
-        s = self.sig(r, "tier T2", "一次通过率")[0]
-        self.assertEqual(s["data"], "sparse")
-        self.assertEqual(s["data_field"], "attempts+review_outcome")
-        self.assertAlmostEqual(s["data_coverage"], 0.2)
+        self.assertEqual(self.sig(r, "tier T2", "一次通过率"), [])
+        s = [x for x in r["suppressed_signals"] if x["scope"] == "tier T2" and "一次通过率" in x["message"]][0]
+        self.assertEqual((s["data_field"], s["n"]), ("review_outcome", 3))
+        self.assertAlmostEqual(s["data_coverage"], 0.3)
         md = self.md(ts)
-        self.assertIn("（数据不足：attempts+review_outcome 覆盖 20%）", md)
+        self.assertNotIn("[tier T2] 一次通过率", md)
+        self.assertIn("因关键字段覆盖率 < 50% 未输出（review_outcome）", md)
+
+    def test_sparse_attempts_still_marked_not_suppressed(self):
+        # review_outcome fully present, attempts mostly missing: attempts is not a key field → output, marked sparse
+        ts = [failing(i) for i in range(3)] + [task(10 + i, tier="T2", review_outcome="rework") for i in range(7)]
+        s = self.sig(self.rep(ts), "tier T2", "一次通过率")[0]
+        self.assertEqual((s["data"], s["data_field"]), ("sparse", "attempts+review_outcome"))
 
     def test_full_data_not_sparse(self):
         r = self.rep([passing(1), failing(2), failing(3)])
