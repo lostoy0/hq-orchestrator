@@ -61,3 +61,17 @@
    - **主宿主自己也提交不了**：改动留在当前工作区未提交，`hq/<id>` 分支流程走不通；自动审核（`--approve-for-me`）没有为写 `.git` 申请权限。交互运行时用户批准写 `.git` 能否解决，待核实。
    - **`resources.sh` 读不到 `sysctl`**：v0.5.1 及以前会把读不到当成 0、报 `RED`/0 槽位；现已改为报 `UNKNOWN`、最多 1 个槽位，并列出 `unreadable`。
    - `--approve-for-me` 已隐含 workspace-write，不能再加 `-s`（会以参数错误退出）。
+
+## 6. 能力缺口补救
+
+协议见 `../blockers.md`。Codex CLI 在用户电脑上运行，没有“用户电脑”类缺口；常见的是沙箱限制网络和写权限。**以下沙箱和审批设置的写法未实机核实**，以 `codex --help` 和官方文档为准。
+
+| 抽象能力 | Codex |
+|---|---|
+| request_env_change | 无自助审批工具。网络被沙箱挡住时告诉用户放行方式：workspace-write 沙箱默认不联网，用户可在 `~/.codex/config.toml` 的 `[sandbox_workspace_write]` 设 `network_access = true`（待核实），或换到允许联网的审批/沙箱模式后重开会话；推荐只在需要联网的那批任务这样做 |
+| request_credential | 无表单。请用户自己把密钥写进环境变量或 `env_file`（权限 600），不贴进聊天；主会话只引用路径 |
+| attach_local_machine | 不需要：已在本机 |
+| handoff_local_session | 按 `../handoff-template.md` 生成；适合要已登录浏览器、GUI、真机，交给用户本机另一个有浏览器能力的会话或用户手动操作 |
+| request_purchase | 只说明，不代买 |
+
+**权限被拒时怎么放行**：告诉用户调整审批策略或沙箱模式（如 `--ask-for-approval`/`-a`、`--sandbox`/`-s`，或会话内的审批设置命令，名称待核实），或在本地另开会话执行；不建议 `danger-full-access`，除非用户明确授权。

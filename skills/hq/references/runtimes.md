@@ -27,6 +27,16 @@
 | local_machine | 在用户电脑上执行（主会话在云端时） |
 | concurrency_limit | 同时运行 worker 的上限 |
 
+能力缺口的补救能力（协议见 `blockers.md`，各宿主的具体做法见宿主文档第 6 节）：
+
+| 能力 | 含义 |
+|---|---|
+| request_env_change | 改当前会话的网络或运行环境（放行主机、换到或新建专用环境、加安装脚本）；会弹审批卡片的直接发起 |
+| request_credential | 让用户通过安全表单提供密钥，不经过聊天 |
+| attach_local_machine | 连接用户电脑执行（同 local_machine） |
+| handoff_local_session | 生成本地会话交接提示词（`handoff-template.md`），任何宿主都有 |
+| request_purchase | 告诉用户买什么、为什么、价格、替代办法，等用户决定；绝不代买 |
+
 ## 通道（通用规则）
 
 ### A：进程内子代理

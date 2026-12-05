@@ -20,7 +20,7 @@
 | worker_usage | B：`get_session(id).usage`：`cost_usd` 直接用；tokens = input + output + cache_write，不加 cache_read。B 的 `actual_min`：从 `created_at` 到交付那一轮结束（`external_metadata.turn.ended_at`，毫秒时间戳）的分钟数，不含之后等审核、合并的时间。A：返回结果的 duration 写 `actual_min`；`subagent_tokens` 分不出缓存读取时 tokens 填 null，原值记进 notes。W：`cli-worker.sh usage --id <id>`（JSON） | 拿不到填 null，不估算 |
 | schedule_checkin | B 场景：`send_later(delay_minutes=N, message="HQ 巡检：读取 .hq/LEDGER.md，检查 RUNNING 任务")`；回报到达或任务全部完成后 `delete_trigger` 取消未触发的提醒 | A 自动通知，不需要；本地 CLI 无定时能力时在每次主会话回合检查 |
 | remote_workers | 云端会话：B（`mcp__claude-code-remote__*`），默认继承主会话云环境；需要其他网络或密钥时用 `list_environments` 查 `environment_id` 再传入。本地 CLI：D（先查 `claude --help` 有无创建云端会话的参数，如 `--remote`/`--cloud`，待核实） | 只用 A 或 W |
-| local_machine | 主会话在本地：直接执行。主会话在云端：C，`list_computer_folders`（只选 `online:true`）→ `request_computer_folder(environment_id, computer_name, folder)`（用户批准）→ 之后 Bash/Read/Edit 等工具带 `_host:"<电脑名>"`；一次只能连一台电脑的一个文件夹 | 连不上就标 BLOCKED，其余照常 |
+| local_machine | 主会话在本地：直接执行。主会话在云端：C，`list_computer_folders`（只选 `online:true`）→ `request_computer_folder(environment_id, computer_name, folder)`（用户批准）→ 之后 Bash/Read/Edit 等工具带 `_host:"<电脑名>"`；一次只能连一台电脑的一个文件夹 | 连不上就生成本地会话交接提示词（§6），任务标 BLOCKED，其余照常 |
 | concurrency_limit | B：默认远程并发 ≤4（预算项）。A、C、W：按 `resources.sh` 的本地槽位 | 串行 |
 
 ## 3 档位映射
@@ -73,3 +73,23 @@
 - 接 DeepSeek 后端时的模型名、档位映射、用量口径：见 `deepseek.md`。
 - **effort 风险（未下结论）**：DeepSeek 官方建议设 `CLAUDE_CODE_EFFORT_LEVEL=max`，它可能覆盖 hq 按档位传的 effort（A 通道的 `effort` 参数、W 通道的 `--effort`），使上表的思考深度列不生效，T0–T2 成本上升。是否覆盖待实测；设了该变量时，task 记录 `flags` 记 `effort_env:max`，复盘时按此分组。
 - 待核实：D 通道 CLI 参数名；插件市场安装命令在各版本中的写法。
+
+## 6 能力缺口补救
+
+协议见 `../blockers.md`。下列会弹审批卡片的工具，按协议**直接发起**，发起前在消息里用一句话说明要做什么、为什么、证据；不先在聊天里问。用户拒绝后，同一缺口不再申请。
+
+| 抽象能力 | Claude Code 云端会话 | 本地 CLI / 桌面端 |
+|---|---|---|
+| request_env_change | 先 `get_environment()` 看当前环境。`is_default` 为 true 或 `editable_by_you` 为 false：`create_environment(name=<仓库名>, scope="personal", allowed_hosts=[最小主机清单，精确主机名，≤20 个，不用通配符], switch_session="network_only", allow_package_managers=true, allow_mcp_servers=true, repositories=[本会话仓库], reason=…)`；get_environment 的描述指向改当前环境（非默认、`editable_by_you` 为 true）时才用 `update_environment(add_allowed_hosts=[…])`；`saved_for_session_repositories` 里已有可切换的环境时用 `switch_environment`。批准后用子会话会用的同一个工具再验证一次。之后新建的 B 子会话传新的 `environment_id`（否则继承主会话环境，以 `get_session` 核对）；A 子代理和主会话同容器，随 `network_only` 一起生效。缺工具时可在环境里加 `setup_script`（只写本会话跑通过的命令） | 主机就是用户电脑，网络受限多半是公司代理或 VPN：告诉用户；或 handoff_local_session 到能联网的会话 |
+| request_credential | `request_credential(host, reason, …)`：用户在表单里保存，代理注入请求，会话里看不到明文；绝不让用户把密钥贴进聊天。若 get_environment 的描述要求先换环境，先换 | 请用户按项目约定设环境变量或配置文件（不经聊天），或 handoff_local_session |
+| attach_local_machine | `list_computer_folders()` → 选 `online: true` 的 → `request_computer_folder(environment_id, computer_name, folder)`；之后工具调用带 `_host`。不在线的不请求，告诉用户打开电脑上的 Claude | 不需要：已在本机 |
+| handoff_local_session | 按 `../handoff-template.md` 生成，写进 `.hq/handoff-<id>.md` 并在汇报里给出。适合：要已登录的 Chrome、computer use、真机，或用户电脑连不上 | 同左（交给用户本机另一个有浏览器能力的会话，或用户手动操作） |
+| request_purchase | 只说明，不代买（`../blockers.md` 第 2 节第 6 条） | 同左 |
+
+**权限被拒时怎么告诉用户放行**（不重试、不绕过；写进汇报“能力缺口”一节，附推荐）：
+- 云端会话：用户在输入框旁的权限模式下拉框里选 Accept edits / Auto（Auto 需组织允许和模型支持；云端没有 Bypass）；对特定命令长期放行，在仓库 `.claude/settings.json` 的 `permissions.allow` 里加规则并提交（只有单仓库会话会读它）。**不要建议** `--dangerously-skip-permissions`、`--permission-mode` 这类命令行参数，它们改不了云端会话的模式。
+- 已知例外：子会话的 `send_message` 回报、`add_repo`、`extra_allowed_tools` 等被 auto 模式分类器拦截的，改设置也不一定能放行（见 §5），推荐“在本地执行”或“用户在场逐条批准”。
+- 网络被拦：先自己用 request_env_change / request_credential 申请；都用不了时，告诉用户被拦的主机名，用户在会话标题栏的云环境菜单 → 编辑 → 网络访问里加到允许的域名（保留“允许包管理器”）。
+- 本地 CLI：用户用 `/permissions` 加允许规则，或启动时选更宽的权限模式。
+
+**云端常见缺口速查**：能搜索但 WebFetch 被拒、`curl` 代理 403 → `network`，request_env_change（推荐）/ attach_local_machine / handoff_local_session；要已登录网站 → `local`，handoff_local_session（用户本地有 Chrome、已登录账号）；Playwright 云端已预装，一般不是缺口。

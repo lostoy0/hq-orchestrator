@@ -37,7 +37,7 @@
 
 **Codex、OpenCode、Gemini CLI、Cursor、dsh**（一行脚本，自动检测本机装了哪些工具）：
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.11.2/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.12.0/install.sh | bash -s -- --host auto
 ```
 
 装好后重开会话，给它一个目标：
@@ -128,8 +128,8 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.11.2/ins
 
 | 技能 | 产物 | 要点 |
 |---|---|---|
-| `/hq-research` | `docs/research/competitors.md` | 竞品分直接、间接、替代方案三类，深挖的写定位、功能、定价、用户规模、用户评价、优势短板；最后是对比矩阵、定价对比、机会点和“对需求的建议”。每条事实标来源编号，文末来源表写链接和访问日期，推断单独标出。不能联网时直接说明，不凭模型记忆冒充调研；你明确接受时可以加 `--offline`，报告会标明未核实。评审时研究员会抽查 5 条结论和来源是否一致 |
-| `/hq-prd` | `docs/product/prd.md` | 目标用户、首版范围和“不做什么”、每个功能的用户故事、验收标准和全部界面状态、非功能需求、商业化、成功指标和埋点、上线必需项核对表（注册登录、找回密码、注销账号、隐私政策等 24 项，每项写包含、不做或不适用）、需求索引（`/hq-plan` 直接读）。没有调研报告时先做一次 5 家的竞品速览（`--no-research` 跳过）。已有需求文档时按上线标准补全，不删你写的内容；不是本格式的，原文件不动，另写一份。评审：设计、架构、测试，涉及账号、支付、个人信息时加安全 |
+| `/hq-research` | `docs/research/competitors.md` | 竞品分直接、间接、替代方案三类，深挖的写定位、功能、定价、用户规模、用户评价、优势短板；最后是对比矩阵、定价对比、机会点和“对需求的建议”。每条事实标来源编号，文末来源表写链接和访问日期，推断单独标出。不能联网（含能搜索但打不开原文）时不凭模型记忆冒充调研，先补救：申请只放行竞品域名的专用环境，或交给你本地的会话；你明确接受时才加 `--offline`，报告会标明未核实。评审时研究员会抽查 5 条结论和来源是否一致 |
+| `/hq-prd` | `docs/product/prd.md` | 目标用户、首版范围和“不做什么”、每个功能的用户故事、验收标准和全部界面状态、非功能需求、商业化、成功指标和埋点、上线必需项核对表（注册登录、找回密码、注销账号、隐私政策等 24 项，每项写包含、不做或不适用）、需求索引（`/hq-plan` 直接读）。没有调研报告时先做一次 5 家的竞品速览（不能联网时先补救，不悄悄跳过；`--no-research` 是你主动选择不调研）。已有需求文档时按上线标准补全，不删你写的内容；不是本格式的，原文件不动，另写一份。评审：设计、架构、测试，涉及账号、支付、个人信息时加安全 |
 | `/hq-design` | `docs/design/` | 设计规范（设计变量、组件、交互、文案、可访问性）、页面与流程说明，以及一个能离线打开的高保真可点击原型。原型基于内置的起步套件：模拟登录和演示账号（新用户、老用户、付费、管理员等）、像真的模拟数据、每页的空、加载、错误、无权限、首次使用状态，主要流程（含注册登录）能从头点到尾，左下角工具条可切换页面、状态、账号。`prototype-check.py` 静态检查，`prototype-walk.mjs` 用 Playwright 逐页逐状态截图并把每条流程自动走一遍；再由设计角色看截图做视觉走查。默认风格简洁易懂又现代好看，并列出了要避免的“AI 风格”。评审：产品、开发、测试 |
 | `/hq-arch` | `docs/tech/architecture.md`、`detailed-design.md`、`adr/` | 约束和质量属性、系统上下文、容器、组件、数据模型、关键流程时序、部署六类图（Mermaid，按 `skills/hq-arch/diagram-style.md` 的画法：一张图一层、节点不超过 15 个、子图画边界、连线写标签、统一配色）、模块职责和需求映射、非功能设计、技术选型和决策记录、风险与待验证（`/hq-plan` 会排成先行调研）。默认选成熟、托管、一个人维护得了的方案。评审：开发、安全、测试，有部署或成本约束时加运维 |
 | `/hq-plan` | `docs/plan/roadmap.md`、`docs/plan/backlog.json` | roadmap 给人看：版本、范围、发布条件、依赖图、需求覆盖表；backlog 给 `/hq` 读：每个任务的依赖、负责的文件、验收标准、验证级别和按 5 维打分得到的预估档位。项目已有文档目录时沿用。等别人决定的任务（如待客户确认的范围变更）标 `hold`，`/hq` 不会派发；要真机、商店账号、支付测试账号、客户资料或人工核对的任务标 `needs_human`，AI 只准备脚本和检查清单，那一步交给你；要等外部就绪的写成里程碑（`milestones`、`ready_after`），关键路径会算上等待。评审：架构、开发、QA（没有需求文档时加产品） |
@@ -148,10 +148,12 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.11.2/ins
 ## 自主执行与停止条件
 
 - 技术方案、模型、拆分、重试都由主会话自己决定，每个决策记进台账“决策”区。
-- 只有三种情况会停下来找你，问题攒齐一次问，每个附推荐选项，同时继续推进不受影响的工作：
+- 只有四种情况会停下来找你，问题攒齐一次问，每个附推荐选项，同时继续推进不受影响的工作：
   1. 需要密码、密钥、账号、付款，或需要你在界面上、在自己电脑上操作；
   2. 不可撤回或影响别人的操作且没有事先授权：删除数据或分支、部署、强制推送、对外发布、超出预算；
-  3. 需求有歧义，调研后仍判断不了，且猜错的返工代价超过约 1 小时。
+  3. 需求有歧义，调研后仍判断不了，且猜错的返工代价超过约 1 小时；
+  4. 能力缺口影响交付质量或效率，且当前会话补救不了（v0.12.0 起，见下）。
+- **能力缺口不降级、不跳过**（v0.12.0 起，`skills/hq/references/blockers.md`）：侦察时给每个任务做能力预检（联网含“能打开原文”，只拿到搜索摘要不算；密钥、你电脑上的东西、账号或付费、工具、权限），用子任务实际会用的同一个工具验一次。有缺口时：当前会话能自助补救的（如云端会话新建只放行所需域名的专用环境、用表单提交密钥、连接你的电脑）直接发起审批；补救不了的，在计划通知和每次汇报的“能力缺口与需要你授权的事项”一节写清缺什么、影响哪个任务和结论、补救选项（推荐项第一，附代价和耗时），比如“专用环境（推荐）/ 本地会话交接 / 你同意后按降级做法写并标注未核实”。降级只在你明确选择后才做；子任务交 PARTIAL 或依据不足（如事实只来自搜索摘要）的产物不会流到下游。要在你电脑上做的事（已登录的浏览器、真机），生成一份本地会话交接提示词（`references/handoff-template.md`），做完推回同一分支，回来说“继续”。要买账号或权益时只告诉你买什么、为什么、价格和替代办法，绝不代买。操作被权限拒绝时不重试、不绕过，但会写清你可以怎么放行。
 - 推送 `hq/*` 分支、合并到 `hq/integration` 默认自动；合入默认分支、开 PR 默认要问。
 
 ---
@@ -281,9 +283,9 @@ cli-worker.sh list
 ### 一行脚本（推荐，所有宿主通用）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.11.2/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.12.0/install.sh | bash -s -- --host auto
 ```
-不在仓库里运行时，脚本先用 git 把 `v0.11.2` 标签下载到 `~/.hq-orchestrator/v0.11.2`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
+不在仓库里运行时，脚本先用 git 把 `v0.12.0` 标签下载到 `~/.hq-orchestrator/v0.12.0`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
 
 **常用命令**
 
@@ -318,7 +320,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.11.2/ins
 
 | 变量 | 作用 | 例子 |
 |---|---|---|
-| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.11.2` | `HQ_REF=main` |
+| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.12.0` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | 下载缓存目录，默认 `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | 从哪个 git 仓库下载，默认本仓库 | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh 的主目录，默认 `~/.dsh` | `DSH_HOME=~/tools/dsh` |
@@ -356,7 +358,7 @@ OpenCode 同时读前两个目录，Claude Code 和 Codex 都装时它会看到�
 
 只用 Gemini CLI 时最简单，带 `/hq`、`/hq-retro` 和各阶段命令：
 ```bash
-gemini extensions install https://github.com/lostoy0/hq-orchestrator --ref v0.11.2
+gemini extensions install https://github.com/lostoy0/hq-orchestrator --ref v0.12.0
 ```
 扩展只含技能和命令，不含子代理模板（同一个仓库也是 Claude Code 插件，根目录放 `agents/` 会被 Claude Code 当成自己的子代理）。要让档位生效，再运行 `./install.sh --host gemini --with-agents --model-map 'T0=…,…,T4=…'` 安装模板；与扩展同时装了技能时，Gemini CLI 优先用用户目录的副本，安装脚本会提示。
 
@@ -409,7 +411,7 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 
 | 安装方式 | 升级方法 |
 |---|---|
-| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.11.2/install.sh \| bash -s -- --update` |
+| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.12.0/install.sh \| bash -s -- --update` |
 | 一行脚本（已 clone 仓库） | `git pull` 后运行 `./install.sh --update`；项目范围加 `--scope project --project-dir <路径>` |
 | Claude Code 插件 | `/plugin marketplace update hq-orchestrator-marketplace`，再在 `/plugin` 里更新 `hq-orchestrator`；本地路径添加的 marketplace 先在那个目录 `git pull` |
 | Gemini 扩展 | `gemini extensions update hq-orchestrator` |
@@ -498,7 +500,7 @@ PLAYBOOK 的 `runs_persist`：
 
 ```
 插件与扩展清单
-  .claude-plugin/plugin.json             Claude Code 插件清单（v0.11.2）
+  .claude-plugin/plugin.json             Claude Code 插件清单（v0.12.0）
   .claude-plugin/marketplace.json        方便用 /plugin marketplace add 安装
   gemini-extension.json                  Gemini CLI 扩展清单：整个仓库可用 gemini extensions install 安装
   commands/*.toml                        Gemini 扩展的 /hq、/hq-retro 和各阶段命令（Claude Code 不读 .toml）
@@ -521,7 +523,9 @@ PLAYBOOK 的 `runs_persist`：
   runtimes.md                            抽象能力、派发通道（A/B/C/D/W）通用规则和宿主索引
   scale-out.md                           大批量任务：按工作量分片、共享工具与归属、掉队再拆、分层校验、批量合入；推迟的功能及触发条件
   hosts/*.md                             各宿主的能力表、档位映射、安装调用、待核实项；kimi.md 为辅助执行者
-  brief-template.md                      子会话任务说明模板（含验证级别、检查点）与交付格式
+  brief-template.md                      子会话任务说明模板（含验证级别、检查点）与交付格式（含 BLOCKERS）
+  blockers.md                            能力缺口协议：分类、补救手段、处理原则、预检、告知格式
+  handoff-template.md                    本地会话交接提示词模板（含购买与反爬红线）
   metrics-schema.md                      运行数据格式（JSONL，v1）和用量口径
   playbook-template.md                   项目经验手册 .hq/PLAYBOOK.md 的模板（含授权配置）
   roles/*.md                             角色卡（产品、设计、架构、开发、测试、安全、研究、运维、法务、运营增长、商务）

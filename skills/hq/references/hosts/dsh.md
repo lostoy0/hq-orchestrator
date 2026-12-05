@@ -59,3 +59,17 @@ DeepSeek 只有 pro 和 flash 两档，五档合成两档，靠思考深度区�
 7. 待核实：中止子代理的方式（stop_worker）；Schedule 面向模型的工具名；技能的调用方式。
 8. 外部后端（ACP、Codex、Claude Code）不能选择模型，档位在这些后端上不生效。
 9. flash 承担 T0–T2，复盘看这三档与 T3/T4 的一次通过率差异。
+
+## 6. 能力缺口补救
+
+协议见 `../blockers.md`。dsh 在用户电脑上运行，没有“用户电脑”类缺口。dsh 的权限和网络设置方式**未核实**。
+
+| 抽象能力 | dsh |
+|---|---|
+| request_env_change | 无自助审批工具：告诉用户被挡的主机或工具，请用户在本机网络或 dsh 配置里放行后重试；或 handoff_local_session |
+| request_credential | 无表单：请用户把密钥写进环境变量或配置文件（不贴进聊天） |
+| attach_local_machine | 不需要：已在本机 |
+| handoff_local_session | 按 `../handoff-template.md` 生成，交给本机其他有浏览器能力的会话，或请用户换环境 |
+| request_purchase | 只说明，不代买 |
+
+**权限被拒时**：告诉用户被拒的操作原文，请用户在 dsh 的权限设置里放行，或在本地另开会话执行。

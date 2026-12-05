@@ -8,7 +8,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 你是**总指挥**，负责规划、派发、监控、审核、归并、记录和汇报。具体执行交给子会话（worker）。
 
-**宿主无关**：本文件只用抽象能力（spawn_worker、monitor、message_worker、stop_worker、worker_usage、schedule_checkin、remote_workers、local_machine、concurrency_limit），各宿主的具体做法见 `references/hosts/<host>.md`，通道总览见 `references/runtimes.md`。
+**宿主无关**：本文件只用抽象能力（spawn_worker、monitor、message_worker、stop_worker、worker_usage、schedule_checkin、remote_workers、local_machine、concurrency_limit；能力缺口补救用 request_env_change、request_credential、attach_local_machine、handoff_local_session、request_purchase），各宿主的具体做法见 `references/hosts/<host>.md`，通道总览见 `references/runtimes.md`。
 
 **优化目标**：先过质量门槛，再求总用时最短，最后求 token 最少。不是并行数最多。
 
@@ -54,6 +54,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 **每一批**：
 - 用户的下一句话是新目标时开新一批：`batch` 加 1，生成新的 `run_id`，从第 0 步开始（侦察只补查变化：`git status`、基线、资源）。第 0 步照常判断：小目标直接做，不硬拆；用户明确说“这批也全部派出去”时才例外。
 - 用户只是提问或闲聊：照常回答（进度从台账取），不开新批，不退出常驻。
+- 用户说本地会话已推送、让你“继续”：先拉取待办池里 `needs_local` 那条的分支，按第 8 步审核本地改动，通过后再继续依赖它的任务。
 - 一批结束（第 9 步记录、第 10 步汇报）后**不退出**：先按下面的“推荐下一批”给出推荐或完工声明，再写“常驻中，等待下一个目标”；把这批的任务表压缩成一行（run_id、目标、结果、分支）移到台账“历史批次”区，完整内容留在 `.hq/runs/<run_id>.jsonl`，保持台账短小。
 - 上一批还有任务在跑时就收到新目标：可以并行开新一批，新任务不能改上一批未完成任务的归属文件；有冲突就排在后面。
 - run 记录加 `standing_seq`（本会话第几批）、`from_recommendation`、`recommended_next`。
@@ -114,11 +115,12 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
   - **C 用户电脑**：local_machine，云端会话连上用户电脑后在那里执行。
   - **D 从本地 CLI 发起云端任务**：先确认 CLI 支持再用，监控能力弱。
   - **W CLI 子进程 worker**：`scripts/cli-worker.sh` 在独立 git worktree 里后台运行 codex、claude、opencode、gemini 或 cursor 的命令行，任何有 shell 的宿主都能用（各 CLI 的沙箱映射见 `references/runtimes.md` W 节）。**何时用**：宿主没有合适的子代理能力；需要真正的进程隔离；PLAYBOOK 授权区开启了跨厂商 worker（`worker_clis`）。
-- **降级模式**：宿主没有子代理能力、也用不了 W 时，主会话按同样的计划、台账、质量门槛**串行**亲自执行，仍然记录数据，channel 记 `main`。此时**暂停铁律 1**（“不做重活”），其余铁律照常；每个任务做完就更新台账，控制上下文。
+- **降级模式**：宿主没有子代理能力、也用不了 W 时，主会话按同样的计划、台账、质量门槛**串行**亲自执行，仍然记录数据，channel 记 `main`。此时**暂停铁律 1**（“不做重活”），其余铁律照常；每个任务做完就更新台账，控制上下文。这是效率缺口，在第一次计划通知的“能力缺口”一节说明影响和补救（`references/blockers.md`），不停下。
 - **仓库**：`git remote -v`、默认分支、`git status`。未推送的改动远程子会话看不到。
 - **资源基线**：先读 `~/.hq/skill-path`（安装脚本写入的 hq 技能目录），其下 `scripts/resources.sh` 存在就用它；否则用 shell 查找：`find ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills ~/.gemini/skills ~/.gemini/extensions/hq-orchestrator/skills .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills .gemini/skills -path '*hq/scripts/resources.sh' 2>/dev/null | head -1`。执行 `bash <路径> 1500 1`。同目录的 `cli-worker.sh` 用同样方式找。
 - **辅助执行者**（开启时）：先运行 `python3 <scripts>/assist-config.py check --project . --json`，拿到合并后生效的设置（`effective`，再叠加本次 `--assist` 参数）、错误和提醒：模型不在 codex 模型目录里、思考深度不被该模型支持的 profile 按“不可用”处理（`unavailable:bad_model`），即将下线的模型只在汇报里提醒。然后去掉与主宿主相同的 profile（规则 10，例如 Codex 宿主上的 `codex`），再逐个检查剩下的能不能用——CLI 在 PATH 上（`command -v`）、`env_file` 存在且权限 600、目标 CLI 已登录或有密钥；辅助都走 W 通道，还要确认本会话能建 worktree（`git worktree add` 要写 `.git`，Codex 等宿主的沙箱可能禁止），不能建就整个名单按“不可用”停用。不能用的从本次名单去掉，台账“决策”区记一行原因，不停下问用户（全都不能用时，在第一次汇报里说明一次）。云端会话里还需要放行接口主机、配好密钥，见 `references/hosts/kimi.md` 第 4 节。
 - **预算**：远程并发上限取 PLAYBOOK 的 `remote_concurrency`（默认 4；宿主有更低的 concurrency_limit 时取低者）、每任务最多 2 次失败、单批子任务数上限取 `max_subtasks`（默认 12）、金额上限取 `budget_usd`（没写就不设）。要超出时按“停止条件 2”处理。并发上限只决定同时开几个，不影响每个任务的档位（铁律 8）。
+- **能力预检**（`references/blockers.md` 第 3 节）：给每个计划任务列出所需能力（联网含“打开原文”、密钥、用户电脑上的东西、账号或付费、工具、权限、宿主能力），用子任务实际会用的同一个工具各验证一次；只拿到搜索摘要不算能联网。缺口写进台账“能力缺口”区，按 `blockers.md` 第 2 节处理：能自助补救的直接发起审批，其余在第一次计划通知里列出补救选项；不受影响的任务照常派发。
 - 生成 `run_id`（如 `20261124-1530-<目标缩写>`），写进台账。
 
 ## 第 2 步：规划成任务图（DAG）
@@ -131,7 +133,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 - 每个任务记录：id、标题、依赖、归属文件、验收标准、验证级别和命令、重任务还是轻任务、预计时长。
 - 调研类任务（只读）优先派出去，它们的结论决定后面怎么拆。
 - **围绕外部里程碑排**：要等账号开通、真机到位、客户资料这类外部条件的任务（计划清单里的 `ready_after` 里程碑和 `needs_human`），不要假设一开始就都齐了。先排不依赖它们的任务；把“请用户/客户准备 X”尽早列进第一次汇报的“需要你处理”，让等待和开发并行；里程碑没就绪时，依赖它的任务标 `BLOCKED`（备注写在等哪个里程碑），其余照常推进。
-- 计划写进台账后，作为通知发给用户（任务表、档位、位置、并发、预计用时和消耗），**不等确认**，直接进入派发（PLAYBOOK 设了 `autonomy: confirm-plan` 时才等）。
+- 计划写进台账后，作为通知发给用户（任务表、档位、位置、并发、预计用时和消耗；有缺口时附“能力缺口与需要你授权的事项”，格式见 `blockers.md` 第 5 节），**不等确认**，直接进入派发（PLAYBOOK 设了 `autonomy: confirm-plan` 时才等）。
 
 ## 第 3 步：选档（模型和思考深度）
 
@@ -150,9 +152,9 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 0. **需要人或真实环境**（计划清单里有 `needs_human`，或任务要真机、iOS 构建签名、商店账号、支付测试账号、客户资料、人工核对）：**不整个交给云端子会话**。拆成两半：
    - AI 能做的准备（脚本、测试用例、检查清单、要填的表）照常派给 worker，按第 3 步选档；
-   - 需要人的那一步（`human_step`）：用户电脑能做的（本机已连真机、已登录账号）用 C；否则主会话按停止条件 1 停下，把准备好的材料和要做的那一步一次交给用户。
+   - 需要人的那一步（`human_step`）：用户电脑能做的（本机已连真机、已登录账号）用 C；连不上 C 时用本地会话交接（`references/handoff-template.md`）；否则主会话按停止条件 1 停下，把准备好的材料和要做的那一步一次交给用户。
    - 任务保持 `BLOCKED`，台账备注写清在等什么、材料在哪个分支；用户回报结果（截图、日志、“已通过”）后再按第 8 步审核，审核通过才改成 `DONE`。不要用模拟器、假账号或“看起来能过”代替这一步。
-1. **必须在本地执行**：需要用户电脑上才有的东西（仓库外的本地文件、本地数据库或服务、GUI、模拟器、USB、GPU、VPN 或内网、本机登录态、只能在 macOS/Windows 构建、未推送的本地改动）。主会话在本地用 A 或 W；在云端用 C，连不上就标 `BLOCKED`，其余照常推进。
+1. **必须在本地执行**：需要用户电脑上才有的东西（仓库外的本地文件、本地数据库或服务、GUI、模拟器、USB、GPU、VPN 或内网、本机登录态、只能在 macOS/Windows 构建、未推送的本地改动）。主会话在本地用 A 或 W；在云端用 C，连不上就生成本地会话交接提示词（`references/handoff-template.md`），任务标 `BLOCKED`，其余照常推进。
 2. **适合远程（B）**：耗时长、能并行、仓库在 GitHub、只依赖已推送的代码。
 3. **适合进程内（A）**：小任务（约 10 分钟内）、需要和主会话紧密往返、需要当前工作区状态、没有 B。分片任务不派给 A（读不到进度，掉队发现不了，见 `references/scale-out.md` 4a）。
 4. **适合 W**：宿主没有合适的子代理能力、需要真正的进程隔离，或要用跨厂商模型（需 `worker_clis` 授权，或第 3 步按规则 10 派给了辅助执行者）。辅助任务一律走 W：`cli-worker.sh start … --cli <profile.cli> --model <模型> --label <profile> [--env-file <profile.env_file>]`。
@@ -218,7 +220,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 | e2e | 需要本地环境的端到端 | 不跑 | 合并后统一跑一次 |
 
 步骤：
-1. **看报告**：必须按模板交付，缺验证证据的视为没完成。完成判定看 `## 交付` 小节标题、其中的 `STATUS: DONE` 和有结果的 `VERIFY:`（或约定的完成文件），用 `scale.py delivered`；正文里出现“交付”两个字（如“交付段待补记”）不算。
+1. **看报告**：必须按模板交付，缺验证证据的视为没完成。`STATUS: PARTIAL`/`NEEDS_INPUT`、有 `BLOCKERS`，或 `VERIFY` 显示依据不足（如事实只来自搜索摘要）的产物，不得作为下游任务的依据：先按 `references/blockers.md` 第 4 节补救后重做，或经用户明确同意降级并标注。完成判定看 `## 交付` 小节标题、其中的 `STATUS: DONE` 和有结果的 `VERIFY:`（或约定的完成文件），用 `scale.py delivered`；正文里出现“交付”两个字（如“交付段待补记”）不算。
 2. **查漂移**：`git fetch origin hq/<id>`，`git diff --stat`，确认没越出归属文件。只有 high 级任务才由主会话逐个复跑验收命令。
 3. **独立审核**（high 级，或 T3 及以上，或改动超过约 300 行；辅助执行者的产出超过约 150 行）：另派只读审核子代理，只给代码和验收标准，不给实现者的结论。审核发现的每个问题记进审核任务的 `found_issues`（标严重度和引入它的来源任务），汇总时计到来源任务头上（来源任务的 `issues.integration` 不再重复记）；只做了部分验证（如只核对文档、没实机运行）的，`verify_pass` 记 `"partial"`，不记 `true`。
 4. **归并**：普通任务也按组，按 DAG 拓扑顺序合进 `hq/integration`（分片任务用 `scale.py merge-group` 取这一组）：
@@ -236,7 +238,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 - **每个任务结束时**往 `.hq/runs/<run_id>.jsonl` 追加一行 `type:"task"`，审核、集成、修复任务也各写一条；**每批收尾必须**追加一行 `type:"run"`（报告会单列缺 run 行的批次）。只用手头已有的信息，**不为记录数据额外派子会话**。字段定义以 `references/metrics-schema.md` 为准，主会话直接追加；写完运行一次 `scripts/metrics.py` 确认损坏行数为 0、关键字段（tier、model、effort、kind、verify_level、verify_evidence、issues、review_outcome）覆盖率不低于 50%（低于时报告写“数据不足”、不出相关信号）。要点：
   - task：run_id、task_id、host、kind、risk、tier_score、tier、plan_tier（按计划执行时）、model、effort、channel、est_min、actual_min、tokens、cost_usd、attempts、tier_changes、handoffs、derived_tasks、checkpoints、user_manual_adjust、scope_violation、drift、verify_level、verify_evidence、verify_pass、issues{review, integration, user, severity_max}、review_outcome、user_corrections。
-  - run：host、wall_min、critical_path_min、tasks、max_concurrency、throttle_events、autonomy_stops、decisions、integration_pass、plugin_version_at_start（开始时生效的版本，开始时填）、plugin_version（运行产出的版本，收尾时填；没改插件就与前者相同）。审核任务另记可选 `found_issues[{severity, origin_task_id}]`；有待修项时记 `followups[{desc, fixed_in}]`，修好后回填 `fixed_in`。
+  - run：host、wall_min、critical_path_min、tasks、max_concurrency、throttle_events、autonomy_stops、decisions、integration_pass、plugin_version_at_start（开始时生效的版本，开始时填）、plugin_version（运行产出的版本，收尾时填；没改插件就与前者相同）、capability_gaps（每个能力缺口一项，见 `blockers.md` 第 6 节）。审核任务另记可选 `found_issues[{severity, origin_task_id}]`；有待修项时记 `followups[{desc, fixed_in}]`，修好后回填 `fixed_in`。
   - 用量：用 worker_usage 读取（具体见宿主文档）。`cost_usd` 是主要成本指标；`tokens` = input + output + cache_write，不含 cache_read（口径见 schema“用量口径”）。分不出缓存读取时 tokens 填 `null`、原值记进 notes。拿不到就填 `null`，不要猜。降级模式的 channel 记 `main`。
   - 跨厂商：用到非宿主自带的模型时，model 写成 `<cli>:<模型名>`。
   - 规则标记（`bias:+1(…)`、`downgrade:user_allowed(-N)`、`rate_limited`、`assist_unavailable:<原因>`、`billing:<计费方>`、`effort_env:<值>`、`tier:not-applied`）一律写进 task 的 `flags` 数组，不再只写在 notes 里，`metrics.py` 按标记分组对比。
@@ -250,7 +252,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 ## 第 10 步：汇报
 
-阶段性和最终汇报都要简短：完成了什么（附分支名）、怎么验证的、做了哪些关键决策和假设、哪些还卡着或需要用户决定（按停止条件一次性列出，附推荐选项）、档位分布和按模型统计的消耗、因资源不足停掉或排队的任务（`throttle_events` > 0 时）、没删掉的远程分支、是否该跑 `/hq-retro`。
+阶段性和最终汇报都要简短：完成了什么（附分支名）、怎么验证的、做了哪些关键决策和假设、固定一节“能力缺口与需要你授权的事项”（缺口、影响、推荐补救、状态，格式见 `blockers.md` 第 5 节；没有就写“无”）、其他卡着或需要用户决定的事（按停止条件一次性列出，附推荐选项）、档位分布和按模型统计的消耗、因资源不足停掉或排队的任务（`throttle_events` > 0 时）、没删掉的远程分支、是否该跑 `/hq-retro`。
 
 ## 自主决策与停止条件
 
@@ -264,10 +266,11 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 1. 需要密码、密钥、账号、付款，或需要用户在界面上、在自己电脑上操作。
 2. 不可撤回或会影响别人的操作，且没有事先授权：删除数据或分支、部署、强制推送、对外发消息或发布、超出预算。
 3. 需求有歧义，调研后仍判断不了，且猜错的返工代价超过约 1 小时。否则选最可能的解释继续做，把假设记进“决策”区。
+4. 能力缺口影响交付质量或效率（联网、密钥、用户电脑、账号或付费、工具、权限、宿主能力），且当前会话无法自助补救。按 `references/blockers.md` 处理：能自助补救的（会弹审批卡片的工具）直接发起，不先问；补救不了的说清缺什么、影响哪个任务和结论、补救选项（推荐项第一，写代价和耗时）。不得降级完成或跳过；降级只在用户明确选择后才做，并在产物和汇报里显著标注。购买类只说明买什么、为什么、价格、替代办法，绝不代买。
 
 停下时：把问题攒在一起一次性问，每个问题附推荐选项；同时继续推进不受影响的工作。
 
-**被权限检查拒绝的操作**：主会话和子会话都不得重试，也不得换一种方式绕过（换命令、换工具、换通道都算），一律记进“待问用户”交给用户决定。说明里要把这条写给子会话。
+**被权限检查拒绝的操作**：主会话和子会话都不得重试，也不得换一种方式绕过（换命令、换工具、换通道都算），一律记进“待问用户”和“能力缺口”区交给用户决定；汇报里写清用户可以怎样放行（改权限设置、换环境、在本地执行，写法见宿主文档第 6 节），附推荐。说明里要把这条写给子会话。
 
 **授权配置**（写在 `.hq/PLAYBOOK.md` 的“授权”区）：
 - `merge_default: auto-if-gates-pass | ask | hq`（默认 `ask`）：`auto-if-gates-pass` 质量门槛通过后自动合入默认分支；`hq` 主会话按安排决定合到哪个分支（含 main，不开 PR）。
@@ -287,7 +290,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 ```markdown
 # HQ 台账 — <目标>
 mode: single/standing | skill_path: <常驻时填> | batch: <常驻时填> | 总目标: <常驻时填>
-run_id: <run_id> | 自主级别: 自动（停止条件 1–3）| merge_default: ask | open_pr: ask | budget_usd: - | assist: off
+run_id: <run_id> | 自主级别: 自动（停止条件 1–4）| merge_default: ask | open_pr: ask | budget_usd: - | assist: off
 宿主: claude-code/codex/dsh/opencode/cursor/gemini/other（降级） | 环境: 云端/本地 | 通道: A,B,C,W | 仓库: <remote> 基线 <branch>@<sha> | 预算: 远程≤4 失败≤2
 资源基线: <resources.sh 输出>
 
@@ -297,9 +300,10 @@ run_id: <run_id> | 自主级别: 自动（停止条件 1–3）| merge_default: 
 
 状态取值: PLANNED / READY / RUNNING / REVIEW / DONE / FAILED / BLOCKED
 ## 接管背景（常驻模式接管已有会话时填，≤20 行）
-## 待办池（常驻模式：标题 | 来源 | 预计档位/用时，新的在上）
+## 待办池（常驻模式：标题 | 来源 | 预计档位/用时，新的在上；要本地会话做的标 needs_local 和交接文件）
 ## 历史批次（常驻模式：每批一行 run_id | 目标 | 结果 | 分支）
 ## 决策（方案 | 选择 | 理由）
+## 能力缺口（kind | 受影响任务 | 证据 | 推荐补救 | 状态 | 解决方式；预检通过也写一行）
 ## 待问用户（攒齐一次问，附推荐选项）
 ## 调档、交接与衍生任务
 ## 小结

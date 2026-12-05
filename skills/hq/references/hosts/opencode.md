@@ -65,3 +65,17 @@
 5. 待核实：常用模型目录里实际有哪些 variant（`low`/`medium`/`high` 是否普遍可用）。
 6. 子代理与主会话共用工作目录，隔离只靠说明约束和派发前后 `git status` 检查；越界改动的发生率在复盘里看“问题数”。
 7. V1 版本的 OpenCode 不适用本文件（agent 目录、字段、子代理工具名都不同），请升级到 V2 或按 `generic.md` 使用。
+
+## 6. 能力缺口补救
+
+协议见 `../blockers.md`。OpenCode 在用户电脑上运行，没有“用户电脑”类缺口。
+
+| 抽象能力 | OpenCode |
+|---|---|
+| request_env_change | 无自助审批工具。网页抓取被权限挡住时，告诉用户在 `opencode.json` 的 `permission` 里把 `webfetch`（或相应工具）设为 `allow`/`ask`（键名以官方文档为准，未实机核实）；网络本身不通时请用户检查代理或 VPN；或 handoff_local_session |
+| request_credential | 无表单：请用户用 `opencode auth` 或环境变量配置（不贴进聊天） |
+| attach_local_machine | 不需要：已在本机 |
+| handoff_local_session | 按 `../handoff-template.md` 生成，交给本机有浏览器能力的会话，或请用户换环境 |
+| request_purchase | 只说明，不代买 |
+
+**权限被拒时**：告诉用户在 `opencode.json` 的 `permission` 里放行对应工具或命令（如 `bash` 下的具体命令模式），推荐只放行这一条；或在本地另开会话执行。

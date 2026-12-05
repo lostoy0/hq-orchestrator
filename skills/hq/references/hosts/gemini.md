@@ -62,3 +62,17 @@
 5. 子代理同步执行、不能续发消息，检查点只能靠“提前返回 + 再派一个”。
 6. 子代理与主会话共用工作区，隔离只靠说明约束和派发前后 `git status` 检查。
 7. W 通道的 `auto_edit` 下 shell 命令可能不可用（见 `runtimes.md` W 节）。
+
+## 6. 能力缺口补救
+
+协议见 `../blockers.md`。Gemini CLI 在用户电脑上运行，没有“用户电脑”类缺口。以下设置写法**未实机核实**。
+
+| 抽象能力 | Gemini CLI |
+|---|---|
+| request_env_change | 无自助审批工具。沙箱（`--sandbox`）挡住网络或工具时，告诉用户换沙箱配置或不开沙箱重启会话；网络本身不通请用户检查代理；或 handoff_local_session |
+| request_credential | 无表单：请用户用环境变量或 `.env`（不提交、不贴进聊天） |
+| attach_local_machine | 不需要：已在本机 |
+| handoff_local_session | 按 `../handoff-template.md` 生成，交给本机有浏览器能力的会话，或请用户换环境 |
+| request_purchase | 只说明，不代买 |
+
+**权限被拒时**：告诉用户调整审批模式（`--approval-mode`）或在设置里允许该工具，推荐只放行这一类；或在本地另开会话执行。

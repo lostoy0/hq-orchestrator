@@ -37,7 +37,7 @@ Handing a big goal to a single session tends to drift, run serially and fill the
 
 **Codex, OpenCode, Gemini CLI, Cursor, dsh** (one-line script that detects which tools you have):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.11.2/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.12.0/install.sh | bash -s -- --host auto
 ```
 
 Start a new session and give it a goal:
@@ -128,7 +128,7 @@ Notes:
 
 | Skill | Output | Highlights |
 |---|---|---|
-| `/hq-research` | `docs/research/competitors.md` | Competitors are grouped as direct, indirect and substitutes; in-depth entries cover positioning, features, pricing, user numbers, user reviews, strengths and weaknesses; the report ends with a comparison matrix, pricing comparison, opportunities and "suggestions for the requirements". Every fact carries a source id, and the source table at the end has links and access dates; inferences are marked as such. Without web access it says so instead of passing off model memory as research; if you explicitly accept that, `--offline` writes a version marked unverified. In review, the researcher spot-checks 5 claims against their sources |
+| `/hq-research` | `docs/research/competitors.md` | Competitors are grouped as direct, indirect and substitutes; in-depth entries cover positioning, features, pricing, user numbers, user reviews, strengths and weaknesses; the report ends with a comparison matrix, pricing comparison, opportunities and "suggestions for the requirements". Every fact carries a source id, and the source table at the end has links and access dates; inferences are marked as such. Without web access (including search-only access that can't open source pages) it doesn't pass off model memory as research; it first tries to fix access — a dedicated environment that allows only the competitors' domains, or a handoff to your local session — and only with your explicit consent does `--offline` write a version marked unverified. In review, the researcher spot-checks 5 claims against their sources |
 | `/hq-prd` | `docs/product/prd.md` | Target users, first-release scope and "not doing", each feature's user story, acceptance criteria and all UI states, non-functional requirements, monetization, success metrics and tracking, a launch-essentials table (sign-up and sign-in, password reset, account deletion, privacy policy and so on, 24 items, each marked included, not doing or not applicable), and a requirement index that `/hq-plan` reads directly. Without a research report it first runs a 5-competitor quick scan (`--no-research` skips it). An existing requirements doc is completed to the launch standard without deleting what you wrote; one in another format is left untouched and a new doc is written alongside. Reviewers: design, architecture, QA, plus security when accounts, payments or personal data are involved |
 | `/hq-design` | `docs/design/` | A design system (tokens, components, interaction, copy, accessibility), a pages-and-flows doc, and a high-fidelity clickable prototype that opens offline. The prototype is built on a bundled starter kit: mock sign-in with demo accounts (new user, existing user, paying user, admin and so on), realistic mock data, empty, loading, error, no-permission and first-use states on every page, main flows (including sign-up and sign-in) that click through end to end, and a toolbar in the bottom-left to switch pages, states and accounts. `prototype-check.py` checks it statically and `prototype-walk.mjs` uses Playwright to screenshot every page in every state and run every flow; a designer role then reviews the screenshots. The default style is clear and modern, with an explicit list of "AI-looking" patterns to avoid. Reviewers: product, engineering, QA |
 | `/hq-arch` | `docs/tech/architecture.md`, `detailed-design.md`, `adr/` | Constraints and quality attributes; six kinds of diagrams (system context, containers, components, data model, key-flow sequences, deployment) in Mermaid, drawn per `skills/hq-arch/diagram-style.md` (one layer per diagram, at most 15 nodes, subgraphs for boundaries, labeled edges, one color scheme); module responsibilities and requirement mapping; non-functional design; technology choices with decision records; risks to validate (which `/hq-plan` schedules as early research tasks). It defaults to mature, managed options one person can run. Reviewers: engineering, security, QA, plus ops when there are deployment or cost constraints |
@@ -148,10 +148,12 @@ Notes:
 ## Autonomous execution and stop conditions
 
 - The main session decides technical approach, models, task split and retries on its own, and logs each decision in the ledger's "Decisions" section.
-- It stops to ask you only in three cases, batching the questions into one message with a recommended option for each, while continuing unaffected work:
+- It stops to ask you only in four cases, batching the questions into one message with a recommended option for each, while continuing unaffected work:
   1. it needs a password, key, account or payment, or needs you to act in a UI or on your own computer;
   2. an irreversible action or one that affects others, without prior authorization: deleting data or branches, deploying, force-pushing, publishing externally, exceeding the budget;
-  3. the requirement is ambiguous, still undecidable after research, and a wrong guess would cost more than about an hour of rework.
+  3. the requirement is ambiguous, still undecidable after research, and a wrong guess would cost more than about an hour of rework;
+  4. a capability gap affects delivery quality or efficiency and the current session can't fix it itself (since v0.12.0, see below).
+- **Capability gaps are never silently downgraded or skipped** (since v0.12.0, `skills/hq/references/blockers.md`): during recon every task gets a capability preflight (web access, including actually opening source pages — search snippets alone don't count; keys; things on your computer; accounts or purchases; tools; permissions), checked once with the same tool the sub-task will use. When something is missing, approvals the current session can request itself (for example a dedicated cloud environment that allows only the needed domains, a secure key form, attaching your computer) are requested right away; otherwise the plan notice and every report get a "capability gaps and things that need your authorization" section: what's missing, which task and conclusion it affects, and remedies with the recommended one first plus cost and time, e.g. "dedicated environment (recommended) / local-session handoff / with your consent, a degraded version marked unverified". Degraded output only happens after you explicitly choose it; results delivered as PARTIAL or with weak evidence (e.g. facts only from search snippets) don't flow downstream. Work that needs your computer (a signed-in browser, a real device) gets a local-session handoff prompt (`references/handoff-template.md`); the local session pushes back to the same branch and you say "continue". For purchases it only tells you what to buy, why, the price and alternatives — it never buys. Denied operations are not retried or worked around, but the report says how you can allow them.
 - Pushing `hq/*` branches and merging into `hq/integration` are automatic by default; merging into the default branch and opening PRs ask by default.
 
 ---
@@ -281,9 +283,9 @@ cli-worker.sh list
 ### One-line script (recommended, works for every host)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.11.2/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.12.0/install.sh | bash -s -- --host auto
 ```
-When not run from inside the repository, the script first uses git to download the `v0.11.2` tag to `~/.hq-orchestrator/v0.11.2`, then installs. With a clone of this repository, run `./install.sh` directly. Full help: `./install.sh --help`.
+When not run from inside the repository, the script first uses git to download the `v0.12.0` tag to `~/.hq-orchestrator/v0.12.0`, then installs. With a clone of this repository, run `./install.sh` directly. Full help: `./install.sh --help`.
 
 **Common commands**
 
@@ -318,7 +320,7 @@ When not run from inside the repository, the script first uses git to download t
 
 | Variable | What it does | Example |
 |---|---|---|
-| `HQ_REF` | Which tag or branch the one-line install downloads; defaults to `v0.11.2` | `HQ_REF=main` |
+| `HQ_REF` | Which tag or branch the one-line install downloads; defaults to `v0.12.0` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | Download cache directory; defaults to `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | Which git repository to download from; defaults to this one | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh's home directory; defaults to `~/.dsh` | `DSH_HOME=~/tools/dsh` |
@@ -356,7 +358,7 @@ Then invoke them with `/hq-orchestrator:hq <goal>` and `/hq-orchestrator:hq-retr
 
 Simplest if you only use Gemini CLI; includes `/hq`, `/hq-retro` and the stage commands:
 ```bash
-gemini extensions install https://github.com/lostoy0/hq-orchestrator --ref v0.11.2
+gemini extensions install https://github.com/lostoy0/hq-orchestrator --ref v0.12.0
 ```
 The extension holds only the skills and commands, not the sub-agent templates (the same repository is also a Claude Code plugin, and Claude Code would load a root `agents/` as its own sub-agents). For tiers to apply, also run `./install.sh --host gemini --with-agents --model-map 'T0=…,…,T4=…'`; if that also installs the skills, Gemini CLI prefers the user-directory copy over the extension's, and the script says so.
 
@@ -409,7 +411,7 @@ First check what you have: `./install.sh --list` shows each installed copy with 
 
 | Install method | How to upgrade |
 |---|---|
-| One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.11.2/install.sh \| bash -s -- --update` |
+| One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.12.0/install.sh \| bash -s -- --update` |
 | One-line script (cloned repository) | `git pull`, then `./install.sh --update`; for project scope add `--scope project --project-dir <path>` |
 | Claude Code plugin | `/plugin marketplace update hq-orchestrator-marketplace`, then update `hq-orchestrator` from `/plugin`; for a marketplace added from a local path, `git pull` in that directory first |
 | Gemini extension | `gemini extensions update hq-orchestrator` |
@@ -498,7 +500,7 @@ Entirely voluntary, never uploaded automatically:
 
 ```
 Plugin and extension manifests
-  .claude-plugin/plugin.json             Claude Code plugin manifest (v0.11.2)
+  .claude-plugin/plugin.json             Claude Code plugin manifest (v0.12.0)
   .claude-plugin/marketplace.json        for installing with /plugin marketplace add
   gemini-extension.json                  Gemini CLI extension manifest: the whole repository installs with gemini extensions install
   commands/*.toml                        the Gemini extension's /hq, /hq-retro and stage commands (Claude Code does not read .toml)
@@ -521,7 +523,9 @@ Reference docs (skills/hq/references/)
   runtimes.md                            abstract capabilities, general rules for dispatch channels (A/B/C/D/W) and host index
   scale-out.md                           large batches: shard by workload, shared tools and ownership, straggler re-split, layered verification, group merges; deferred features and their triggers
   hosts/*.md                             per-host capability table, tier mapping, install/invocation, open items; kimi.md is an assist worker
-  brief-template.md                      task brief template for sub-sessions (with verification level and checkpoints) and delivery format
+  brief-template.md                      task brief template for sub-sessions (with verification level and checkpoints) and delivery format (with BLOCKERS)
+  blockers.md                            capability-gap protocol: kinds, remedies, principles, preflight, how to tell the user
+  handoff-template.md                    local-session handoff prompt template (with purchase and anti-scraping rules)
   metrics-schema.md                      run-data format (JSONL, v1) and usage definitions
   playbook-template.md                   template for the project playbook .hq/PLAYBOOK.md (including authorization settings)
   roles/*.md                             role cards (product, design, architecture, engineering, QA, security, research, ops, legal, growth, business)

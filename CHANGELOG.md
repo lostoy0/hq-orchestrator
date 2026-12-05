@@ -22,6 +22,24 @@
 
 ## 未发布
 
+## v0.12.0（2026-12-05）
+
+### 能力缺口协议：缺联网、密钥、用户电脑、账号、工具、权限时主动告诉用户并给出可授权的补救方案，不跳过、不悄悄降级
+- **改动**：
+  - 新增 `references/blockers.md`：7 类缺口（network 含“能搜不能打开原文”、credential、local、purchase、tool、permission、host）及各自补救手段；5 个抽象补救能力（request_env_change、request_credential、attach_local_machine、handoff_local_session、request_purchase）；处理原则（区分质量缺口和效率缺口；能自助补救的直接发起审批；补救不了按停止条件 4 告诉用户，推荐项第一、写代价和耗时；降级只在用户明确选择后才做并显著标注；购买只说明不代买；红线不放松）；能力预检；质量门槛；告知格式；台账与记录；两个推演示例。
+  - 新增 `references/handoff-template.md`：本地会话交接提示词（仓库与分支、拉取命令、背景文件、任务优先级、红线含购买和反爬规则、个人信息边界、检查命令、推送同一分支且冲突合并不强推、总结格式、“回到原会话说继续”）。
+  - `SKILL.md`：第 1 步新增“能力预检”（用子任务实际会用的同一工具验证，只拿到搜索摘要不算联网）；第 2 步计划通知附能力缺口；第 4 步连不上用户电脑时生成交接提示词；第 8 步 PARTIAL/BLOCKERS/依据不足的产物不流向下游；第 10 步汇报固定一节“能力缺口与需要你授权的事项”；停止条件新增第 4 类；权限被拒规则补“写清用户怎样放行”；常驻模式 `needs_local` 待办与“继续”时先审核本地改动；台账新增“能力缺口”区；run 记录加 `capability_gaps`。降级模式改为在计划通知里说明（效率缺口）。
+  - `references/brief-template.md`：子会话开始前验证所需能力，缺口不降级、写进新字段 `BLOCKERS`。`scripts/scale.py delivered`：认识 `BLOCKERS` 字段，写了实际缺口的交付判为未交付（`section_with_blockers`），`tests/test_scale.py` 加用例。
+  - `references/hosts/*.md` 各加第 6 节“能力缺口补救”：claude-code 云端写 get_environment → create_environment（personal、最小主机清单、network_only）/ update_environment / switch_environment、request_credential、list_computer_folders/request_computer_folder、交接，以及权限被拒时的放行方式；codex、dsh、opencode、gemini、generic 写各自可用的手段（没有自助审批的写“请用户放行 / 本地交接”，设置写法未实机核实的已注明）；deepseek、kimi 指向主宿主。`runtimes.md` 抽象能力表补 5 项。
+  - 阶段技能统一说法：`common.md` 第 7 节不能联网一律按 blockers.md，新增“依据不足不流转”；`hq-prd` 第 2 节“不能联网就跳过”改为先补救、用户选择后才 `--no-research`；`hq-research` 第 2 节选项补专用环境和本地交接；`hq-arch` a2 去掉“能联网时才查”的静默降级；`hq-design` 没有 Playwright 时先补救、用户同意后才“未自动走查”（`prototype-schema.md` 同步）；`hq-launch` 需要账号、真机、生产环境的项先连用户电脑或交接，不用模拟代替；`hq-blueprint` 开始通知列出预检缺口。
+  - `metrics.py`：新增 6f“能力缺口”小节和 JSON `capability_gaps`（缺口数、按 kind/补救方式/解决方式分布、降级交付数、未经同意的降级交付数）；出现未经用户同意的降级交付时给 strong 信号；脱敏导出只留枚举和布尔。`metrics-schema.md` 同步；新增 `tests/test_metrics_capability_gaps.py`（30 项）。`hq-retro` 检查清单新增第 18 条“能力缺口”。
+  - README（中英）停止条件改为四类并说明能力缺口处理；版本号 0.12.0。
+- **原因/假设**：boss-recruit-assistant（hq 0.11.2，Claude Code 云端会话）侦察时已发现只能搜索、打不开原文，主会话仍派出竞品调研，子任务靠搜索摘要写报告（PARTIAL），主会话提一句就继续写需求文档；用户主动授权联网后才建专用环境，核查发现 65 条里 4 条不实、C-05 选错竞品、差异化结论要改写，返工两份文档。原规则“能搜不能抓算不能联网”只在阶段规则里，`hq-prd` 与 `hq-research` 说法矛盾，停止条件没有“能力缺口”，补救手段只写了“换会话或 --offline”，宿主实际有的建专用环境、request_credential、连接用户电脑、本地交接都没用上。预期：缺口在侦察时发现、第一份计划通知就给出补救选项并自助发起审批，未经同意的降级交付归零，因依据不足造成的下游返工减少。
+- **验收指标**：未经用户同意的降级交付数 = 0（`metrics.py` 6f）；记录了 `capability_gaps` 的 run 中，缺口在侦察阶段（第一份计划通知前）发现的比例 ≥ 80%（人工核对台账“能力缺口”区）；因上游依据不足返工的下游产物数 = 0（人工核对）。
+- **验收判定**：`capability_gaps.degraded_unapproved <= 0 n>=3 since=0.12.0`
+- **状态**：待验证
+- **复盘报告**：无（人工改动，来自用户反馈和 boss-recruit-assistant 运行记录）
+
 ## v0.11.2（2026-11-30）
 
 ### 复盘数据口径：一次通过率只算已审核任务，关键字段覆盖率不足时报“数据不足”

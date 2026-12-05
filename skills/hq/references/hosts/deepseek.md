@@ -93,3 +93,7 @@ experimental_bearer_token = "<YOUR_DEEPSEEK_API_KEY>"   # 官方示例明文写�
 - B 通道不可用或不走 DeepSeek：用 Claude 模型和 Claude 套餐额度，混用时账单要分开记。
 - flash 对 T3/T4 的质量风险：复盘看这两档的一次通过率。
 - 待核实：Claude Code 与 Codex 的适用版本；opus 变量设为 deepseek-v4-pro 是否被官方认可；DeepSeek 并发/速率限制；`CLAUDE_CODE_EFFORT_LEVEL` 与 hq 按档位 effort 的关系；Codex 配置字段是否随版本变化；官方示例里 `deepseek-flash` 与 `deepseek-v4-flash` 两个名字是否等价。
+
+## 6. 能力缺口补救
+
+按所用宿主文档第 6 节：路径二（Claude Code）见 `claude-code.md`，路径三（Codex）见 `codex.md`，dsh 见 `dsh.md`。协议见 `../blockers.md`。
