@@ -333,7 +333,7 @@ class AnonPrivacy(Base):  # majors 7, 8; acceptance 2
         S = "SECRET"
         cases = {"claude-opus-4-5": "claude-opus-4-5", "gpt-5.1-codex-max": "gpt-5.1-codex-max", "o3": "o3",
                  "gemini-2.5-pro": "gemini-2.5-pro", "kimi-k2": "kimi-k2", "deepseek-v3": "deepseek-v3",
-                 "codex:gpt-5.2": "codex:gpt-5.2", "agy:gemini-3-pro": "agy:gemini-3-pro", "flash": "flash", "pro": "pro", "sonnet": "sonnet", "haiku": "haiku", "opus": "opus",
+                 "codex:gpt-5.2": "codex:gpt-5.2", "sonnet": "sonnet", "haiku": "haiku", "opus": "opus",
                  S: "other", "sk-" + S + "123": "other", "my-" + S: "other", "claude-" + "a1B2" * 8: "other",
                  "x " + S: "other", 7: "other", "": "other"}
         for model, want in cases.items():
@@ -347,7 +347,7 @@ class AnonPrivacy(Base):  # majors 7, 8; acceptance 2
             self.assertIn(task["assist"], {"other"}, model)  # none of these is a profile name
 
     def test_assist_profile_names_survive(self):
-        for name in ("codex", "kimi", "claude", "opencode", "gemini", "cursor", "dsh", "agy"):
+        for name in ("codex", "kimi", "claude", "opencode", "gemini", "cursor"):
             self.assertEqual(metrics.a_assist(name), name)
         self.assertEqual(metrics.a_assist("SECRET-profile"), "other")
         self.assertIsNone(metrics.a_assist(None))

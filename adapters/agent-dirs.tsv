@@ -3,4 +3,3 @@
 codex            ~/.codex/agents              .codex/agents      CODEX_AGENTS_DIR            toml
 opencode         ~/.config/opencode/agents    .opencode/agents   OPENCODE_AGENTS_DIR         md
 gemini           ~/.gemini/agents             .gemini/agents     GEMINI_AGENTS_DIR           md
-antigravity      ~/.gemini/config/agents      .agents/agents     ANTIGRAVITY_AGENTS_DIR      md

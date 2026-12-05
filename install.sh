@@ -3,7 +3,7 @@
 # 兼容 bash 3.2（macOS 自带），不使用关联数组。
 # 一行安装：curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v<版本>/install.sh | bash -s -- --host auto
 set -u
-HQ_VERSION=0.13.0
+HQ_VERSION=0.12.0
 SKILLS=(hq hq-retro hq-plan hq-prd hq-research hq-arch hq-design hq-blueprint hq-launch)  # 安装的技能目录（skills/<名>）；新增技能加在这里
 HQ_REPO_URL_DEFAULT=https://github.com/lostoy0/hq-orchestrator.git
 
@@ -31,7 +31,7 @@ hq-orchestrator 安装脚本 v${HQ_VERSION}
 ━━ 装给谁 ━━
   --host <宿主>          要装给哪些工具，可逗号分隔多个
                            auto    自动检测本机已装的工具
-                           all     全部：claude、codex、dsh、opencode、cursor、gemini（旧版）、antigravity
+                           all     全部：claude、codex、dsh、opencode、cursor、gemini
                            both    旧写法，等同 claude,codex
                          例：--host auto
                              --host claude,codex
@@ -47,21 +47,17 @@ hq-orchestrator 安装脚本 v${HQ_VERSION}
                          例：--host claude,codex --layout per-host
   目录对照：~/.claude/skills 被 claude、opencode、cursor 读取；
            ~/.agents/skills 被 codex、dsh、opencode、gemini 读取（详见 adapters/skill-dirs.tsv）
-           ~/.gemini/config/skills 被 antigravity（agy）读取；项目范围它读 <项目>/.agents/skills，和 codex 共用
-           Gemini CLI 已由 Antigravity 取代（旧版，仍可用于企业版和付费 API 密钥），仍可安装
            dsh 也会读取 ~/.agents/skills，所以装过 codex 的不必再装 dsh
 
-━━ 子代理档位模板（让 T0–T4 用不同模型，codex、opencode、gemini、antigravity 有模板）━━
+━━ 子代理档位模板（让 T0–T4 用不同模型，codex、opencode、gemini 有模板）━━
   --with-agents          同时安装 hq-t0…hq-t4 模板
                          例：--host codex --with-agents
   --model-map <映射>     生成模板时填入模型，只能配合一个宿主；没填的档位保留占位符
                            codex、gemini   写模型名；codex 可写 auto，按本机 codex 模型目录推荐
                            opencode        写 provider/model，可带 #思考深度
-                           antigravity     只能写 inherit|flash|pro；不给时 T0–T2 用 flash、T3–T4 用 pro
                          例：--host codex --with-agents --model-map auto
                              --host gemini --with-agents --model-map 'T0=<快模型>,T3=<强模型>'
                              --host opencode --with-agents --model-map 'T0=<提供方>/<模型>,T4=<提供方>/<模型>#high'
-                             --host antigravity --with-agents --model-map 'T2=pro'
   --with-codex-agents    旧写法：只装 Codex 模板，不管 --host 是什么
                          例：--host claude --with-codex-agents
 
@@ -80,7 +76,7 @@ hq-orchestrator 安装脚本 v${HQ_VERSION}
                          例：HQ_REPO_URL=https://example.com/fork.git bash install.sh --host auto
   DSH_HOME=<目录>        dsh 的主目录，默认 ~/.dsh
                          例：DSH_HOME=~/tools/dsh ./install.sh --host dsh
-  CODEX_AGENTS_DIR、OPENCODE_AGENTS_DIR、GEMINI_AGENTS_DIR、ANTIGRAVITY_AGENTS_DIR=<目录>
+  CODEX_AGENTS_DIR、OPENCODE_AGENTS_DIR、GEMINI_AGENTS_DIR=<目录>
                          改放子代理模板的目录
                          例：CODEX_AGENTS_DIR=~/tmp/agents ./install.sh --host codex --with-agents
 
@@ -164,28 +160,17 @@ host_idx() { local i; for i in "${!H_ID[@]}"; do [ "${H_ID[$i]}" = "$1" ] && { e
 dir_idx()  { local i; for i in "${!D_KEY[@]}"; do [ "${D_KEY[$i]}" = "$1" ] && { echo "$i"; return 0; }; done; return 1; }
 dir_path() { local i; i=$(dir_idx "$1") || return 1
   if [ "$scope" = project ]; then printf '%s/%s' "$pdir" "${D_PROJ[$i]}"; else expand "${D_USER[$i]}"; fi; }
-reads() {  # 宿主 $1 是否读目录 key $2：key 相同，或该 key 在当前范围的路径相同（如 antigravity 与 agents 的项目路径都是 .agents/skills）
-  local i e p; i=$(host_idx "$1"); p=$(dir_path "$2")
-  for e in $(printf '%s' "${H_READS[$i]}" | tr ',' ' '); do
-    case "$e" in *@user) [ "$scope" = user ] || continue; e=${e%@user};; esac
-    [ "$e" = "$2" ] && return 0
-    [ "$(dir_path "$e")" = "$p" ] && return 0
-  done
-  return 1; }
+reads() { local i; i=$(host_idx "$1"); case ",${H_READS[$i]}," in *",$2,"*) return 0;; esac; return 1; }
 in_list() { local x n=$1; shift; for x in "$@"; do [ "$x" = "$n" ] && return 0; done; return 1; }
 
 detect() {  # 本机装了哪些工具：检测命令（HQ_NO_CMD_DETECT=1 时跳过，测试用）或检测目录存在
   local i out=()
   for i in "${!H_ID[@]}"; do
-    local c=${H_CMD[$i]} d=${H_DIR[$i]} cmdhit=0 dirhit=0
-    if [ "${HQ_NO_CMD_DETECT:-0}" != 1 ] && [ "$c" != - ] && command -v "$c" >/dev/null 2>&1; then cmdhit=1; fi
-    if [ "$d" != - ] && [ -d "$(expand "$d")" ]; then dirhit=1; fi
-    if [ "${H_ID[$i]}" = dsh ] && [ -n "${DSH_HOME:-}" ]; then dirhit=1; fi
-    # agy 默认装在 ~/.local/bin/agy，常常不在 PATH
-    if [ "${H_ID[$i]}" = antigravity ] && [ "${HQ_NO_CMD_DETECT:-0}" != 1 ] && [ -x "$HOME/.local/bin/agy" ]; then cmdhit=1; fi
-    # agy 也会创建 ~/.gemini（config/ 等）：只凭 ~/.gemini 目录、又没有 gemini 命令和扩展目录时，有 agy 的机器不判定为装了旧版 Gemini CLI
-    if [ "${H_ID[$i]}" = gemini ] && [ $cmdhit = 0 ] && [ -d "$HOME/.gemini/antigravity-cli" ] && [ ! -d "$HOME/.gemini/extensions" ]; then dirhit=0; fi
-    [ $((cmdhit+dirhit)) -gt 0 ] && out+=("${H_ID[$i]}")
+    local c=${H_CMD[$i]} d=${H_DIR[$i]} hit=0
+    if [ "${HQ_NO_CMD_DETECT:-0}" != 1 ] && [ "$c" != - ] && command -v "$c" >/dev/null 2>&1; then hit=1; fi
+    if [ "$d" != - ] && [ -d "$(expand "$d")" ]; then hit=1; fi
+    if [ "${H_ID[$i]}" = dsh ] && [ -n "${DSH_HOME:-}" ]; then hit=1; fi
+    [ $hit = 1 ] && out+=("${H_ID[$i]}")
   done
   [ ${#out[@]} -gt 0 ] && echo "${out[@]}"
 }
@@ -319,7 +304,7 @@ EOF
     done
   done
   [ -n "$first" ] && write_skill_path "$first"
-  [ "$action" = uninstall ] && echo "完成。子代理模板（如装过）不会自动删除：~/.codex/agents/hq-t*.toml、~/.config/opencode/agents/hq-t*.md、~/.gemini/agents/hq-t*.md（旧版 Gemini CLI）、~/.gemini/config/agents/hq-t*.md（Antigravity），或项目里的 .codex/agents/、.opencode/agents/、.gemini/agents/、.agents/agents/（Antigravity）。Gemini 扩展（旧版）请用 gemini extensions uninstall hq-orchestrator。"
+  [ "$action" = uninstall ] && echo "完成。子代理模板（如装过）不会自动删除：~/.codex/agents/hq-t*.toml、~/.config/opencode/agents/hq-t*.md、~/.gemini/agents/hq-t*.md，或项目里的 .codex/agents/、.opencode/agents/、.gemini/agents/。Gemini 扩展请用 gemini extensions uninstall hq-orchestrator。"
   exit 0
 fi
 
@@ -370,7 +355,6 @@ for i in ${FMTS[@]+"${FMTS[@]}"}; do
   done
   if [ $n -eq 0 ]; then AG_NOTE+=("提示: 未找到 adapters/$f/agents/hq-t*.$ext 模板，跳过 $f 的子代理模板")
   elif [ -n "$mmap" ]; then AG_NOTE+=("$f 子代理模板已按 --model-map 填入模型；没填的档位见文件内注释")
-  elif [ "$f" = antigravity ]; then AG_NOTE+=("antigravity 子代理模板 model 默认 T0–T2 flash、T3–T4 pro（只有 inherit|flash|pro，用 --model-map 调整）；思考深度写不进模板，要逐任务指定用 W 通道 --cli agy --effort；未实机运行，见 adapters/antigravity/README.md")
   elif [ "$f" = codex ]; then AG_NOTE+=("codex 子代理模板里的 model 是占位符，必须按 adapters/codex/README.md 替换（或重装时加 --model-map）")
   else AG_NOTE+=("$f 子代理模板未设置 model（继承父会话模型，档位不生效）；按 adapters/$f/README.md 用 --model-map 重装"); fi
 done
@@ -406,11 +390,7 @@ write_skill_path "$first"
 
 # 已装 Gemini 扩展时提醒：用户目录的技能优先于扩展里的同名技能
 if in_list gemini "${HOSTS[@]}" && [ -d "$HOME/.gemini/extensions/hq-orchestrator" ]; then
-  echo "注意: 已装 Gemini 扩展 hq-orchestrator（旧版 Gemini CLI）；Gemini CLI 会优先用这次装到用户/项目目录的副本，扩展里的同名技能被覆盖。建议只留一种（卸载扩展: gemini extensions uninstall hq-orchestrator）。"
-fi
-# Antigravity 只被旧版 Gemini 的 ~/.gemini/skills 覆盖时：CLI 读得到，App 读不到
-if in_list antigravity "${HOSTS[@]}" && [ "$scope" = user ] && in_list gemini ${KEYS[@]+"${KEYS[@]}"} && ! in_list antigravity ${KEYS[@]+"${KEYS[@]}"}; then
-  echo "注意: antigravity 的技能装在 $(dir_path gemini)：Antigravity CLI 会读，Antigravity App 不读。App 也要用就改装 ~/.gemini/config/skills（--host antigravity，不要同时装 gemini）。"
+  echo "注意: 已装 Gemini 扩展 hq-orchestrator；Gemini CLI 会优先用这次装到用户/项目目录的副本，扩展里的同名技能被覆盖。建议只留一种（卸载扩展: gemini extensions uninstall hq-orchestrator）。"
 fi
 # 同一工具从多个目录读到同名技能时提醒
 for h in "${HOSTS[@]}"; do n=0

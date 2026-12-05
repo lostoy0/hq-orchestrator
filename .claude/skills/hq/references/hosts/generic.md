@@ -10,15 +10,14 @@
 |---|---|
 | `opencode` | 见 `opencode.md`；只在它无法使用时（V1 版本、没装 `hq-t*`）按本文件降级 |
 | `cursor` | 系统提示表明是 Cursor Agent；有 `.cursor/` 或 `~/.cursor/` |
-| `antigravity` | 见 `antigravity.md`；只在没装 `hq-t*` 子代理时按本文件降级（W 通道用 `--cli agy`） |
-| `gemini` | 旧版，见 `gemini.md`；只在没装 `hq-t*` 子代理时按本文件降级（W 通道用 `--cli gemini`） |
+| `gemini` | 见 `gemini.md`；只在没装 `hq-t*` 子代理时按本文件降级（W 通道用 `--cli gemini`） |
 | `other` | 都不符合 |
 
 ## 2. 能力表
 
 | 能力 | 怎么做 | 不支持时的降级 |
 |---|---|---|
-| spawn_worker | 有 shell 时用 W 通道。**优先用宿主自己的 CLI**（不需要 `worker_clis` 授权）：Cursor 宿主用 `cli-worker.sh start --cli cursor --model <m> ...`（Antigravity 降级时用 `--cli agy`，旧版 Gemini CLI 用 `--cli gemini`）；能按任务指定模型，档位因此生效。其他 CLI（codex、claude、opencode）属跨厂商，需 `worker_clis` 授权 | 降级模式：主会话按同样的计划**串行**亲自执行，channel 记 `main` |
+| spawn_worker | 有 shell 时用 W 通道。**优先用宿主自己的 CLI**（不需要 `worker_clis` 授权）：Cursor 宿主用 `cli-worker.sh start --cli cursor --model <m> ...`（Gemini CLI 降级时用 `--cli gemini`）；能按任务指定模型，档位因此生效。其他 CLI（codex、claude、opencode）属跨厂商，需 `worker_clis` 授权 | 降级模式：主会话按同样的计划**串行**亲自执行，channel 记 `main` |
 | monitor | W：`cli-worker.sh status --id <id>` / `list` | 降级模式下不需要 |
 | message_worker | 不支持 | W 任务 `stop` 后带补充信息重新 `start` |
 | stop_worker | W：`cli-worker.sh stop --id <id>` | — |
@@ -37,7 +36,7 @@
 
 ## 4. 安装与调用
 
-- 一键安装：`./install.sh --host auto`（自动检测）或 `--host opencode,cursor,antigravity`。默认的最小目录布局下，OpenCode 通常从 `~/.agents/skills` 读到，Antigravity 从 `~/.gemini/config/skills` 读到，Cursor 从 `~/.claude/skills` 读到；`./install.sh --list` 可以先看计划。
+- 一键安装：`./install.sh --host auto`（自动检测）或 `--host opencode,cursor,gemini`。默认的最小目录布局下，OpenCode 和 Gemini CLI 通常从 `~/.agents/skills` 读到，Cursor 从 `~/.claude/skills` 读到；`./install.sh --list` 可以先看计划。
 - 也可用社区通用安装器：`npx skills add lostoy0/hq-orchestrator -a opencode -a cursor -a gemini-cli`（是否完整复制 `scripts/`、`references/` 待核实；缺了脚本时资源检测和 W 通道不可用）。
 - 调用：在会话里说“用 hq 技能 + 目标”，或按该工具的技能触发方式。Gemini CLI 首次激活技能需要用户同意。
 - 脚本路径：先读 `~/.hq/skill-path`（安装脚本写入的 hq 目录），再按 SKILL.md 第 1 步的 find 路径找。
@@ -45,7 +44,7 @@
 ## 5. 已知限制与待核实项
 
 1. 只装了技能，档位不生效；大目标在降级模式下是串行的，用时会明显长于原生宿主。
-2. OpenCode（v0.4.1）、Gemini CLI（v0.4.3，现为旧版）、Antigravity（v0.13.0）已升级为原生宿主（见 `opencode.md`、`gemini.md`、`antigravity.md`）。
+2. OpenCode（v0.4.1）、Gemini CLI（v0.4.3）已升级为原生宿主（见 `opencode.md`、`gemini.md`）。
 3. 待核实：Cursor 子代理的文件格式、能否指定模型；`agent -p` 的 `--model` 参数（团队管理员可禁用 headless）。
 4. Gemini CLI 的子代理已确认可在定义文件里设 `model`（官方文档），见 `gemini.md`。
 5. 待核实：Cursor 是否读取 `~/.agents/skills`（登记表暂未计入，Cursor 按 `~/.claude/skills` 覆盖）。

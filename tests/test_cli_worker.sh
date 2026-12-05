@@ -143,38 +143,6 @@ s=$(wait_state ds8 done); grep -q -- 'backends/dsh-envfile.patch.yml' .hq/worker
 FAKE_NO_USAGE=1 FAKE_EXIT=1 W start --id ds7 --cli dsh --model m --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state ds7 failed); u=$(W usage --id ds7); [ "$s" = failed ] && [ "$(jget "$u" tokens)" = null ] && ok "dsh failure -> failed, usage null" || bad "dsh fail" "$s $u"
 
-# 8c agy 后端：简报作为 -p 参数、--mode 映射、effort 透传、用量只取 result 事件、HQ_AGY_BIN 回退
-W start --id ag1 --cli agy --model gem-x --effort high --brief "$T/brief.md" >/dev/null 2>&1
-s=$(wait_state ag1 done); [ "$s" = done ] && ok "agy worker done" || bad "agy done" "$s"
-grep -q -- '-p do the task --output-format stream-json --model gem-x --effort high --mode auto' .hq/workers/ag1/out.jsonl && grep -q '"prompt","text":"do the task' .hq/workers/ag1/out.jsonl && grep -q '"stdin","text":""' .hq/workers/ag1/out.jsonl && ok "agy args, brief as -p value, no stdin, effort passed through" || bad "agy args" "$(head -3 .hq/workers/ag1/out.jsonl)"
-grep -q '比 workspace-write 宽' .hq/workers/ag1/notes && grep -q '软拒绝' .hq/workers/ag1/notes && grep -q 'cli-worker' .hq/workers/ag1/notes && ok "agy workspace-write -> --mode auto, notes explain" || bad "agy ww notes" "$(cat .hq/workers/ag1/notes 2>&1)"
-# result 事件：(1000-500)+50=550；step_update 的 usage（700/500/30 和 300/0/20）不得累加
-u=$(W usage --id ag1); [ "$(jget "$u" tokens)" = 550 ] && [ "$(jget "$u" cost_usd)" = null ] && [ "$(jget "$u" source)" = agy:result.usage ] && ok "usage agy from result only (cache_read excluded, steps not summed)" || bad "usage agy" "$u"
-W start --id ag2 --cli agy --model gem-x --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
-s=$(wait_state ag2 done); grep -q -- '--mode plan' .hq/workers/ag2/out.jsonl && ! grep -q -- '--mode auto\|--effort\|--dangerously' .hq/workers/ag2/out.jsonl && ! grep -q 'cli-worker' .hq/workers/ag2/notes 2>/dev/null && ok "agy read-only -> --mode plan, no effort when omitted, no proxy commit" || bad "agy ro" "$s $(sed -n 1p .hq/workers/ag2/out.jsonl)"
-W start --id ag3 --cli agy --model gem-x --effort ultra --brief "$T/brief.md" >/dev/null 2>&1; rc=$?
-[ $rc -eq 2 ] && [ ! -e .hq/worktrees/ag3 ] && ! git show-ref --verify --quiet refs/heads/hq/ag3 && ok "agy invalid effort -> exit 2, nothing created" || bad "agy effort" "rc=$rc"
-for e in low medium xhigh max; do
-  W start --id ae-$e --cli agy --model gem-x --effort $e --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
-  s=$(wait_state ae-$e done); grep -q -- "--effort $e --mode plan" .hq/workers/ae-$e/out.jsonl && ok "agy effort $e passed through" || bad "agy effort $e" "$s"
-done
-FAKE_WRITE=out.txt W start --id ag4 --cli agy --model gem-x --brief "$T/brief.md" >/dev/null 2>&1
-s=$(wait_state ag4 done); [ "$s" = done ] && git show hq/ag4:out.txt >/dev/null 2>&1 && [ -z "$(git -C .hq/worktrees/ag4 status --porcelain)" ] && ok "agy workspace-write changes committed on hq/<id> by cli-worker" || bad "agy commit" "$s"
-W start --id ag5 --cli agy --model gem-x --brief "$T/brief.md" --sandbox danger-full-access >/dev/null 2>&1; rc=$?
-[ $rc -eq 2 ] && [ ! -e .hq/worktrees/ag5 ] && ok "agy danger without --allow-dangerous -> exit 2" || bad "agy danger gate" "rc=$rc"
-W start --id ag6 --cli agy --model gem-x --brief "$T/brief.md" --sandbox danger-full-access --allow-dangerous >/dev/null 2>&1
-s=$(wait_state ag6 done); grep -q -- '--dangerously-skip-permissions' .hq/workers/ag6/out.jsonl && ! grep -qE -- '--mode (plan|auto)' .hq/workers/ag6/out.jsonl && ok "agy danger -> --dangerously-skip-permissions with --allow-dangerous" || bad "agy danger" "$s"
-FAKE_NO_USAGE=1 FAKE_EXIT=1 FAKE_WRITE=out.txt W start --id ag7 --cli agy --model gem-x --brief "$T/brief.md" >/dev/null 2>&1
-s=$(wait_state ag7 failed); u=$(W usage --id ag7); [ "$s" = failed ] && [ "$(jget "$u" tokens)" = null ] && ! git show hq/ag7:out.txt >/dev/null 2>&1 && ok "agy failure -> failed, usage null, no proxy commit" || bad "agy fail" "$s $u"
-# PATH 里没有 agy：先用 HQ_AGY_BIN，再退回 $HOME/.local/bin/agy
-mkdir -p "$T/altbin" "$T/home/.local/bin"
-cp "$HERE/tests/fixtures/fake-cli/agy" "$T/altbin/my-agy"; cp "$HERE/tests/fixtures/fake-cli/agy" "$T/home/.local/bin/agy"
-NOAGY_PATH="${PATH#"$HERE/tests/fixtures/fake-cli":}"
-PATH="$NOAGY_PATH" HQ_AGY_BIN="$T/altbin/my-agy" W start --id ag8 --cli agy --model gem-x --brief "$T/brief.md" >/dev/null 2>&1
-s=$(wait_state ag8 done); [ "$s" = done ] && grep -q "^$T/altbin/my-agy -p" .hq/workers/ag8/cmd && ok "agy not on PATH -> HQ_AGY_BIN" || bad "agy HQ_AGY_BIN" "$s $(cat .hq/workers/ag8/cmd 2>&1)"
-PATH="$NOAGY_PATH" HOME="$T/home" W start --id ag9 --cli agy --model gem-x --brief "$T/brief.md" >/dev/null 2>&1
-s=$(wait_state ag9 done); [ "$s" = done ] && grep -q "^$T/home/.local/bin/agy -p" .hq/workers/ag9/cmd && ok "agy not on PATH, no HQ_AGY_BIN -> \$HOME/.local/bin/agy" || bad "agy HOME bin" "$s $(cat .hq/workers/ag9/cmd 2>&1)"
-
 # 9 v0.5.0 --env-file / --label（辅助执行者，如 Kimi 经 claude CLI）
 printf 'ANTHROPIC_BASE_URL=https://kimi.example/anthropic\nANTHROPIC_AUTH_TOKEN=sekret-123\n' > "$T/kimi.env"; chmod 600 "$T/kimi.env"
 out=$(W start --id km --cli claude --model kimi-x --env-file "$T/kimi.env" --label kimi --brief "$T/brief.md" 2>&1)

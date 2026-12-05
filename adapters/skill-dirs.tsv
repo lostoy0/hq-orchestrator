@@ -9,5 +9,3 @@ opencode        ~/.config/opencode/skills     .opencode/skills
 cursor          ~/.cursor/skills              .cursor/skills
 codex-skills    ~/.codex/skills               .codex/skills
 gemini          ~/.gemini/skills              .gemini/skills
-# Antigravity（agy）：个人范围读 ~/.gemini/config/skills（App 与 CLI 共享，推荐）；项目范围读 .agents/skills（与 agents 同一路径，install.sh 按路径去重）。
-antigravity     ~/.gemini/config/skills       .agents/skills

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # 由 adapters/tiers.tsv 生成各宿主的 hq-t0…hq-t4 子代理模板。兼容 bash 3.2。
-#   render.sh --format codex|opencode|gemini|antigravity --out <目录> [--model-map 'T0=<模型>,T3=<模型>']
-#   render.sh --format codex|opencode|gemini|antigravity --check <目录>     与目录里的文件比较，不一致退出 1
+#   render.sh --format codex|opencode|gemini --out <目录> [--model-map 'T0=<模型>,T3=<模型>']
+#   render.sh --format codex|opencode|gemini --check <目录>     与目录里的文件比较，不一致退出 1
 #   render.sh --all                                      重新生成 adapters/<格式>/agents/（仓库维护用）
-# --model-map 的值：codex、gemini 为模型名；opencode 为 provider/model，可带 #variant（不带时按档位追加 #<思考深度>）；antigravity 只能是 inherit|flash|pro。
-# 没填的档位保留占位：codex 写占位符（必须替换），opencode、gemini 不写 model（继承父会话模型），antigravity 按档位默认（T0–T2 flash，T3–T4 pro）。
+# --model-map 的值：codex、gemini 为模型名；opencode 为 provider/model，可带 #variant（不带时按档位追加 #<思考深度>）。
+# 没填的档位保留占位：codex 写占位符（必须替换），opencode、gemini 不写 model（继承父会话模型）。
 # 退出码: 0 成功; 1 --check 不一致; 2 参数非法
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FORMATS="codex opencode gemini antigravity"
+FORMATS="codex opencode gemini"
 
 die2() { echo "错误: $1" >&2; sed -n '2,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
@@ -50,9 +50,6 @@ if [ -n "$map" ]; then
     if [ "$fmt" = opencode ]; then
       case "$v" in */*) ;; *) die2 "opencode 的模型要写成 provider/model[#variant]: $v";; esac
     fi
-    if [ "$fmt" = antigravity ]; then
-      case "$v" in inherit|flash|pro) ;; *) die2 "antigravity 的 model 只能是 inherit|flash|pro: $v";; esac
-    fi
     eval "M_$k=\$v"
   done
 fi
@@ -93,24 +90,6 @@ while read -r tier effort cls desc; do
       echo 'developer_instructions = """'
       body "$tier"
       echo '"""'
-    } >"$f"
-  elif [ "$fmt" = antigravity ]; then
-    case "$tier" in T3|T4) dm=pro;; *) dm=flash;; esac
-    [ -n "$m" ] || m=$dm
-    {
-      echo "---"
-      echo "# 由 adapters/render.sh 从 adapters/tiers.tsv 生成，请改 tiers.tsv 后重新生成，不要手改。"
-      echo "# Antigravity CLI 子代理格式（官方文档 subagents.md，未实机运行）；放在 ~/.gemini/config/agents/ 或 <项目>/.agents/agents/。"
-      echo "# model 只有 inherit|flash|pro，没有思考深度字段（本档原定思考深度 ${effort}）；要逐任务指定思考深度，用 W 通道 --cli agy --effort。"
-      echo "# 不写 tools：tools 名字写错可能让子代理挂起，不写则按默认。"
-      echo "name: $name"
-      echo "description: \"HQ 档位 ${tier}（${cls}）：适合${desc}由 hq 技能按档位派发。\""
-      echo "model: $m"
-      echo "---"
-      echo
-      body "$tier"
-      echo "思考深度写不进本模板：需要逐任务指定时改用 W 通道（cli-worker.sh --cli agy --effort ${effort}）。"
-      echo "工作目录：任务说明写了 worktree 路径时，所有读写和命令都只在该目录内进行（命令先 cd 进去），不要改动主工作区。"
     } >"$f"
   elif [ "$fmt" = gemini ]; then
     {

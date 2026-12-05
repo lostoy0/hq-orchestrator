@@ -32,13 +32,13 @@ fresh; HOME="$T/h" DSH_HOME="$T/dh" bash "$INST" --host dsh >"$T/out" 2>&1; rc=$
 fresh; HOME="$T/h" DSH_HOME="$T/dh" bash "$INST" --host dsh --scope project --project-dir "$T/p" >"$T/out" 2>&1; rc=$?
 [ $rc = 0 ] && [ -f "$T/p/.dsh/skills/hq/SKILL.md" ] && [ ! -e "$T/dh" ] && ok "dsh/project 装到 <项目>/.dsh/skills" || bad "dsh/project" "rc=$rc"
 
-# 5c. all（v0.4 起为全部登记宿主 + 最小目录集合）：~/.agents 和 ~/.claude 两处，加 antigravity 专属的 ~/.gemini/config/skills（agy 不读前两处）
+# 5c. all（v0.4 起为全部登记宿主 + 最小目录集合）：只装 ~/.agents 和 ~/.claude 两处
 fresh; inst --host all; rc=$?
-[ $rc = 0 ] && [ -f "$T/h/.claude/skills/hq/SKILL.md" ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && [ -f "$T/h/.gemini/config/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.gemini/skills" ] && [ ! -e "$T/h/.dsh" ] && [ ! -e "$T/h/.config" ] && [ ! -e "$T/h/.cursor" ] && ok "all 最小集合只装三处" || bad "all" "rc=$rc"
-# 5c'. all --layout per-host：七个工具各自的专属目录
+[ $rc = 0 ] && [ -f "$T/h/.claude/skills/hq/SKILL.md" ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.dsh" ] && [ ! -e "$T/h/.config" ] && [ ! -e "$T/h/.cursor" ] && [ ! -e "$T/h/.gemini" ] && ok "all 最小集合只装两处" || bad "all" "rc=$rc"
+# 5c'. all --layout per-host：六个工具各自的专属目录
 fresh; inst --host all --layout per-host; rc=$?
-n=0; for d in .claude/skills .agents/skills .dsh/skills .config/opencode/skills .cursor/skills .gemini/skills .gemini/config/skills; do [ -f "$T/h/$d/hq/SKILL.md" ] && n=$((n+1)); done
-[ $rc = 0 ] && [ $n = 7 ] && ok "all per-host 七处都装" || bad "all per-host" "rc=$rc n=$n"
+n=0; for d in .claude/skills .agents/skills .dsh/skills .config/opencode/skills .cursor/skills .gemini/skills; do [ -f "$T/h/$d/hq/SKILL.md" ] && n=$((n+1)); done
+[ $rc = 0 ] && [ $n = 6 ] && ok "all per-host 六处都装" || bad "all per-host" "rc=$rc n=$n"
 
 # 5d. both 仍兼容：只装 claude + codex
 fresh; inst --host both; rc=$?
@@ -170,12 +170,12 @@ fi
 
 # 20. 版本号一致：install.sh 与 plugin.json、marketplace.json
 v=$(sed -n 's/^HQ_VERSION=//p' "$INST")
-grep -q "\"version\": \"$v\"" "$REPO/.claude-plugin/plugin.json" && grep -q "\"version\": \"$v\"" "$REPO/.claude-plugin/marketplace.json" && grep -q "\"version\": \"$v\"" "$REPO/gemini-extension.json" && grep -q "\"version\": \"$v\"" "$REPO/.antigravity-plugin/plugin.json" && ok "版本号一致 ($v)" || bad "version" "install.sh=$v"
+grep -q "\"version\": \"$v\"" "$REPO/.claude-plugin/plugin.json" && grep -q "\"version\": \"$v\"" "$REPO/.claude-plugin/marketplace.json" && grep -q "\"version\": \"$v\"" "$REPO/gemini-extension.json" && ok "版本号一致 ($v)" || bad "version" "install.sh=$v"
 
 # 21. 登记表的每个宿主都有说明，读取目录都在 skill-dirs.tsv 里
 okreg=1
 while read -r id lv pr rd rest; do case "$id" in ''|\#*) continue;; esac
-  for k in $(echo "$pr,$rd" | tr ',' ' ' | sed 's/@user//g'); do grep -Eq "^$k[[:space:]]" "$REPO/adapters/skill-dirs.tsv" || { okreg=0; echo "  $id: 未登记目录 $k"; }; done
+  for k in $(echo "$pr,$rd" | tr ',' ' '); do grep -Eq "^$k[[:space:]]" "$REPO/adapters/skill-dirs.tsv" || { okreg=0; echo "  $id: 未登记目录 $k"; }; done
   case "$lv" in native) [ -f "$REPO/skills/hq/references/hosts/$id.md" ] || [ "$id" = claude ] || { okreg=0; echo "  $id: 缺宿主文档"; };; basic) ;; *) okreg=0;; esac
 done <"$REPO/adapters/hosts.tsv"
 [ -f "$REPO/skills/hq/references/hosts/generic.md" ] || okreg=0
@@ -299,68 +299,6 @@ bash "$INST" --bogus >"$T/out" 2>&1; rc=$?
 ROOTD="$(dirname "$INST")"
 hits=$(cd "$ROOTD" && find install.sh adapters skills tests -name '*.sh' -exec perl -ne 'print "$ARGV:$.: $_" if /(?<!\\)\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]/; close ARGV if eof' {} +)
 [ -z "$hits" ] && ok "紧跟非 ASCII 的变量都带花括号（兼容 bash 3.2）" || bad "bash 3.2 多字节变量名" "$hits"
-
-# ---------- Antigravity（agy）宿主 ----------
-# 34. 技能目录：个人范围 ~/.gemini/config/skills，项目范围 <项目>/.agents/skills；不碰 Gemini CLI 的 .gemini/skills
-fresh; inst --host antigravity; rc=$?
-[ $rc = 0 ] && [ -f "$T/h/.gemini/config/skills/hq/SKILL.md" ] && [ -f "$T/h/.gemini/config/skills/hq-retro/SKILL.md" ] && [ ! -e "$T/h/.gemini/skills" ] && [ ! -e "$T/h/.agents" ] && ok "antigravity/user 装到 ~/.gemini/config/skills" || bad "antigravity/user" "rc=$rc"
-fresh; inst --host antigravity --scope project --project-dir "$T/p"; rc=$?
-[ $rc = 0 ] && [ -f "$T/p/.agents/skills/hq/SKILL.md" ] && [ ! -e "$T/p/.gemini" ] && [ ! -e "$T/h/.gemini" ] && ok "antigravity/project 装到 <项目>/.agents/skills" || bad "antigravity/project" "rc=$rc"
-# 34b. 项目范围与 codex 共用 .agents/skills：只装一份，两个宿主都列为读者；个人范围各装各的
-fresh; inst --host codex,antigravity --scope project --project-dir "$T/p"; rc=$?
-[ $rc = 0 ] && [ "$(grep -c '^安装 hq ->' "$T/out")" = 1 ] && grep -q '"hosts":\["codex","antigravity"\]' "$T/p/.agents/skills/hq/.hq-install.json" && ok "codex,antigravity 项目范围只装一份 .agents/skills" || bad "antigravity+codex project" "rc=$rc $(grep 安装 "$T/out")"
-fresh; inst --host codex,antigravity; rc=$?
-[ $rc = 0 ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && [ -f "$T/h/.gemini/config/skills/hq/SKILL.md" ] && ok "codex,antigravity 个人范围装两处（agy 不读 ~/.agents/skills）" || bad "antigravity+codex user" "rc=$rc"
-# 34c. gemini,antigravity：个人范围共用 ~/.gemini/skills（agy CLI 也读），项目范围共用 .agents/skills（agy 不读 .gemini/skills，所以不能装到那里）
-fresh; inst --host gemini,antigravity; rc=$?
-[ $rc = 0 ] && [ -f "$T/h/.gemini/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.gemini/config" ] && grep -q "App 不读" "$T/out" && ok "gemini,antigravity 个人范围只装 ~/.gemini/skills 并提示 App 不读" || bad "antigravity+gemini user" "rc=$rc"
-fresh; inst --host gemini,antigravity --scope project --project-dir "$T/p"; rc=$?
-[ $rc = 0 ] && [ -f "$T/p/.agents/skills/hq/SKILL.md" ] && [ ! -e "$T/p/.gemini" ] && ok "gemini,antigravity 项目范围只装 .agents/skills（不装 agy 读不到的 .gemini/skills）" || bad "antigravity+gemini project" "rc=$rc"
-# 35. --with-agents：5 个模板，model 按档位默认；项目范围装到 .agents/agents；ANTIGRAVITY_AGENTS_DIR 可覆盖
-fresh; inst --host antigravity --with-agents; rc=$?
-d="$T/h/.gemini/config/agents"; bad35=""
-for t in 0 1 2; do grep -qx 'model: flash' "$d/hq-t$t.md" || bad35="$bad35 t$t"; done
-for t in 3 4; do grep -qx 'model: pro' "$d/hq-t$t.md" || bad35="$bad35 t$t"; done
-for t in 0 1 2 3 4; do grep -qx "name: hq-t$t" "$d/hq-t$t.md" && grep -q '^description: ' "$d/hq-t$t.md" && ! grep -q '^tools:' "$d/hq-t$t.md" || bad35="$bad35 fm$t"; done
-[ $rc = 0 ] && [ "$(ls "$d"/hq-t*.md 2>/dev/null | wc -l | tr -d ' ')" = 5 ] && [ -z "$bad35" ] && grep -q "W 通道" "$T/out" && ok "antigravity --with-agents 个人范围：5 个模板，T0-T2 flash、T3-T4 pro" || bad "antigravity agents user" "rc=$rc $bad35"
-fresh; inst --host antigravity --scope project --project-dir "$T/p" --with-agents --model-map 'T0=inherit,T4=flash'; rc=$?
-[ $rc = 0 ] && grep -qx 'model: inherit' "$T/p/.agents/agents/hq-t0.md" && grep -qx 'model: flash' "$T/p/.agents/agents/hq-t4.md" && grep -qx 'model: pro' "$T/p/.agents/agents/hq-t3.md" && grep -qx 'model: flash' "$T/p/.agents/agents/hq-t1.md" && [ ! -e "$T/h/.gemini" ] && ok "antigravity --model-map 项目范围（inherit|flash|pro，其余按默认）" || bad "antigravity agents project" "rc=$rc $(tail -2 "$T/out")"
-fresh; HOME="$T/h" ANTIGRAVITY_AGENTS_DIR="$T/ag" bash "$INST" --host antigravity --with-agents >"$T/out" 2>&1; rc=$?
-[ $rc = 0 ] && [ -f "$T/ag/hq-t2.md" ] && [ ! -e "$T/h/.gemini/config/agents" ] && ok "ANTIGRAVITY_AGENTS_DIR 覆盖模板目录" || bad "antigravity agents env" "rc=$rc"
-fresh; mkdir -p "$T/h/.gemini/config/agents"; echo keep >"$T/h/.gemini/config/agents/hq-t3.md"
-inst --host antigravity --with-agents; rc=$?
-[ $rc = 3 ] && grep -q keep "$T/h/.gemini/config/agents/hq-t3.md" && [ ! -e "$T/h/.gemini/config/skills" ] && ok "antigravity 模板已存在 => 3 且不装一半" || bad "antigravity agents exists" "rc=$rc"
-# 35b. --model-map 非法值 => 2 且不写入
-for m in 'T0=gemini-3-pro' 'T0=Flash' 'T9=flash' 'T0='; do
-  fresh; inst --host antigravity --with-agents --model-map "$m"; rc=$?
-  [ $rc = 2 ] && [ -z "$(ls -A "$T/h")" ] && ok "antigravity 非法 --model-map '$m' 退出码 2 且不写入" || bad "antigravity bad map '$m'" "rc=$rc"
-done
-# 36. render.sh：仓库模板与生成器一致；--all 包含 antigravity
-bash "$R" --format antigravity --check "$REPO/adapters/antigravity/agents" >"$T/out" 2>&1 && ok "antigravity 模板与 tiers.tsv 一致" || bad "antigravity render check" "$(cat "$T/out")"
-cp "$REPO/adapters/antigravity/agents/hq-t0.md" "$T/t0.bak"; echo x >>"$REPO/adapters/antigravity/agents/hq-t0.md"
-bash "$R" --format antigravity --check "$REPO/adapters/antigravity/agents" >/dev/null 2>&1; rc=$?
-cp "$T/t0.bak" "$REPO/adapters/antigravity/agents/hq-t0.md"
-[ $rc = 1 ] && ok "antigravity 模板被改动时 --check 退出码 1" || bad "antigravity check drift" "rc=$rc"
-[ -f "$REPO/adapters/antigravity/README.md" ] && grep -q "未实机运行" "$REPO/adapters/antigravity/README.md" && ok "antigravity README 注明未实机运行" || bad "antigravity README" "-"
-# 37. 自动检测：目录 ~/.gemini/antigravity-cli、假 agy 命令、~/.local/bin/agy 都能认出；仅有 ~/.gemini（agy 的 config 也在这）不算旧版 gemini
-fresh; mkdir -p "$T/h/.gemini/antigravity-cli"
-HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host auto >"$T/out" 2>&1; rc=$?
-[ $rc = 0 ] && [ -f "$T/h/.gemini/config/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.gemini/skills" ] && grep -q "^宿主: antigravity " "$T/out" && ok "auto 按目录 ~/.gemini/antigravity-cli 认出 antigravity（不误判 gemini）" || bad "auto antigravity dir" "rc=$rc $(head -2 "$T/out")"
-fresh; mkdir -p "$T/fc2"; printf '#!/bin/sh\nexit 0\n' >"$T/fc2/agy"; chmod +x "$T/fc2/agy"
-PATH="$T/fc2:$PATH" HOME="$T/h" bash "$INST" --host auto >"$T/out" 2>&1; rc=$?
-[ $rc = 0 ] && [ -f "$T/h/.gemini/config/skills/hq/SKILL.md" ] && grep -Eq "^宿主: .*antigravity" "$T/out" && ok "auto 按命令 agy 认出 antigravity" || bad "auto antigravity cmd" "rc=$rc $(head -2 "$T/out")"
-fresh; mkdir -p "$T/h/.local/bin"; printf '#!/bin/sh\nexit 0\n' >"$T/h/.local/bin/agy"; chmod +x "$T/h/.local/bin/agy"
-HOME="$T/h" bash "$INST" --list >"$T/out" 2>&1; rc=$?
-[ $rc = 0 ] && grep -q "✓ antigravity" "$T/out" && ok "agy 不在 PATH 时按 ~/.local/bin/agy 认出" || bad "auto antigravity localbin" "rc=$rc"
-fresh; mkdir -p "$T/h/.gemini"
-HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host auto >"$T/out" 2>&1; rc=$?
-[ $rc = 0 ] && grep -q "^宿主: gemini " "$T/out" && ! grep -q "antigravity" "$T/out" && ok "只有 ~/.gemini 时仍认作 gemini（旧版），不认 antigravity" || bad "auto gemini only" "rc=$rc $(head -2 "$T/out")"
-# 38. 帮助、旧版标注、卸载提示
-inst --help; grep -q "antigravity" "$T/out" && grep -q "旧版" "$T/out" && grep -q "ANTIGRAVITY_AGENTS_DIR" "$T/out" && ok "--help 说明 antigravity 和旧版 gemini" || bad "help antigravity" "-"
-fresh; inst --host antigravity; inst --uninstall; rc=$?
-[ $rc = 0 ] && grep -q "~/.gemini/config/agents/hq-t" "$T/out" && [ ! -e "$T/h/.gemini/config/skills/hq" ] && ok "--uninstall 提示 antigravity 子代理模板位置并删除技能" || bad "uninstall antigravity" "rc=$rc"
-fresh; inst --host gemini; grep -q "旧版" "$T/out" && ok "gemini 安装后的下一步标注旧版" || bad "gemini legacy note" "-"
-fresh; inst --host antigravity; grep -q "W 通道 --cli agy" "$T/out" && ok "antigravity 下一步提示 W 通道" || bad "antigravity next step" "-"
 
 echo "----"
 echo "SUMMARY: $pass passed, $fail failed"

@@ -20,22 +20,7 @@
 
 ---
 
-## v0.13.0（2026-12-05）
-
-### 接入 Antigravity（`agy`），Gemini CLI 改为旧版
-- **改动**：
-  - 新宿主 `antigravity`：`skills/hq/references/hosts/antigravity.md`（识别、能力表、档位映射、安装、限制、能力缺口补救）；`SKILL.md` 第 1 步宿主识别先于 gemini 判断 antigravity；`runtimes.md`、`calibration.md`、`hosts/generic.md`、`metrics-schema.md`、`playbook-template.md` 同步。
-  - W 通道新后端 `skills/hq/scripts/backends/agy.sh`（`cli-worker.sh --cli agy`）：简报作为 `-p` 参数，`--output-format stream-json`；read-only → `--mode plan`，workspace-write → `--mode auto`（比工作区宽，由 cli-worker 代提交），danger-full-access → `--dangerously-skip-permissions`；`--effort` 只接受 low/medium/high/xhigh/max；用量只取 `result.usage`，tokens = max(input − cache_read, 0) + output；`agy` 不在 PATH 时找 `HQ_AGY_BIN`、`~/.local/bin/agy`。假 CLI `tests/fixtures/fake-cli/agy`，`tests/test_cli_worker.sh` 加 16 项。
-  - 安装：`install.sh --host antigravity`，技能装到 `~/.gemini/config/skills`（项目范围 `.agents/skills`，与 codex 共用、按路径去重）；`--with-agents` 生成 `adapters/antigravity/agents/hq-t0…t4.md`（`model` 默认 T0–T2 `flash`、T3–T4 `pro`，`--model-map` 只接受 inherit/flash/pro）；`--host auto` 认 `agy`、`~/.local/bin/agy`、`~/.gemini/antigravity-cli`，只有 Antigravity 留下的 `~/.gemini` 不再误判为 Gemini CLI。`tests/test_install.sh` 加相应用例。
-  - 插件清单 `.antigravity-plugin/plugin.json`：`agy plugin install https://github.com/lostoy0/hq-orchestrator` 直接装全部技能。
-  - 9 个技能找 hq 目录的 find 路径加 `~/.gemini/config/skills`、`~/.gemini/config/plugins`、`~/.gemini/antigravity-cli/skills`。
-  - `assist-config.py` 的 `KNOWN_CLIS`、`metrics.py` 的 `ASSIST_NAMES` 加 `agy`；`metrics.py` 脱敏导出的 `host` 取值加 `antigravity`，`model` 保留 `flash`/`flash_lite`/`pro`。
-  - Gemini CLI 标为旧版（`hosts/gemini.md` 顶部说明、安装提示、README），代码和扩展保留不删。
-- **原因/假设**：Gemini CLI 已由 Antigravity 取代（用户本机已删除 Gemini CLI，改用 `agy`）。Antigravity 的子代理模板只能选 `flash`/`pro`、没有思考深度字段，所以逐任务的思考深度走 W 通道 `--cli agy --effort`。全部按官方文档写，**未实机运行**。
-- **验收指标**：本地实机核对（`agy plugin install`、`hq-t*` 加载、W 通道 `start/usage` 有 tokens）全部通过；之后 host 为 `antigravity` 的运行，W 任务 `usage.tokens` 非空率 ≥ 0.9。
-- **验收判定**：不适用：先本地实机核对，样本不足前人工判断
-- **状态**：待验证
-- **复盘报告**：无（人工改动）
+## 未发布
 
 ### 升档无效时换方案；`max` 例外收紧；dsh 后端显式 `--env-file` 优先
 - **改动**：

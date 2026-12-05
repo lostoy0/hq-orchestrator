@@ -1,6 +1,4 @@
-# 宿主适配：Gemini CLI（旧版）
-
-> **旧版**：Gemini CLI 已由 Antigravity（命令 `agy`）取代，新用户请用 `antigravity.md`；W 通道请用 `--cli agy`。本文件只为仍在用 Gemini CLI 的用户（企业版、付费 API 密钥）保留，不再新增功能。
+# 宿主适配：Gemini CLI
 
 ## 1. 概述与适用版本
 
