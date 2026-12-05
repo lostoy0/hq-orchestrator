@@ -62,14 +62,20 @@ DeepSeek 只有 pro 和 flash 两档，五档合成两档，靠思考深度区�
 
 ## 6. 能力缺口补救
 
-协议见 `../blockers.md`。dsh 在用户电脑上运行，没有“用户电脑”类缺口。dsh 的权限和网络设置方式**未核实**（2026-12-04 本地核实时，那台电脑没有安装 dsh，`command -v dsh` 无结果；装有 dsh 的电脑上可补测）。
+协议见 `../blockers.md`。dsh 在用户电脑上运行，没有“用户电脑”类缺口。以下写法已在 DeepSeek Harness 桌面版 0.2.2-rc.5 自带的 CLI 上实机核实（2026-12-04，macOS，Seatbelt 沙箱；用 `dsh headless` 加临时 `DSH_HOME` 跑，默认 workspace-write 档）。桌面版不会把 `dsh` 放进 PATH，CLI 在 `/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`。桌面界面里的审批卡片和 `/permission` 命令按随包文档写，没有在界面上实测；版本升级后以 `dsh --help`、`dsh headless --help` 为准。
 
 | 抽象能力 | dsh |
 |---|---|
-| request_env_change | 无自助审批工具：告诉用户被挡的主机或工具，请用户在本机网络或 dsh 配置里放行后重试；或 handoff_local_session |
-| request_credential | 无表单：请用户把密钥写进环境变量或配置文件（不贴进聊天） |
+| request_env_change | **dsh 默认不限网络**：沙箱模式只管文件写入，不限网络（随包文档写明“网络仍不受限制”）。实测 bash 工具里 `curl ... https://example.com` 返回 200，没有放行开关可调。命令工具联不上网时，原因在本机网络、代理或防火墙，不在 dsh：告诉用户被挡的主机，请用户在本机网络或代理里放行；或 handoff_local_session |
+| request_credential | 无表单。DeepSeek 密钥的环境变量名是 `DEEPSEEK_API_KEY`。三个来源，按优先级：桌面端设置里保存的密钥（写进 `$DSH_HOME/.credentials.yaml`，优先于环境变量）→ 启动 dsh 时的环境变量 → `<启动目录>/.env` → `$DSH_HOME/.env`。`dsh headless` 默认**不用**桌面端保存的密钥和登录凭据，只认环境变量和两个 `.env`。请用户用其中一种方式配好，不贴进聊天。实测父进程的普通环境变量会传进 bash 工具（`HQ_TEST_VAR` 能读到）；**`DSH_` 开头的变量会被 dsh 替换成自己管理的值**（`DSH_TEST_VAR` 读到空），给子任务传值时不要用 `DSH_` 前缀 |
 | attach_local_machine | 不需要：已在本机 |
 | handoff_local_session | 按 `../handoff-template.md` 生成，交给本机其他有浏览器能力的会话，或请用户换环境 |
 | request_purchase | 只说明，不代买 |
 
-**权限被拒时**：告诉用户被拒的操作原文，请用户在 dsh 的权限设置里放行，或在本地另开会话执行。
+**权限被拒时怎么放行**：dsh 的权限由沙箱档位（`read-only` / `workspace-write` / `danger-full-access`，只管文件写入）和审批策略（`ask` / `never`）组成，用权限预设（permission preset）一起切换。默认 `workspace-write` + `ask`：能写会话工作目录和临时目录，写其他位置会被拒。
+
+- 拒绝原文（实测，写工作区外的文件）：`Operation not permitted`，后面跟 `[sandbox: file access denied under workspace-write mode]` 和 `[sandbox: escalation available — retry this exact command once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]`。
+- 交互会话（桌面端）：模型带 `sandbox_permissions` 和一句理由重试同一条命令，会弹审批卡片，用户批准后**只对这一次调用**生效。要长期切换，用户在会话里输入 `/permission`（不带参数列出可选预设，带预设名就切换过去），只影响当前会话。
+- 非交互运行（`dsh headless`）：没有审批通道。实测提权重试直接失败：`sandbox escalation to "danger-full-access" requires approval, but no approval channel is available`（`SANDBOX_ESCALATION_UNAVAILABLE`），不会卡住等待。`--approval-policy never` 时同样被拒。
+- **只放行需要的那一项（推荐）**：要写工作区外的某个目录，启动时加 `--add-dir <物理绝对路径>`（可重复）。只对这次运行生效，恢复会话时要重新给。实测同一条写命令加 `--add-dir` 后成功，其他目录仍然受限。也可以用 `--permission-mode <预设名>` 换预设，同样只对这次运行生效。
+- 不建议 `--permission-mode danger-full-access`（不限文件写入、不审批），也不建议 `--permission-mode auto`（实验性的 Auto review，不提供文件沙箱），除非用户明确授权。也可以请用户在本地另开会话执行。
