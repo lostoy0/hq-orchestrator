@@ -1530,7 +1530,7 @@ ENUMS = {
     "kind": {"code", "docs", "research", "review", "config"},
     "risk": {"low", "med", "high"},
     "tier": {"T0", "T1", "T2", "T3", "T4"},
-    "host": {"claude-code", "codex", "dsh", "opencode", "cursor", "gemini", "other"},
+    "host": {"claude-code", "codex", "dsh", "opencode", "cursor", "antigravity", "gemini", "other"},
     "channel": {"A", "B", "C", "D", "W", "main"},
     "verify_level": {"doc", "code", "high", "e2e"},
     "review_outcome": {"pass", "pass_with_fixes", "rework", "failed"},
@@ -1569,9 +1569,9 @@ def a_token(v):
 
 # only vendor-shaped model names leave the machine ("claude-opus-4-5", "gpt-5.1-codex", "o3", "codex:gpt-5.2");
 # a free-form string that merely fits TOKEN_RE could be a pasted secret
-MODEL_RE = re.compile(r"^(?:[a-z][a-z0-9_-]{0,15}:)?(?:claude-|gpt-|o\d|gemini-|deepseek|kimi|haiku|sonnet|opus|codex)"
-                      r"[a-z0-9._-]{0,40}$", re.I)
-ASSIST_NAMES = {"codex", "kimi", "claude", "opencode", "gemini", "cursor", "dsh"}
+MODEL_RE = re.compile(r"^(?:(?:[a-z][a-z0-9_-]{0,15}:)?(?:claude-|gpt-|o\d|gemini-|deepseek|kimi|haiku|sonnet|opus|codex)"
+                      r"[a-z0-9._-]{0,40}|flash|flash_lite|pro)$", re.I)  # 后三个是 Antigravity 子代理模板的模型档次
+ASSIST_NAMES = {"codex", "kimi", "claude", "opencode", "gemini", "cursor", "dsh", "agy"}
 
 
 def a_model(v):

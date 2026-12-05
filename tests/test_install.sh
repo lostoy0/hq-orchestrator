@@ -170,7 +170,7 @@ fi
 
 # 20. 版本号一致：install.sh 与 plugin.json、marketplace.json
 v=$(sed -n 's/^HQ_VERSION=//p' "$INST")
-grep -q "\"version\": \"$v\"" "$REPO/.claude-plugin/plugin.json" && grep -q "\"version\": \"$v\"" "$REPO/.claude-plugin/marketplace.json" && grep -q "\"version\": \"$v\"" "$REPO/gemini-extension.json" && ok "版本号一致 ($v)" || bad "version" "install.sh=$v"
+grep -q "\"version\": \"$v\"" "$REPO/.claude-plugin/plugin.json" && grep -q "\"version\": \"$v\"" "$REPO/.claude-plugin/marketplace.json" && grep -q "\"version\": \"$v\"" "$REPO/gemini-extension.json" && grep -q "\"version\": \"$v\"" "$REPO/.antigravity-plugin/plugin.json" && ok "版本号一致 ($v)" || bad "version" "install.sh=$v"
 
 # 21. 登记表的每个宿主都有说明，读取目录都在 skill-dirs.tsv 里
 okreg=1

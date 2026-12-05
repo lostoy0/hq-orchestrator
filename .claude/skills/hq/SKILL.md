@@ -25,10 +25,10 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 ## 辅助执行者（可选，默认关闭）
 
-让主宿主只做难的、重要的任务，把需求明确的中低难度任务交给更便宜的辅助模型（如 Codex、Kimi），产出一律由主宿主审核后才归并。**主宿主就是运行本插件的宿主和模型**（Claude Code、Codex、Gemini CLI 等都可能），不要假定是 Claude；接手、审核、重新选档都按主宿主自己的映射。
+让主宿主只做难的、重要的任务，把需求明确的中低难度任务交给更便宜的辅助模型（如 Codex、Kimi），产出一律由主宿主审核后才归并。**主宿主就是运行本插件的宿主和模型**（Claude Code、Codex、Antigravity 等都可能），不要假定是 Claude；接手、审核、重新选档都按主宿主自己的映射。
 - **开启**：三层设置，后者逐项覆盖前者：用户级 `~/.hq/config.yaml`（所有项目共用，`$HQ_HOME` 可改目录）→ 项目 PLAYBOOK 授权区的 `assist` → 命令参数 `/hq --assist codex,kimi [--assist-max T1] <目标>`（按顺序优先，只影响本次运行）。`--assist off` 本次关闭；PLAYBOOK 里 `use: []` 表示沿用用户级，`use: off` 才是本项目关闭。`--stay` 可以和它连用。
 - **保存设置**：`--save` 把本次的辅助设置写进用户级配置（以后所有项目都生效），`--save-project` 只写进本项目 PLAYBOOK。可以同时带 `--assist-models T0=<模型>,T1=<模型>,T2=<模型>`、`--assist-effort T0=low,T1=low,T2=medium`，它们作用于 `--assist` 名单里的第一个 profile；新 profile 还可带 `--assist-cli <cli>`、`--assist-env-file <路径>`（例如 kimi）。都用同目录的 `scripts/assist-config.py set` 写入（`--scope user|project --use <名单> [--max-tier <档>] [--profile <名> --cli … --env-file … --models … --effort …] --auto-models`），不要手改文件；`--auto-models` 只补没填的 codex 档位，不覆盖已填的。没给目标（如 `/hq --assist codex --save`）时只保存不运行：保存后运行 `assist-config.py show`，把它的输出（写到哪个文件、名单、每档模型和思考深度、来源）原样给用户，再说一句“要改某一档，用 `--assist-models T2=<模型>` 再保存一次”，然后结束。`set` 失败（退出码 1）时把它的错误原样告诉用户，不加 `--force` 重试。`/hq --assist-show` 只运行 `show` 和 `check` 并报告，不保存、不运行。用户用自然语言说同样的意思（“以后辅助都用 codex，T2 用 gpt-6.2-astra、思考 high”“只给这个项目配 kimi”），等同对应的参数。
-- **配置**：每个辅助执行者是 PLAYBOOK `assist.profiles` 里的一项：用哪个 CLI（W 通道）、T0–T2 各用什么模型、可选 `env_file`（接口地址和密钥，权限 600；只写路径，密钥绝不写进 PLAYBOOK、台账或说明）。Kimi 的接法见 `references/hosts/kimi.md`。没有同名 profile 时：名字正好是 W 通道支持的 CLI（codex、claude、opencode、gemini、cursor）就直接用这个 CLI；否则这个名字本次不可用。**某档没填模型时**：codex 用 `assist-config.py check --json` 的 `fills`（读本机 `codex debug models` 的模型目录、按模型说明推荐的模型和思考深度），本次照用，台账“决策”区记一行 `assist_auto_models:<profile>:<T0=…,…>`，第一次汇报里说明一次并给出保存命令（`/hq --assist codex --save`）；其他 CLI 按其宿主文档第 3 节的档位映射选。
+- **配置**：每个辅助执行者是 PLAYBOOK `assist.profiles` 里的一项：用哪个 CLI（W 通道）、T0–T2 各用什么模型、可选 `env_file`（接口地址和密钥，权限 600；只写路径，密钥绝不写进 PLAYBOOK、台账或说明）。Kimi 的接法见 `references/hosts/kimi.md`。没有同名 profile 时：名字正好是 W 通道支持的 CLI（codex、claude、opencode、agy、gemini、cursor、dsh）就直接用这个 CLI；否则这个名字本次不可用。**某档没填模型时**：codex 用 `assist-config.py check --json` 的 `fills`（读本机 `codex debug models` 的模型目录、按模型说明推荐的模型和思考深度），本次照用，台账“决策”区记一行 `assist_auto_models:<profile>:<T0=…,…>`，第一次汇报里说明一次并给出保存命令（`/hq --assist codex --save`）；其他 CLI 按其宿主文档第 3 节的档位映射选。
 - **路由、审核、回收、停用**：只按 `calibration.md` 规则 10 执行。辅助不可用、连续失败 2 次或累计失败达到 `assist.max_failures`（默认 2）就停用它；全部停用后本次剩余任务全部由主宿主自己做，不停下问用户。第 1 步把生效的设置写进台账头部 `assist:`，例如 `assist: codex,kimi ≤T2`。
 
 ## 常驻模式（可选）
@@ -104,7 +104,8 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
   - **codex**：能看到 `~/.codex/`、能用 codex 的子代理功能。读 `references/hosts/codex.md`（接 DeepSeek 后端时另读 `hosts/deepseek.md`）。
   - **dsh**（DeepSeek Harness）：工具列表里有 `subagent`、`list_subagent_models`、`list_agents`，或存在 `~/.dsh/`、`$DSH_HOME`。读 `references/hosts/dsh.md`；`$DSH_HOME` 非默认时把上面 find 的 `~/.dsh/skills` 换成 `$DSH_HOME/skills`。
   - **opencode**：工具列表里有 `subagent`（参数为 agent ID、`description`、`prompt`、可选 `sessionID`，没有 `list_subagent_models`），或系统提示表明是 OpenCode，或存在 `.opencode/`、`~/.config/opencode/`。读 `references/hosts/opencode.md`（子代理和主会话共用工作目录，改代码任务要先建 worktree）。
-  - **gemini**：系统提示表明是 Gemini CLI，或工具列表里有 `activate_skill`、`run_shell_command`，或存在 `.gemini/`、`~/.gemini/`。读 `references/hosts/gemini.md`（子代理同步执行、与主会话共用工作区，改代码任务要先建 worktree）。
+  - **antigravity**（Antigravity CLI `agy` 或 Antigravity App）：系统提示表明是 Antigravity，或工具列表里有 `invoke_subagent`、`define_subagent`，或存在 `~/.gemini/antigravity-cli/`。读 `references/hosts/antigravity.md`（子代理只能选 flash/pro，要逐任务设思考深度走 W `--cli agy`）。**先于 gemini 判断**：两者都用 `~/.gemini/`。
+  - **gemini**（旧版 Gemini CLI，已由 Antigravity 取代）：系统提示表明是 Gemini CLI，或工具列表里有 `activate_skill`、`run_shell_command`，且不符合上一条。读 `references/hosts/gemini.md`（子代理同步执行、与主会话共用工作区，改代码任务要先建 worktree）。
   - **cursor / other**（Cursor 及其他支持 SKILL.md 的工具）：读 `references/hosts/generic.md`，按其识别表记 host；有 shell 且 `worker_clis` 允许时用 W，否则用降级模式。
   - 识别后读对应的 `references/hosts/<host>.md`，按其能力表使用下面的抽象能力。
 - **CI 触发规则**（`ci.prefer: local` 时）：读项目工作流（如 `.github/workflows/`）的 `on:` 触发规则，填进 PLAYBOOK `ci.push_triggers`（schedule 定时也记）。发现 push/pull_request/schedule 自动触发时，首次汇报里告诉用户费用影响，建议改成只手动触发（`workflow_dispatch`）；改工作流需用户授权。
@@ -114,10 +115,10 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
   - **B 云端子会话**：remote_workers，通常只在云端会话里有。
   - **C 用户电脑**：local_machine，云端会话连上用户电脑后在那里执行。
   - **D 从本地 CLI 发起云端任务**：先确认 CLI 支持再用，监控能力弱。
-  - **W CLI 子进程 worker**：`scripts/cli-worker.sh` 在独立 git worktree 里后台运行 codex、claude、opencode、gemini、cursor 或 dsh 的命令行，任何有 shell 的宿主都能用（各 CLI 的沙箱映射见 `references/runtimes.md` W 节）。**何时用**：宿主没有合适的子代理能力；需要真正的进程隔离；PLAYBOOK 授权区开启了跨厂商 worker（`worker_clis`）。
+  - **W CLI 子进程 worker**：`scripts/cli-worker.sh` 在独立 git worktree 里后台运行 codex、claude、opencode、agy（Antigravity）、gemini（旧版）、cursor 或 dsh 的命令行，任何有 shell 的宿主都能用（各 CLI 的沙箱映射见 `references/runtimes.md` W 节）。**何时用**：宿主没有合适的子代理能力；需要真正的进程隔离；PLAYBOOK 授权区开启了跨厂商 worker（`worker_clis`）。
 - **降级模式**：宿主没有子代理能力、也用不了 W 时，主会话按同样的计划、台账、质量门槛**串行**亲自执行，仍然记录数据，channel 记 `main`。此时**暂停铁律 1**（“不做重活”），其余铁律照常；每个任务做完就更新台账，控制上下文。这是效率缺口，在第一次计划通知的“能力缺口”一节说明影响和补救（`references/blockers.md`），不停下。
 - **仓库**：`git remote -v`、默认分支、`git status`。未推送的改动远程子会话看不到。
-- **资源基线**：先读 `~/.hq/skill-path`（安装脚本写入的 hq 技能目录），其下 `scripts/resources.sh` 存在就用它；否则用 shell 查找：`find ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills ~/.gemini/skills ~/.gemini/extensions/hq-orchestrator/skills .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills .gemini/skills -path '*hq/scripts/resources.sh' 2>/dev/null | head -1`。执行 `bash <路径> 1500 1`。同目录的 `cli-worker.sh` 用同样方式找。
+- **资源基线**：先读 `~/.hq/skill-path`（安装脚本写入的 hq 技能目录），其下 `scripts/resources.sh` 存在就用它；否则用 shell 查找：`find ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills ~/.gemini/config/skills ~/.gemini/config/plugins ~/.gemini/antigravity-cli/skills ~/.gemini/skills ~/.gemini/extensions/hq-orchestrator/skills .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills .gemini/skills -path '*hq/scripts/resources.sh' 2>/dev/null | head -1`。执行 `bash <路径> 1500 1`。同目录的 `cli-worker.sh` 用同样方式找。
 - **辅助执行者**（开启时）：先运行 `python3 <scripts>/assist-config.py check --project . --json`，拿到合并后生效的设置（`effective`，再叠加本次 `--assist` 参数）、错误和提醒：模型不在 codex 模型目录里、思考深度不被该模型支持的 profile 按“不可用”处理（`unavailable:bad_model`），即将下线的模型只在汇报里提醒。然后去掉与主宿主相同的 profile（规则 10，例如 Codex 宿主上的 `codex`），再逐个检查剩下的能不能用——CLI 在 PATH 上（`command -v`）、`env_file` 存在且权限 600、目标 CLI 已登录或有密钥；辅助都走 W 通道，还要确认本会话能建 worktree（`git worktree add` 要写 `.git`，Codex 等宿主的沙箱可能禁止），不能建就整个名单按“不可用”停用。不能用的从本次名单去掉，台账“决策”区记一行原因，不停下问用户（全都不能用时，在第一次汇报里说明一次）。云端会话里还需要放行接口主机、配好密钥，见 `references/hosts/kimi.md` 第 4 节。
 - **预算**：远程并发上限取 PLAYBOOK 的 `remote_concurrency`（默认 4；宿主有更低的 concurrency_limit 时取低者）、每任务最多 2 次失败、单批子任务数上限取 `max_subtasks`（默认 12）、金额上限取 `budget_usd`（没写就不设）。要超出时按“停止条件 2”处理。并发上限只决定同时开几个，不影响每个任务的档位（铁律 8）。
 - **能力预检**（`references/blockers.md` 第 3 节）：给每个计划任务列出所需能力（联网含“打开原文”、密钥、用户电脑上的东西、账号或付费、工具、权限、宿主能力），用子任务实际会用的同一个工具各验证一次；只拿到搜索摘要不算能联网。缺口写进台账“能力缺口”区，按 `blockers.md` 第 2 节处理：能自助补救的直接发起审批，其余在第一次计划通知里列出补救选项；不受影响的任务照常派发。
@@ -280,7 +281,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 - `remote_concurrency: <数>`（默认 4）：远程子会话（B 通道）同时运行的上限；本地槽位仍按第 5 步的资源检查。调高前确认审核和归并跟得上，否则任务会堆在审核环节。
 - `max_subtasks: <数>`（默认 12）：单批最多派多少个子任务。按计划清单整版推进（`--backlog`）时可以设成该版本的任务数。
 - `autonomy: auto | confirm-plan`（默认 `auto`）：`confirm-plan` 时第 2 步的计划要等用户确认再派发。
-- `worker_clis: [codex, claude, opencode, gemini, cursor, dsh]` 中的若干项（默认空，即关闭）：允许 W 通道使用哪些 CLI 做跨厂商 worker；宿主自己的 CLI 不需要列。
+- `worker_clis: [codex, claude, opencode, agy, gemini, cursor, dsh]` 中的若干项（默认空，即关闭）：允许 W 通道使用哪些 CLI 做跨厂商 worker；宿主自己的 CLI 不需要列。
 - `scale_out`：分片目标时长、固定开销、预留槽位、空转提醒时长、攒批等待上限、可选的全量测试节点、共享基础文件，见 `references/playbook-template.md` 和 `references/scale-out.md`。
 - `runs_persist: off | branch | commit`（本地默认 `off`，云端没写时问一次）：运行记录是否保存进仓库，见第 9 步。
 - `assist`（默认关闭）：辅助执行者的名单、最高档位和各自的 CLI、模型、`env_file`，见上文“辅助执行者”和 `calibration.md` 规则 10。也可以写在用户级 `~/.hq/config.yaml`（所有项目共用），项目里写了的项优先；用 `scripts/assist-config.py set` 或 `/hq --assist … --save` 写入。`assist.use` 里的 profile 视为已授权，它用的 CLI 不必再列进 `worker_clis`。
@@ -291,7 +292,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 # HQ 台账 — <目标>
 mode: single/standing | skill_path: <常驻时填> | batch: <常驻时填> | 总目标: <常驻时填>
 run_id: <run_id> | 自主级别: 自动（停止条件 1–4）| merge_default: ask | open_pr: ask | budget_usd: - | assist: off
-宿主: claude-code/codex/dsh/opencode/cursor/gemini/other（降级） | 环境: 云端/本地 | 通道: A,B,C,W | 仓库: <remote> 基线 <branch>@<sha> | 预算: 远程≤4 失败≤2
+宿主: claude-code/codex/dsh/opencode/cursor/antigravity/gemini/other（降级） | 环境: 云端/本地 | 通道: A,B,C,W | 仓库: <remote> 基线 <branch>@<sha> | 预算: 远程≤4 失败≤2
 资源基线: <resources.sh 输出>
 
 | id | 标题 | 依赖 | 档位 | 模型/深度 | 位置 | 验证级别 | 状态 | worker id | 分支 | 尝试 | 预计/实际(分) | 备注 |

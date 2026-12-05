@@ -35,9 +35,9 @@
 /plugin install hq-orchestrator@hq-orchestrator-marketplace
 ```
 
-**Codex、OpenCode、Gemini CLI、Cursor、dsh**（一行脚本，自动检测本机装了哪些工具）：
+**Codex、OpenCode、Antigravity、Cursor、dsh**（一行脚本，自动检测本机装了哪些工具）：
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.12.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.13.0/install.sh | bash -s -- --host auto
 ```
 
 装好后重开会话，给它一个目标：
@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.12.0/ins
 ```
 它会把计划（任务表、各任务的档位和模型、运行位置、并发数、预计用时）作为通知发给你，**不等确认就开始派发**。进度随时可以问，也可以直接看 `.hq/LEDGER.md`。跑过几次之后，运行 `/hq-retro` 复盘。
 
-其他安装方式（项目内副本、云端会话、Gemini 扩展等）见[安装](#安装)。
+其他安装方式（项目内副本、云端会话、Antigravity 插件等）见[安装](#安装)。
 
 ## 命令速查
 
@@ -168,7 +168,7 @@ budget_usd: 20            # 单次运行的花费上限，超出前停下来问
 remote_concurrency: 4     # 远程子会话并发上限（默认 4）；只调并发，不影响档位
 max_subtasks: 12          # 单批最多派多少个子任务（默认 12）
 autonomy: auto            # auto | confirm-plan：confirm-plan 时计划要等你确认再派发
-worker_clis: []           # 跨厂商 worker，可选 codex/claude/opencode/gemini/cursor；默认空即关闭
+worker_clis: []           # 跨厂商 worker，可选 codex/claude/opencode/agy/gemini/cursor/dsh；默认空即关闭
 runs_persist: off         # off | branch | commit：运行记录是否保存进仓库；云端没写时问一次
 assist: …                 # 辅助执行者，见下一节；建议用命令配置
 cost_weight: …            # 各计费方的额度成本，影响拿不准难度时往上选多少
@@ -257,13 +257,13 @@ S=$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skill
 
 默认关闭。`skills/hq/scripts/cli-worker.sh` 在独立 git worktree（`.hq/worktrees/<id>`，分支 `hq/<id>`）里后台运行一个 CLI worker，任何有 shell 的宿主都能用：
 ```bash
-cli-worker.sh start --id t2 --cli codex|claude|opencode|gemini|cursor|dsh --model <m> [--effort <e>] --brief <说明文件> [--sandbox read-only|workspace-write]
+cli-worker.sh start --id t2 --cli codex|claude|opencode|agy|gemini|cursor|dsh --model <m> [--effort <e>] --brief <说明文件> [--sandbox read-only|workspace-write]
 cli-worker.sh status|stop|usage --id t2      # 输出 JSON
 cli-worker.sh list
 ```
-- **开启**：用和宿主不同厂商的 CLI 做 worker（跨厂商），需要在 `.hq/PLAYBOOK.md` 授权区写 `worker_clis`（如 `[codex, claude]`）。宿主自己的 CLI（如 Gemini CLI 宿主用 `--cli gemini`）不需要授权，这也是 Cursor、Gemini CLI 宿主让档位生效的方式。
+- **开启**：用和宿主不同厂商的 CLI 做 worker（跨厂商），需要在 `.hq/PLAYBOOK.md` 授权区写 `worker_clis`（如 `[codex, claude]`）。宿主自己的 CLI（如 Antigravity 宿主用 `--cli agy`）不需要授权，这也是 Cursor 宿主让档位生效、Antigravity 宿主让思考深度逐任务生效的方式。
 - **沙箱**：默认 `workspace-write`。`danger-full-access` 会关闭全部防护，**必须同时传 `--allow-dangerous`**，否则拒绝并以退出码 2 退出。
-- **各 CLI**：命令和沙箱映射见 `skills/hq/references/runtimes.md` 的 W 节。opencode、gemini、cursor 三个后端只按文档和源码写成、用假 CLI 测过，**未实机运行**；opencode 和 cursor 没有“只限工作区”的沙箱，`workspace-write` 也会放开 shell。dsh 后端已实机运行，`workspace-write` 是真正的文件沙箱（不限网络）；桌面版不把 `dsh` 放进 PATH 时，后端自动找 app 自带的 CLI（也可用 `HQ_DSH_BIN` 指定）。
+- **各 CLI**：命令和沙箱映射见 `skills/hq/references/runtimes.md` 的 W 节。opencode、agy、gemini、cursor 四个后端只按文档和源码写成、用假 CLI 测过，**未实机运行**；agy 的 `workspace-write` 映射为 `--mode auto`，比工作区宽（沙箱外命令由模型自动评估放行），企业账号没有 auto 时命令会被软拒绝而退出码仍为 0；`agy` 不在 PATH 时后端找 `HQ_AGY_BIN`、`~/.local/bin/agy`；opencode 和 cursor 没有“只限工作区”的沙箱，`workspace-write` 也会放开 shell。dsh 后端已实机运行，`workspace-write` 是真正的文件沙箱（不限网络）；桌面版不把 `dsh` 放进 PATH 时，后端自动找 app 自带的 CLI（也可用 `HQ_DSH_BIN` 指定）。
 - **用量**：`usage` 按统一口径算 tokens（input + output + cache_write，不含 cache_read）。
 
 ---
@@ -276,16 +276,17 @@ cli-worker.sh list
 |---|---|
 | 只用 Claude Code，本地 | [Claude Code 插件](#claude-code-插件)，或[一行脚本](#一行脚本推荐所有宿主通用) `--host claude` |
 | 用 Codex、OpenCode、Cursor、dsh，或几个工具一起用 | [一行脚本](#一行脚本推荐所有宿主通用) `--host auto` |
-| 只用 Gemini CLI | [Gemini 扩展](#gemini-扩展) |
+| 用 Antigravity（`agy`） | [Antigravity 插件](#antigravity-插件)，档位模板再用一行脚本 `--host antigravity --with-agents` |
+| 还在用旧版 Gemini CLI | [Gemini 扩展](#gemini-扩展旧版) |
 | 要在 Claude Code 云端会话里用，或要锁定项目里的版本 | [装进项目仓库](#云端会话与项目内副本) |
 | 不想运行脚本 | [手动复制](#手动复制) 或 [`npx skills add`](#社区通用安装器) |
 
 ### 一行脚本（推荐，所有宿主通用）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.12.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.13.0/install.sh | bash -s -- --host auto
 ```
-不在仓库里运行时，脚本先用 git 把 `v0.12.0` 标签下载到 `~/.hq-orchestrator/v0.12.0`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
+不在仓库里运行时，脚本先用 git 把 `v0.13.0` 标签下载到 `~/.hq-orchestrator/v0.13.0`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
 
 **常用命令**
 
@@ -303,12 +304,12 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.12.0/ins
 
 | 参数 | 作用 | 例子 |
 |---|---|---|
-| `--host <宿主>` | 装给哪些工具，逗号分隔。`auto` 自动检测；`all` 全部；可选 `claude`、`codex`、`dsh`、`opencode`、`cursor`、`gemini`；`both` 是旧写法，等同 `claude,codex` | `--host auto`<br>`--host claude,codex` |
+| `--host <宿主>` | 装给哪些工具，逗号分隔。`auto` 自动检测；`all` 全部；可选 `claude`、`codex`、`dsh`、`opencode`、`cursor`、`antigravity`、`gemini`（旧版）；`both` 是旧写法，等同 `claude,codex` | `--host auto`<br>`--host claude,codex` |
 | `--scope user\|project` | `user`（默认）装到个人目录，所有项目都能用；`project` 只装进一个项目 | `--scope project` |
 | `--project-dir <路径>` | 配合 `--scope project` 指定项目，默认当前目录 | `--scope project --project-dir ~/code/my-app` |
 | `--layout minimal\|per-host` | `minimal`（默认）只装到能覆盖所选工具的最少目录；`per-host` 每个工具装到自己的专属目录 | `--host claude,codex --layout per-host` |
-| `--with-agents` | 同时安装子代理档位模板 `hq-t0…hq-t4`（codex、opencode、gemini 有模板） | `--host codex --with-agents` |
-| `--model-map <映射>` | 生成模板时填入模型，只能配合一个宿主；codex、gemini 写模型名，opencode 写 `provider/model[#思考深度]`；codex 可写 `auto` | `--model-map auto`<br>`--model-map 'T0=<模型>,T3=<模型>'` |
+| `--with-agents` | 同时安装子代理档位模板 `hq-t0…hq-t4`（codex、opencode、antigravity、gemini 有模板） | `--host codex --with-agents` |
+| `--model-map <映射>` | 生成模板时填入模型，只能配合一个宿主；codex、gemini 写模型名，opencode 写 `provider/model[#思考深度]`，antigravity 只能写 `inherit`/`flash`/`pro`；codex 可写 `auto` | `--model-map auto`<br>`--model-map 'T0=<模型>,T3=<模型>'` |
 | `--with-codex-agents` | 旧写法：只装 Codex 模板，不管 `--host` 是什么 | `--host claude --with-codex-agents` |
 | `--dry-run` | 只打印将要做的事，不写入 | `--host auto --dry-run` |
 | `--force` | 目标已存在时覆盖（默认不覆盖，退出码 3） | `--host claude --force` |
@@ -320,23 +321,24 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.12.0/ins
 
 | 变量 | 作用 | 例子 |
 |---|---|---|
-| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.12.0` | `HQ_REF=main` |
+| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.13.0` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | 下载缓存目录，默认 `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | 从哪个 git 仓库下载，默认本仓库 | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh 的主目录，默认 `~/.dsh` | `DSH_HOME=~/tools/dsh` |
-| `CODEX_AGENTS_DIR`、`OPENCODE_AGENTS_DIR`、`GEMINI_AGENTS_DIR` | 改放子代理模板的目录 | `CODEX_AGENTS_DIR=~/tmp/agents` |
+| `CODEX_AGENTS_DIR`、`OPENCODE_AGENTS_DIR`、`GEMINI_AGENTS_DIR`、`ANTIGRAVITY_AGENTS_DIR` | 改放子代理模板的目录 | `CODEX_AGENTS_DIR=~/tmp/agents` |
 
-**会装到哪里**：`--host auto` 按命令（`claude`、`codex`、`opencode`、`cursor-agent`、`gemini`）或配置目录（`~/.claude`、`~/.codex`、`~/.dsh`、`~/.config/opencode`、`~/.cursor`、`~/.gemini`）检测本机装了哪些工具。很多工具会读同一个目录，默认只装到能覆盖所选工具的最少目录，同一工具不会读到两份；全部工具时只装两处：
+**会装到哪里**：`--host auto` 按命令（`claude`、`codex`、`opencode`、`cursor-agent`、`agy`（含 `~/.local/bin/agy`）、`gemini`）或配置目录（`~/.claude`、`~/.codex`、`~/.dsh`、`~/.config/opencode`、`~/.cursor`、`~/.gemini/antigravity-cli`、`~/.gemini`）检测本机装了哪些工具（只有 Antigravity 留下的 `~/.gemini` 不算旧版 Gemini CLI）。很多工具会读同一个目录，默认只装到能覆盖所选工具的最少目录，同一工具不会读到两份；全部工具时装三处：
 
 | 目录（个人 / 项目范围） | 读取它的工具 |
 |---|---|
 | `~/.agents/skills` / `<项目>/.agents/skills` | codex、dsh、opencode、gemini |
 | `~/.claude/skills` / `<项目>/.claude/skills` | claude、opencode、cursor |
+| `~/.gemini/config/skills` / `<项目>/.agents/skills` | antigravity（个人范围 App 与 CLI 共用；项目范围和上面第一行是同一目录） |
 | 各工具专属目录（只装一个工具时使用） | `${DSH_HOME:-~/.dsh}/skills`、`~/.config/opencode/skills`、`~/.cursor/skills`、`~/.gemini/skills`（项目范围为 `.dsh/`、`.opencode/`、`.cursor/`、`.gemini/` 下的 `skills/`） |
 
 OpenCode 同时读前两个目录，Claude Code 和 Codex 都装时它会看到两份同名技能，按其规则只加载一份。
 
-**子代理档位模板**（`--with-agents`）：让 T0–T4 在宿主里真正用到不同模型。Codex 装到 `~/.codex/agents/*.toml`，OpenCode 装到 `~/.config/opencode/agents/*.md`，Gemini CLI 装到 `~/.gemini/agents/*.md`（项目范围为 `<项目>/.codex/agents/`、`<项目>/.opencode/agents/`、`<项目>/.gemini/agents/`）。加 `--model-map` 会现场生成带真实模型的模板；不加时 Codex 模板是占位符（必须替换），OpenCode、Gemini 模板不设 model（继承父会话模型，档位不生效）。
+**子代理档位模板**（`--with-agents`）：让 T0–T4 在宿主里真正用到不同模型。Codex 装到 `~/.codex/agents/*.toml`，OpenCode 装到 `~/.config/opencode/agents/*.md`，Antigravity 装到 `~/.gemini/config/agents/*.md`，旧版 Gemini CLI 装到 `~/.gemini/agents/*.md`（项目范围为 `<项目>/.codex/agents/`、`<项目>/.opencode/agents/`、`<项目>/.agents/agents/`、`<项目>/.gemini/agents/`）。加 `--model-map` 会现场生成带真实模型的模板；不加时 Codex 模板是占位符（必须替换），OpenCode、Gemini 模板不设 model（继承父会话模型，档位不生效），Antigravity 模板按档位默认 T0–T2 `flash`、T3–T4 `pro`（只能选 `inherit`/`flash`/`pro`，没有思考深度字段，要逐任务设思考深度用 W 通道 `--cli agy`）。
 ```bash
 ./install.sh --host codex --with-agents --model-map auto
 ./install.sh --host opencode --with-agents --model-map 'T0=<p/小模型>,T1=<p/中档>,T2=<p/中档>,T3=<p/最强>,T4=<p/最强>'
@@ -344,7 +346,7 @@ OpenCode 同时读前两个目录，Claude Code 和 Codex 都装时它会看到�
 
 **安装记录与退出码**：只复制文件，不改任何配置；会先检查所有目标，不会装一半。每个副本里写 `.hq-install.json`（版本、来源、宿主），个人范围另写 `~/.hq/skill-path` 供技能找到自己的脚本。退出码：0 成功；2 参数错误；3 目标已存在（加 `--force` 覆盖，或用 `--update`）；4 没有可操作的对象（未检测到工具、没有可更新或卸载的副本）；5 下载失败。
 
-**装好后**：Codex 的调用方式见 `hosts/codex.md`；dsh 的首次运行步骤见 `hosts/dsh.md`；OpenCode 见 `hosts/opencode.md`；Gemini CLI 见 `hosts/gemini.md`；Cursor 见 `hosts/generic.md`。
+**装好后**：Codex 的调用方式见 `hosts/codex.md`；dsh 的首次运行步骤见 `hosts/dsh.md`；OpenCode 见 `hosts/opencode.md`；Antigravity 见 `hosts/antigravity.md`；旧版 Gemini CLI 见 `hosts/gemini.md`；Cursor 见 `hosts/generic.md`。
 
 ### Claude Code 插件
 
@@ -354,11 +356,19 @@ OpenCode 同时读前两个目录，Claude Code 和 Codex 都装时它会看到�
 ```
 装好后用 `/hq-orchestrator:hq <目标>`、`/hq-orchestrator:hq-retro` 调用。
 
-### Gemini 扩展
+### Antigravity 插件
 
-只用 Gemini CLI 时最简单，带 `/hq`、`/hq-retro` 和各阶段命令：
+Antigravity（命令 `agy`）已取代 Gemini CLI。仓库根有 `.antigravity-plugin/plugin.json`，可直接装成插件，带全部技能（每个技能自动成为同名斜杠命令 `/hq`、`/hq-retro` 等）：
 ```bash
-gemini extensions install https://github.com/lostoy0/hq-orchestrator --ref v0.12.0
+agy plugin install https://github.com/lostoy0/hq-orchestrator
+```
+插件不含子代理模板，要让档位生效再运行 `./install.sh --host antigravity --with-agents`。headless（W 通道）要先交互运行一次 `agy` 登录。**按官方文档适配，未实机运行**，见 `skills/hq/references/hosts/antigravity.md`。
+
+### Gemini 扩展（旧版）
+
+Gemini CLI 已由 Antigravity 取代，新用户请用上一节。仍在用 Gemini CLI（企业版、付费 API 密钥）时，扩展带 `/hq`、`/hq-retro` 和各阶段命令：
+```bash
+gemini extensions install https://github.com/lostoy0/hq-orchestrator --ref v0.13.0
 ```
 扩展只含技能和命令，不含子代理模板（同一个仓库也是 Claude Code 插件，根目录放 `agents/` 会被 Claude Code 当成自己的子代理）。要让档位生效，再运行 `./install.sh --host gemini --with-agents --model-map 'T0=…,…,T4=…'` 安装模板；与扩展同时装了技能时，Gemini CLI 优先用用户目录的副本，安装脚本会提示。
 
@@ -411,10 +421,11 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 
 | 安装方式 | 升级方法 |
 |---|---|
-| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.12.0/install.sh \| bash -s -- --update` |
+| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.13.0/install.sh \| bash -s -- --update` |
 | 一行脚本（已 clone 仓库） | `git pull` 后运行 `./install.sh --update`；项目范围加 `--scope project --project-dir <路径>` |
 | Claude Code 插件 | `/plugin marketplace update hq-orchestrator-marketplace`，再在 `/plugin` 里更新 `hq-orchestrator`；本地路径添加的 marketplace 先在那个目录 `git pull` |
-| Gemini 扩展 | `gemini extensions update hq-orchestrator` |
+| Antigravity 插件 | `agy plugin uninstall hq-orchestrator` 后重新 `agy plugin install https://github.com/lostoy0/hq-orchestrator`（文档未写 update 子命令） |
+| Gemini 扩展（旧版） | `gemini extensions update hq-orchestrator` |
 | `npx skills add` | 重新运行一次同样的命令覆盖 |
 | 手动复制 | 拉取新版本后重新执行 `cp -r` 命令（会覆盖旧文件） |
 | 项目内副本 | `./install.sh --update --scope project --project-dir <路径>`，然后提交 |
@@ -427,7 +438,7 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 - `--update` **不更新子代理模板**（`--with-agents` 装的 `hq-t0…t4`）。新版本改了模板时（见 `CHANGELOG.md`），用原来的参数加 `--force` 重装：`./install.sh --host <宿主> --with-agents [--model-map '…'] --force`。`--force` 会覆盖你手动改过的模板。
 - 升级后重开会话，宿主才会读到新技能。
 
-**卸载**：`./install.sh --uninstall`（项目范围加 `--scope project --project-dir <路径>`）只删本脚本装过、有安装记录的副本。插件用 `/plugin` 卸载，Gemini 扩展用 `gemini extensions uninstall hq-orchestrator`。
+**卸载**：`./install.sh --uninstall`（项目范围加 `--scope project --project-dir <路径>`）只删本脚本装过、有安装记录的副本。插件用 `/plugin` 卸载，Antigravity 插件用 `agy plugin uninstall hq-orchestrator`，Gemini 扩展用 `gemini extensions uninstall hq-orchestrator`。
 
 ---
 
@@ -475,7 +486,8 @@ PLAYBOOK 的 `runs_persist`：
 | DeepSeek 后端 · 路径二：Claude Code 接 DeepSeek | `hosts/deepseek.md` | 档位压成 flash/pro 两档；云端子会话（B）仍用 Claude 模型 |
 | DeepSeek 后端 · 路径三：Codex 接 DeepSeek | `hosts/deepseek.md` + `hosts/codex.md` | 配置示例来自官方摘要，待实测 |
 | **OpenCode（V2）** | `hosts/opencode.md` + `adapters/opencode/` | 原生宿主：`hq-t0…t4` 子代理各带 `provider/model#variant`，档位逐任务生效；**只读过官方文档，未实机运行** |
-| **Gemini CLI** | `hosts/gemini.md` + `adapters/gemini/` + `gemini-extension.json` | 原生宿主：`hq-t0…t4` 子代理各带 `model`（没有思考深度，只靠模型区分档位）；可作为 Gemini 扩展安装；**只读过官方文档，未实机运行** |
+| **Antigravity（`agy`）** | `hosts/antigravity.md` + `adapters/antigravity/` + `.antigravity-plugin/plugin.json` | 原生宿主：`invoke_subagent` 异步派 `hq-t0…t4`（`flash`/`pro`，可用独立 worktree）；思考深度逐任务生效走 W `--cli agy --effort`；可作为插件安装；**只读过官方文档，未实机运行** |
+| Gemini CLI（旧版） | `hosts/gemini.md` + `adapters/gemini/` + `gemini-extension.json` | 原生宿主：`hq-t0…t4` 子代理各带 `model`（没有思考深度，只靠模型区分档位）；可作为 Gemini 扩展安装；**只读过官方文档，未实机运行** |
 | Cursor | `hosts/generic.md` | 基础支持：技能目录按官方文档登记，**未实机运行**；有 shell 用 W 通道，否则**降级模式**（主会话按同样的计划、台账和质量门槛串行亲自执行）。原生子代理适配见 `docs/design-more-hosts.md` |
 | 其他支持 SKILL.md 的工具 | `hosts/generic.md` | 同上；可用 `npx skills add` 安装 |
 | Kimi（辅助执行者，不是宿主） | `hosts/kimi.md` | 经 W 通道承接 T0–T2 任务；**只按公开资料整理，未实机运行** |
@@ -500,9 +512,10 @@ PLAYBOOK 的 `runs_persist`：
 
 ```
 插件与扩展清单
-  .claude-plugin/plugin.json             Claude Code 插件清单（v0.12.0）
+  .claude-plugin/plugin.json             Claude Code 插件清单（v0.13.0）
   .claude-plugin/marketplace.json        方便用 /plugin marketplace add 安装
-  gemini-extension.json                  Gemini CLI 扩展清单：整个仓库可用 gemini extensions install 安装
+  .antigravity-plugin/plugin.json        Antigravity 插件清单：整个仓库可用 agy plugin install 安装
+  gemini-extension.json                  Gemini CLI（旧版）扩展清单：整个仓库可用 gemini extensions install 安装
   commands/*.toml                        Gemini 扩展的 /hq、/hq-retro 和各阶段命令（Claude Code 不读 .toml）
 
 核心技能 /hq 与 /hq-retro
@@ -550,7 +563,7 @@ PLAYBOOK 的 `runs_persist`：
   adapters/hosts.tsv、skill-dirs.tsv     宿主登记表和技能目录登记表（新增宿主加一行）
   adapters/tiers.tsv、render.sh          档位登记表和模板生成脚本（子代理模板的唯一来源）
   adapters/agent-dirs.tsv                子代理模板的安装目录登记表
-  adapters/codex/、opencode/、gemini/    各宿主的 hq-t0…hq-t4 子代理模板（生成）
+  adapters/codex/、opencode/、gemini/、antigravity/  各宿主的 hq-t0…hq-t4 子代理模板（生成）
 
 文档、测试与仓库管理
   PROMPT.md                              不装插件时直接粘贴用的精简提示词
@@ -568,7 +581,7 @@ PLAYBOOK 的 `runs_persist`：
 for t in tests/test_*.sh; do bash "$t" || echo "FAILED: $t"; done
 python3 -m unittest discover tests
 ```
-- `test_cli_worker.sh` 用 `tests/fixtures/fake-cli/` 下的假 `codex`、`claude`、`opencode`、`gemini`、`cursor-agent` 测参数拼接和用量解析，不调用真实 CLI。
+- `test_cli_worker.sh` 用 `tests/fixtures/fake-cli/` 下的假 `codex`、`claude`、`opencode`、`agy`、`gemini`、`cursor-agent`、`dsh` 测参数拼接和用量解析，不调用真实 CLI。
 - `resources.sh` 支持 `HQ_FAKE_CORES`、`HQ_FAKE_LOAD1`、`HQ_FAKE_MEM_TOTAL_MB` 等环境变量注入模拟读数，用来覆盖 GREEN/YELLOW/RED 各种情况；`HQ_FAKE_UNREADABLE=cores,mem_total,…` 模拟读不到的读数（UNKNOWN）。
 
 ## 待核实项与本机验证清单
@@ -581,6 +594,7 @@ python3 -m unittest discover tests
 - DeepSeek（路径二、三）：`CLAUDE_CODE_EFFORT_LEVEL=max` 是否覆盖 hq 按档位设的 effort；`ANTHROPIC_DEFAULT_OPUS_MODEL` 能否设为 `deepseek-v4-pro`；`deepseek-flash` 与 `deepseek-v4-flash` 是否等价。
 - Claude Code：本地 CLI 发起云端任务（通道 D）的参数。
 - OpenCode：`hq-t*` 子代理能否被识别、各档 `model#variant` 能否解析；中止子代理的方式；`opencode session export` 里的 token/成本字段；多个后台子代理同时运行时的权限审批。
+- Antigravity：`agy plugin install` 能否装上、`/hq` 能否触发；`hq-t*` 子代理能否加载、`flash`/`pro` 是否生效；`invoke_subagent` 的参数名和 `branch` 工作区的分支名；W 通道 `agy -p` 的参数是否被接受、`--mode auto` 下能否跑测试、`result.usage.input_tokens` 是否包含 `cache_read_tokens`。
 - W 通道后端：`opencode run`、`gemini -p`、`cursor-agent -p` 在本机各跑一次 `start/status/usage/stop`，核对参数是否被接受、`usage` 是否有 tokens（cursor 的用量字段名未知）；gemini `auto_edit` 下能否跑 shell 命令。
 - Gemini CLI：`gemini extensions install` 能否装上、`/hq` 能否激活技能；`hq-t*` 子代理能否加载、模型能否生效；同一轮多个子代理调用能否并行；子代理用量的读取方式；Claude Code 装插件后 `commands/*.toml` 不应出现为命令。
 - Cursor、Gemini CLI：`--host auto` 装好后各工具能否发现并触发 hq 技能；Cursor 是否也读 `~/.agents/skills`；`npx skills add` 是否带上 `scripts/` 和 `references/`。
@@ -608,7 +622,7 @@ bash <路径>/cli-worker.sh status --id smoke; bash <路径>/cli-worker.sh usage
 
 ## 已知限制
 
-- Codex 原生子代理、dsh、DeepSeek 后端以及 OpenCode/Cursor/Gemini CLI 都还没有实机运行数据，见上一节。Cursor 目前只是基础支持，档位不生效；OpenCode、Gemini CLI 的子代理和主会话共用工作目录，改代码的任务靠 hq 先建 worktree 隔离。
+- Codex 原生子代理、dsh、DeepSeek 后端以及 OpenCode/Cursor/Antigravity/Gemini CLI 都还没有实机运行数据，见上一节。Cursor 目前只是基础支持，档位不生效；OpenCode、Gemini CLI 的子代理和主会话共用工作目录，改代码的任务靠 hq 先建 worktree 隔离。
 - 本地 CLI 能否直接创建云端子会话，取决于 CLI 版本（见 runtimes.md 的通道 D）。这类子会话监控能力较弱。需要强监控时，把主会话放在云端，再通过“连接电脑”处理本地任务。
 - 进程内子代理和主会话共享同一台机器，资源保护只能控制派发节奏，没法限制子代理自己调用的进程。所以任务说明里的并行度限制很重要。
 - 进程内子代理的返回结果只有 token 总数、分不出缓存读取，这类任务的 `tokens` 记为空，成本比较以云端子会话的 `cost_usd` 为主。

@@ -35,7 +35,7 @@ ASSIST_TIERS = TIERS[:3]
 EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 # Default thinking depth per tier, same as adapters/tiers.tsv.
 TIER_EFFORT = {"T0": "low", "T1": "low", "T2": "medium", "T3": "medium", "T4": "high"}
-KNOWN_CLIS = ["codex", "claude", "opencode", "gemini", "cursor", "dsh"]
+KNOWN_CLIS = ["codex", "claude", "opencode", "gemini", "cursor", "dsh", "agy"]
 CATALOG_CLIS = ["codex"]
 SMALL_WORDS = ("affordable", "easier", "simpler", "easy tasks", "lightweight", "mini", "small", "cheap")
 STRONG_WORDS = ("most capable", "complex", "frontier", "hardest")
@@ -422,8 +422,8 @@ def check(eff, catalog_file=None):
             errors.append("%s：cli 必须是 %s 之一：%s" % (name, "、".join(KNOWN_CLIS), cli))
             continue
         exe = "cursor-agent" if cli == "cursor" else cli
-        if not shutil.which(exe):
-            warnings.append("%s：PATH 上没有 %s" % (name, exe))
+        if not shutil.which(exe) and not (cli == "agy" and (os.environ.get("HQ_AGY_BIN") or os.access(os.path.expanduser("~/.local/bin/agy"), os.X_OK))):
+            warnings.append("%s：PATH 上没有 %s" % (name, exe))  # agy 默认装在 ~/.local/bin，后端会自己找
         ef = p.get("env_file")
         if ef:
             fp = os.path.expanduser(ef)
