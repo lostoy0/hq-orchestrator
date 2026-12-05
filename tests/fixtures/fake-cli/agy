@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# 假 agy（-p <提示词> --output-format stream-json）：按官方 headless 文档的 stream-json 格式模拟。
+# step_update 带每步 usage（后端只应读 result，不能累加）。FAKE_EXIT 控制退出码，FAKE_NO_USAGE=1 不输出 usage，
+# FAKE_SLEEP 控制时长，FAKE_WRITE=<文件> 在当前目录写一个文件（模拟改动）。
+prompt=""; prev=""
+for a in "$@"; do [ "$prev" = -p ] && prompt=$a; prev=$a; done
+echo "{\"event\":\"args\",\"argv\":\"$(echo "$*" | tr '\n"' '  ')\"}"
+echo "{\"event\":\"stdin\",\"text\":\"$(cat | tr '\n"' '  ')\"}"
+echo "{\"event\":\"prompt\",\"text\":\"$(echo "$prompt" | tr '\n"' '  ')\"}"
+echo '{"event":"init","conversation_id":"c-0","init":{"cwd":"/x","tools":["run_command"],"permission_mode":"request-review"}}'
+[ -n "${FAKE_WRITE:-}" ] && echo "fake" > "$FAKE_WRITE"
+if [ "${FAKE_NO_USAGE:-0}" = 1 ]; then
+  echo '{"event":"step_update","step_update":{"conversation_id":"c-0","step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"done"}}'
+  echo '{"event":"result","result":{"conversation_id":"c-0","status":"SUCCESS","response":"done","num_turns":1}}'
+else
+  echo '{"event":"step_update","step_update":{"conversation_id":"c-0","step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"done","usage":{"input_tokens":700,"output_tokens":30,"thinking_tokens":10,"cache_read_tokens":500,"total_tokens":730}}}'
+  echo '{"event":"step_update","step_update":{"conversation_id":"c-0","step_index":4,"state":"DONE","step_type":"checkpoint","usage":{"input_tokens":300,"output_tokens":20,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":320}}}'
+  echo '{"event":"result","result":{"conversation_id":"c-0","status":"SUCCESS","response":"done","num_turns":1,"usage":{"input_tokens":1000,"output_tokens":50,"thinking_tokens":10,"cache_read_tokens":500,"total_tokens":1050}}}'
+fi
+sleep "${FAKE_SLEEP:-1}"
+exit "${FAKE_EXIT:-0}"
