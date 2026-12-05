@@ -21,7 +21,7 @@ be_argv() {
   case $eff in
     ""|off|low|high|max) ;;
     medium) eff=high; NOTES="${NOTES}dsh/DeepSeek 没有 medium 思考深度，按 high 运行；";;
-    *) NOTES="${NOTES}dsh 不支持思考深度 $EFFORT（只有 off|low|high|max）；"; return 2;;
+    *) NOTES="${NOTES}dsh 不支持思考深度 ${EFFORT}（只有 off|low|high|max）；"; return 2;;
   esac
   argv=(env "HQ_DSH_PROVIDER=$prov" "HQ_DSH_MODEL=$model")
   [ -n "$eff" ] && argv+=("HQ_DSH_EFFORT=$eff")
