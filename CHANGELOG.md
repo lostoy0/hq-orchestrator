@@ -22,14 +22,14 @@
 
 ## 未发布
 
-### 宿主文档第 6 节“能力缺口补救”在真实 CLI 上核实（codex、opencode、gemini；dsh 未装）
+### 宿主文档第 6 节“能力缺口补救”在真实 CLI 上核实（codex、opencode、gemini、dsh）
 - **改动**：
   - `references/hosts/codex.md` 第 6 节（codex-cli 0.172.0 实测）：确认 workspace-write 沙箱默认不联网（连本机代理也被挡），`sandbox_workspace_write.network_access = true` 能放行，补只对单次运行生效的 `-c sandbox_workspace_write.network_access=true`；去掉不存在的 `env_file`，改为环境变量（实测会传进沙箱）和 `codex login`/`--with-api-key`；权限放行补会话内 `/permissions`、`--add-dir`，注明 `-a` 只有交互式 `codex` 有，`codex exec` 要用 `-c approval_policy=...`。
   - `references/hosts/opencode.md` 第 6 节（opencode v2.2.6 实测，项目级临时 `opencode.json`）：配置键改为 `permissions` 规则数组（`{action, resource, effect}`；旧 `permission` 仍生效但已标弃用），新写法里命令工具叫 `shell`（写 `bash` 不生效）；补拒绝原文、`opencode run` 遇 `ask` 自动拒绝、OpenCode 无网络沙箱、`opencode auth login`；不建议 `--auto`。
   - `references/hosts/gemini.md` 第 6 节（Gemini CLI 0.45.0）：沙箱网络用安装包自带 seatbelt 配置实测（默认 `permissive-open` 能联网，`*-proxied` 档挡外网，用 `SEATBELT_PROFILE` 切换）；权限放行改为 `--approval-mode` 与策略引擎（`~/.gemini/policies/`、`.gemini/policies/`、`--policy`，`--allowed-tools` 已弃用），补非交互模式拒绝原文；密钥补 `GEMINI_API_KEY`/`GOOGLE_API_KEY`/`.env`。审批和密钥部分按源码核实，未端到端实测（Google 个人免费档报 `UNSUPPORTED_CLIENT`），已在文档注明。
-  - `references/hosts/dsh.md` 第 6 节：核实时本机未装 dsh，保留“未核实”并写明原因。
-- **原因/假设**：v0.12.0 新增的各宿主第 6 节里，codex、opencode、gemini 的设置写法未经实机验证，其中 codex 的 `env_file`、opencode 的 `permission`/`bash` 键名、gemini 的放行方式与当前版本不符。用户照着错误写法放行会失败，缺口处理就会卡住或被迫降级。预期：在这三个宿主上遇到网络、权限、密钥缺口时，按文档给出的放行方式一次就能生效。
-- **验收指标**：在 codex、opencode、gemini 宿主上的 run 中，`capability_gaps` 的 `resolved_by` 为 `user` 的缺口，没有因“文档写的放行方式不对”而再次被拒或改走降级（人工核对台账“能力缺口”区）。
+  - `references/hosts/dsh.md` 第 6 节（DeepSeek Harness 桌面版 0.2.2-rc.5 自带的 CLI，`dsh headless` 加临时 `DSH_HOME` 实测）：沙箱只管文件写入、不限网络（bash 工具 `curl` 实测 200），去掉“在 dsh 配置里放行网络”的写法；权限补拒绝原文、`/permission`、`--permission-mode`、`--approval-policy`，headless 没有审批通道时提权直接报 `SANDBOX_ESCALATION_UNAVAILABLE`，推荐只放行单个目录的 `--add-dir`（实测生效）；密钥补 `DEEPSEEK_API_KEY` 的来源和优先级（headless 默认不用桌面端保存的凭据），实测父进程普通环境变量能传进 bash 工具，`DSH_` 开头的会被替换；注明 CLI 在 app 包内、不在 PATH。
+- **原因/假设**：v0.12.0 新增的各宿主第 6 节里，codex、opencode、gemini、dsh 的设置写法未经实机验证，其中 codex 的 `env_file`、opencode 的 `permission`/`bash` 键名、gemini 的放行方式、dsh 的“在配置里放行网络”与当前版本不符。用户照着错误写法放行会失败，缺口处理就会卡住或被迫降级。预期：在这四个宿主上遇到网络、权限、密钥缺口时，按文档给出的放行方式一次就能生效。
+- **验收指标**：在 codex、opencode、gemini、dsh 宿主上的 run 中，`capability_gaps` 的 `resolved_by` 为 `user` 的缺口，没有因“文档写的放行方式不对”而再次被拒或改走降级（人工核对台账“能力缺口”区）。
 - **验收判定**：不适用：文档核实
 - **状态**：待验证
 - **复盘报告**：无（人工改动）
