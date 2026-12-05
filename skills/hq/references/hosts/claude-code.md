@@ -92,4 +92,4 @@
 - 网络被拦：先自己用 request_env_change / request_credential 申请；都用不了时，告诉用户被拦的主机名，用户在会话标题栏的云环境菜单 → 编辑 → 网络访问里加到允许的域名（保留“允许包管理器”）。
 - 本地 CLI：用户用 `/permissions` 加允许规则，或启动时选更宽的权限模式。
 
-**云端常见缺口速查**：能搜索但 WebFetch 被拒、`curl` 代理 403 → `network`，request_env_change（推荐）/ attach_local_machine / handoff_local_session；要已登录网站 → `local`，handoff_local_session（用户本地有 Chrome、已登录账号）；Playwright 云端已预装，一般不是缺口。
+**云端常见缺口速查**：能搜索但 WebFetch 被拒、`curl` 代理 403 → `network`，request_env_change（推荐）/ attach_local_machine / handoff_local_session；环境改成能联网后，`curl` 和 `fetch-page.py` 能打开但 WebFetch 仍报 `getaddrinfo ENOTFOUND`（2026-12-05 实测：环境网络为“不限制”，同一会话里 curl 打开 `en.wikipedia.org` 返回 200，WebFetch 解析不了域名）→ WebFetch 不走会话代理，子会话说明里改用 `python3 <hq>/scripts/fetch-page.py <URL>`；新开会话后 WebFetch 是否恢复未验证；前端渲染的页面 `fetch-page.py` 只拿到空正文（退出码 1），按 `local` 处理；要已登录网站 → `local`，handoff_local_session（用户本地有 Chrome、已登录账号）；Playwright 云端已预装，一般不是缺口。
