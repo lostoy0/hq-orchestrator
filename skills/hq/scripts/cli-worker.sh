@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# HQ W 通道：在独立 git worktree 里后台启动 CLI worker 进程（codex exec / claude -p / opencode run / gemini / cursor-agent / dsh headless）。
+# HQ W 通道：在独立 git worktree 里后台启动 CLI worker 进程（codex exec / claude -p / opencode run / cursor-agent / dsh headless）。
 # 每个 CLI 的参数拼装和用量解析在 backends/<cli>.sh（接口见 backends/README.md）。
 # 用法:
 #   cli-worker.sh start --id <id> --cli <cli> --model <m> [--effort <e>] --brief <文件> [--base <分支>]
@@ -84,7 +84,7 @@ do_start() {
   [ -n "$CLI" ] && [ -n "$MODEL" ] && [ -n "$BRIEF" ] || usage
   case "|$CLIS|" in *"|$CLI|"*) ;; *) usage;; esac
   case $SANDBOX in read-only|workspace-write|danger-full-access) ;; *) usage;; esac
-  # 高风险：各 CLI 的 danger-full-access 映射（codex 原样、claude --dangerously-skip-permissions、opencode/cursor 的全自动批准、gemini yolo）都关闭全部防护，
+  # 高风险：各 CLI 的 danger-full-access 映射（codex 原样、claude --dangerously-skip-permissions、opencode/cursor 的全自动批准）都关闭全部防护，
   # 只能由调用方显式确认，不能靠默认值或单个参数开启
   if [ "$SANDBOX" = danger-full-access ] && [ "$ALLOW_DANGER" != 1 ]; then
     echo "cli-worker: --sandbox danger-full-access 需要同时传 --allow-dangerous（会关闭全部沙箱/权限防护）" >&2; exit 2
