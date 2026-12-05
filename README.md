@@ -257,13 +257,13 @@ S=$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skill
 
 默认关闭。`skills/hq/scripts/cli-worker.sh` 在独立 git worktree（`.hq/worktrees/<id>`，分支 `hq/<id>`）里后台运行一个 CLI worker，任何有 shell 的宿主都能用：
 ```bash
-cli-worker.sh start --id t2 --cli codex|claude|opencode|gemini|cursor --model <m> [--effort <e>] --brief <说明文件> [--sandbox read-only|workspace-write]
+cli-worker.sh start --id t2 --cli codex|claude|opencode|gemini|cursor|dsh --model <m> [--effort <e>] --brief <说明文件> [--sandbox read-only|workspace-write]
 cli-worker.sh status|stop|usage --id t2      # 输出 JSON
 cli-worker.sh list
 ```
 - **开启**：用和宿主不同厂商的 CLI 做 worker（跨厂商），需要在 `.hq/PLAYBOOK.md` 授权区写 `worker_clis`（如 `[codex, claude]`）。宿主自己的 CLI（如 Gemini CLI 宿主用 `--cli gemini`）不需要授权，这也是 Cursor、Gemini CLI 宿主让档位生效的方式。
 - **沙箱**：默认 `workspace-write`。`danger-full-access` 会关闭全部防护，**必须同时传 `--allow-dangerous`**，否则拒绝并以退出码 2 退出。
-- **各 CLI**：命令和沙箱映射见 `skills/hq/references/runtimes.md` 的 W 节。opencode、gemini、cursor 三个后端只按文档和源码写成、用假 CLI 测过，**未实机运行**；opencode 和 cursor 没有“只限工作区”的沙箱，`workspace-write` 也会放开 shell。
+- **各 CLI**：命令和沙箱映射见 `skills/hq/references/runtimes.md` 的 W 节。opencode、gemini、cursor 三个后端只按文档和源码写成、用假 CLI 测过，**未实机运行**；opencode 和 cursor 没有“只限工作区”的沙箱，`workspace-write` 也会放开 shell。dsh 后端已实机运行，`workspace-write` 是真正的文件沙箱（不限网络）；桌面版不把 `dsh` 放进 PATH 时，后端自动找 app 自带的 CLI（也可用 `HQ_DSH_BIN` 指定）。
 - **用量**：`usage` 按统一口径算 tokens（input + output + cache_write，不含 cache_read）。
 
 ---

@@ -35,7 +35,7 @@ DeepSeek 只有 pro 和 flash 两档，五档合成两档，靠思考深度区�
 | T3 | pro | medium |
 | T4 | pro | high |
 
-- 思考深度的取值范围待核实；`list_subagent_models` 会列出各模型支持的深度，不支持 `high` 时 T4 用支持的最高一级（不含仅在用户要求时用的 `max`）。
+- 思考深度：0.2.2-rc.5 随包文档写 DeepSeek 适配器只有 `off`/`low`/`high`/`max`，**没有 `medium`**（第 5 节第 5 项）。以 `list_subagent_models` 为准：不支持 `medium` 时 T2、T3 用 `high`（宁可一次做对）；不支持 `high` 时 T4 用支持的最高一级（不含仅在用户要求时用的 `max`）。W 通道的 dsh 后端已按这个规则把 `medium` 映射为 `high`。
 - task 记录：`host` 记 `dsh`，`channel` 记 `A`，`model` 记 `list_subagent_models` 返回的 `<provider>/<model>`。
 
 ## 4. 安装与调用
@@ -46,15 +46,20 @@ DeepSeek 只有 pro 和 flash 两档，五档合成两档，靠思考深度区�
   1. 在桌面端开启子代理模型选择（设置位置待核实，文档提到 `/model-selection-settings`）；
   2. 调用 `list_subagent_models`，按上表把 T0–T4 映射到返回的路由，写进 `.hq/PLAYBOOK.md`“选档偏好”；
   3. 跑一个 T0 和一个 T3 小任务，核对实际用的模型和深度。
-- **W 通道暂不接入**：dsh 的非交互 CLI 命令待核实，`cli-worker.sh` 没有 dsh 分支。dsh 宿主下派发只用 `subagent`；需要 W 时只能用已支持的 `codex` / `claude`（跨厂商，需 `worker_clis` 授权）。
+- **W 通道**：`cli-worker.sh start --cli dsh --model <provider>/<model> --effort <off|low|high|max> …`，底层是 `dsh headless`（0.2.2-rc.5 实机核实，2026-12-04）。dsh 宿主用 `--cli dsh` 是宿主自己的 CLI，不需要 `worker_clis` 授权。适合要真正进程隔离的任务；一般派发仍优先用 `subagent`（有完成通知、能 `send_message`）。注意：
+  - headless 没有 `--model` 参数，后端用 `backends/dsh.patch.yml` 覆盖默认模型。模型名以 DeepSeek 接口为准（实测本机可用 `deepseek-flash`、`deepseek-v4-pro`；写错会报 `INVALID_REQUEST` 并列出可用名，worker 状态为 failed）。
+  - 思考深度只有 `off`/`low`/`high`/`max`，档位表里的 `medium` 会按 `high` 跑并写进 notes。
+  - 后端会打开凭据存储，所以桌面端保存的密钥可直接用；它优先于 `--env-file` 里的 `DEEPSEEK_API_KEY`。
+  - `workspace-write` 是真正的文件沙箱（不限网络），沙箱写不了主仓库 `.git`，由 cli-worker 在沙箱外代提交。
+  - 每次运行在 `${DSH_HOME:-~/.dsh}/sessions/` 留一份会话日志；首次使用会在 `${DSH_HOME:-~/.dsh}/profiles/` 下建 `headless` profile。
 
 ## 5. 已知限制与待核实项
 
 1. **只读过文档、没有实机运行**（提交 4b399c3），以下各项都可能与实际版本不符。
 2. 待核实：桌面端子代理模型路由设置在界面的哪个位置。
 3. 已核实（0.2.2-rc.5 随包文档，2026-12-04）：子代理并发上限是 `maxActiveSubagents`（默认 8），嵌套深度是 `maxDepth`（默认 1），见第 2 节 concurrency_limit。
-4. 待核实：dsh 的非交互 CLI 命令（能否作为 W 通道的 worker）。
-5. 待核实：`reasoning_effort` 的取值范围。
+4. 已核实：非交互命令是 `dsh headless`，已接入 W 通道（`--cli dsh`，见第 4 节）。
+5. 已按随包文档核实（0.2.2-rc.5，2026-12-04）：DeepSeek 适配器的思考深度只有 `off`/`low`/`high`/`max`，没有 `medium`（不支持的值报 `UNSUPPORTED_REASONING_EFFORT`）。子代理路由实际支持哪些深度仍以 `list_subagent_models` 为准。
 6. 部分核实：用量在会话日志和 `dsh headless --json` 的 `status` 事件里（见第 2 节 worker_usage）；主会话读取子代理用量的方式仍待核实（暂填 null）。
 7. 中止子代理用 `interrupt_agent`，但随包配置默认关闭（见第 2 节 stop_worker）。待核实：Schedule 面向模型的工具名；技能的调用方式。
 8. 外部后端（ACP、Codex、Claude Code）不能选择模型，档位在这些后端上不生效。

@@ -120,6 +120,26 @@ s=$(wait_state on done); u=$(W usage --id on); [ "$(jget "$u" tokens)" = null ] 
 miss=""; for f in "$HERE"/skills/hq/scripts/backends/*.sh; do c=$(basename "$f" .sh); b=$c; [ $c = cursor ] && b=cursor-agent; [ -x "$HERE/tests/fixtures/fake-cli/$b" ] || miss="$miss $c"; done
 [ -z "$miss" ] && ok "every backend has a fake CLI" || bad "fake CLI missing" "$miss"
 
+# 8b dsh 后端：headless --json，模型经 --patch + HQ_DSH_* 传入，medium 映射为 high，workspace-write 代提交
+W start --id ds1 --cli dsh --model deepseek-flash --effort low --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ds1 done); [ "$s" = done ] && ok "dsh worker done" || bad "dsh done" "$s"
+grep -q -- 'headless --patch .*/backends/dsh.patch.yml --json --permission-mode workspace-write --approval-policy never -' .hq/workers/ds1/out.jsonl && grep -q 'do the task' .hq/workers/ds1/out.jsonl && ok "dsh args and stdin brief" || bad "dsh args" "$(head -1 .hq/workers/ds1/out.jsonl)"
+grep -q '"provider":"deepseek-official","model":"deepseek-flash","effort":"low"' .hq/workers/ds1/out.jsonl && ok "dsh model via HQ_DSH_* (default provider)" || bad "dsh env" "$(sed -n 2p .hq/workers/ds1/out.jsonl)"
+# (600+40+10)+(200+50+0)=900，cacheRead 不计
+u=$(W usage --id ds1); [ "$(jget "$u" tokens)" = 900 ] && [ "$(jget "$u" cost_usd)" = null ] && ok "usage dsh summed over steps (cache read excluded)" || bad "usage dsh" "$u"
+W start --id ds2 --cli dsh --model myprov/v4-pro --effort medium --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ds2 done); grep -q '"provider":"myprov","model":"v4-pro","effort":"high"' .hq/workers/ds2/out.jsonl && grep -q -- '--permission-mode read-only' .hq/workers/ds2/out.jsonl && grep -q 'medium' .hq/workers/ds2/notes && ! grep -q 'cli-worker' .hq/workers/ds2/notes && ok "dsh provider/model split, medium->high noted, read-only no proxy commit" || bad "dsh ro" "$(sed -n 2p .hq/workers/ds2/out.jsonl) $(cat .hq/workers/ds2/notes 2>&1)"
+W start --id ds3 --cli dsh --model m --effort xhigh --brief "$T/brief.md" >/dev/null 2>&1; rc=$?
+[ $rc -eq 2 ] && [ ! -e .hq/worktrees/ds3 ] && ok "dsh unsupported effort -> exit 2, nothing created" || bad "dsh effort" "rc=$rc"
+FAKE_WRITE=out.txt W start --id ds4 --cli dsh --model m --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ds4 done); [ "$s" = done ] && git show hq/ds4:out.txt >/dev/null 2>&1 && ! grep -q '"effort":"[a-z]' .hq/workers/ds4/out.jsonl && ok "dsh workspace-write proxy commit, no effort env when omitted" || bad "dsh commit" "$s"
+W start --id ds5 --cli dsh --model m --brief "$T/brief.md" --sandbox danger-full-access >/dev/null 2>&1; rc=$?
+[ $rc -eq 2 ] && [ ! -e .hq/worktrees/ds5 ] && ok "dsh danger without --allow-dangerous -> exit 2" || bad "dsh danger gate" "rc=$rc"
+W start --id ds6 --cli dsh --model m --brief "$T/brief.md" --sandbox danger-full-access --allow-dangerous >/dev/null 2>&1
+s=$(wait_state ds6 done); grep -q -- '--permission-mode danger-full-access' .hq/workers/ds6/out.jsonl && ok "dsh danger with --allow-dangerous" || bad "dsh danger" "$s"
+FAKE_NO_USAGE=1 FAKE_EXIT=1 W start --id ds7 --cli dsh --model m --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ds7 failed); u=$(W usage --id ds7); [ "$s" = failed ] && [ "$(jget "$u" tokens)" = null ] && ok "dsh failure -> failed, usage null" || bad "dsh fail" "$s $u"
+
 # 9 v0.5.0 --env-file / --label（辅助执行者，如 Kimi 经 claude CLI）
 printf 'ANTHROPIC_BASE_URL=https://kimi.example/anthropic\nANTHROPIC_AUTH_TOKEN=sekret-123\n' > "$T/kimi.env"; chmod 600 "$T/kimi.env"
 out=$(W start --id km --cli claude --model kimi-x --env-file "$T/kimi.env" --label kimi --brief "$T/brief.md" 2>&1)

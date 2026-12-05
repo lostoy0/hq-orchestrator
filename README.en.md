@@ -257,13 +257,13 @@ S=$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skill
 
 Off by default. `skills/hq/scripts/cli-worker.sh` runs a CLI worker in the background in a separate git worktree (`.hq/worktrees/<id>`, branch `hq/<id>`); any host with a shell can use it:
 ```bash
-cli-worker.sh start --id t2 --cli codex|claude|opencode|gemini|cursor --model <m> [--effort <e>] --brief <brief file> [--sandbox read-only|workspace-write]
+cli-worker.sh start --id t2 --cli codex|claude|opencode|gemini|cursor|dsh --model <m> [--effort <e>] --brief <brief file> [--sandbox read-only|workspace-write]
 cli-worker.sh status|stop|usage --id t2      # JSON output
 cli-worker.sh list
 ```
 - **Turning it on**: using a CLI from a different vendor than the host as a worker (cross-vendor) requires `worker_clis` (e.g. `[codex, claude]`) in the Authorization section of `.hq/PLAYBOOK.md`. The host's own CLI (e.g. `--cli gemini` on a Gemini CLI host) needs no authorization, and is how Cursor and Gemini CLI hosts get tiers to apply.
 - **Sandbox**: defaults to `workspace-write`. `danger-full-access` disables all protection and **requires `--allow-dangerous` as well**; otherwise it is refused with exit code 2.
-- **Per CLI**: commands and sandbox mapping are in the W section of `skills/hq/references/runtimes.md`. The opencode, gemini and cursor backends are written from docs and source and tested only with fake CLIs, **not run on a real machine**; opencode and cursor have no workspace-only sandbox, so `workspace-write` also allows shell.
+- **Per CLI**: commands and sandbox mapping are in the W section of `skills/hq/references/runtimes.md`. The opencode, gemini and cursor backends are written from docs and source and tested only with fake CLIs, **not run on a real machine**; opencode and cursor have no workspace-only sandbox, so `workspace-write` also allows shell. The dsh backend has been run on a real machine; its `workspace-write` is a real file sandbox (network is not restricted). When the desktop app has not put `dsh` on PATH, the backend finds the CLI bundled in the app (or set `HQ_DSH_BIN`).
 - **Usage**: `usage` computes tokens with the common definition (input + output + cache_write, excluding cache_read).
 
 ---

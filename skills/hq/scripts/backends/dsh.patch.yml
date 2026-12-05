@@ -1,0 +1,15 @@
+# cli-worker 的 dsh 后端用的 profile 覆盖层（dsh headless --patch）。值由 backends/dsh.sh 经环境变量传入，不写死模型。
+# 1) 本次运行的模型和思考深度（headless 没有 --model 参数，只能覆盖 agent-default-model）
+- id: agent-default-model
+  config:
+    provider: !!js process.env.HQ_DSH_PROVIDER || 'deepseek-official'
+    model: !!js process.env.HQ_DSH_MODEL || 'deepseek-flash'
+    reasoningEffort: !!js process.env.HQ_DSH_EFFORT || undefined
+# 2) 用桌面端保存的密钥和登录（随包 headless profile 默认关闭，只认环境变量和 .env）。
+#    打开后优先级：保存的凭据 > 启动环境变量 > <启动目录>/.env > $DSH_HOME/.env
+- id: credentials
+  disabled: false
+- id: authorization
+  disabled: false
+- id: deepseek-account
+  disabled: false

@@ -1570,7 +1570,7 @@ def a_token(v):
 # a free-form string that merely fits TOKEN_RE could be a pasted secret
 MODEL_RE = re.compile(r"^(?:[a-z][a-z0-9_-]{0,15}:)?(?:claude-|gpt-|o\d|gemini-|deepseek|kimi|haiku|sonnet|opus|codex)"
                       r"[a-z0-9._-]{0,40}$", re.I)
-ASSIST_NAMES = {"codex", "kimi", "claude", "opencode", "gemini", "cursor"}
+ASSIST_NAMES = {"codex", "kimi", "claude", "opencode", "gemini", "cursor", "dsh"}
 
 
 def a_model(v):

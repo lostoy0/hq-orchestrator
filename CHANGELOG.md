@@ -22,6 +22,18 @@
 
 ## 未发布
 
+### W 通道新增 dsh 后端（`cli-worker.sh --cli dsh`）
+- **改动**：
+  - 新增 `skills/hq/scripts/backends/dsh.sh` 和 `backends/dsh.patch.yml`：底层是 `dsh headless --json --permission-mode <档> --approval-policy never -`。headless 没有 `--model` 参数，后端用 `--patch` 覆盖 `agent-default-model`，`--model` 可写 `<provider>/<model>`。思考深度只接受 `off`/`low`/`high`/`max`，`medium` 按 `high` 跑并记入 notes。覆盖层同时打开凭据存储，桌面端保存的密钥可以直接用。`workspace-write` 由 cli-worker 在沙箱外代提交；不用 `--add-dir <.git>`，避免放开钩子。用量把每步 `status.usage` 相加（input + output + cache_write）。PATH 里没有 `dsh` 时，依次用 `HQ_DSH_BIN` 和 macOS 桌面版自带的 CLI。
+  - `tests/fixtures/fake-cli/dsh` 和 `tests/test_cli_worker.sh` 新增 10 项断言：参数、模型传递、用量、深度映射、沙箱闸门、代提交、失败。
+  - `assist-config.py` 的 `KNOWN_CLIS`、`metrics.py` 的 `ASSIST_NAMES` 加上 `dsh`。
+  - 同步 `references/runtimes.md` W 节（接口和映射表）、`SKILL.md`、`README.md`/`README.en.md`、`hosts/dsh.md` 第 3 节深度说明、第 4 节 W 通道、第 5 节第 4、5 项。
+- **原因/假设**：dsh 宿主之前没有 W 通道，要真正进程隔离时只能借用 codex、claude（跨厂商，需授权）。dsh 的 `workspace-write` 是系统级文件沙箱，比 opencode、cursor 的“全自动批准”更安全。预期：dsh 宿主（或开了 `worker_clis` 的其他宿主）能用 DeepSeek 模型跑隔离 worker，用量能自动记账，不再填 null。
+- **验收指标**：`channel` 为 `W` 且 model 以 `dsh:` 开头的 task，tokens 非 null 的比例 ≥ 0.9，且一次通过率不低于同档位 A 通道 task（人工核对台账，样本 ≥ 5）。
+- **验收判定**：不适用：样本不足前人工核对
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ### 宿主文档第 6 节“能力缺口补救”在真实 CLI 上核实（codex、opencode、gemini、dsh）
 - **改动**：
   - `references/hosts/codex.md` 第 6 节（codex-cli 0.172.0 实测）：确认 workspace-write 沙箱默认不联网（连本机代理也被挡），`sandbox_workspace_write.network_access = true` 能放行，补只对单次运行生效的 `-c sandbox_workspace_write.network_access=true`；去掉不存在的 `env_file`，改为环境变量（实测会传进沙箱）和 `codex login`/`--with-api-key`；权限放行补会话内 `/permissions`、`--add-dir`，注明 `-a` 只有交互式 `codex` 有，`codex exec` 要用 `-c approval_policy=...`。
