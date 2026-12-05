@@ -746,7 +746,8 @@ NOTE_FLAG_RE = re.compile(r"(?<![A-Za-z0-9_:])(bias:\+1\((?:tier|effort|cost_low
                           r"|billing:[A-Za-z0-9_-]+|tier:not-applied)(?![A-Za-z0-9_])")
 FLAG_RE = re.compile(r"^[A-Za-z0-9_.:()+-]{1,48}$")
 # --export-anon keeps only these flags; a prefixed marker whose suffix is not listed becomes "<prefix>:other"
-EXPORT_FLAGS = {"bias:+1(tier)", "bias:+1(effort)", "rate_limited", "assist_auto_models", "tier:not-applied"}
+EXPORT_FLAGS = {"bias:+1(tier)", "bias:+1(effort)", "rate_limited", "assist_auto_models", "tier:not-applied",
+                "escalation:noop"}
 EXPORT_FLAG_SUFFIXES = {
     "billing": {"deepseek", "kimi", "moonshot", "codex", "openai", "anthropic", "claude", "gemini", "other"},
     "effort_env": {"minimal", "low", "medium", "high", "xhigh", "max"},

@@ -25,7 +25,10 @@ be_argv() {
   esac
   argv=(env "HQ_DSH_PROVIDER=$prov" "HQ_DSH_MODEL=$model")
   [ -n "$eff" ] && argv+=("HQ_DSH_EFFORT=$eff")
-  argv+=("$bin" headless --patch "$BE_DIR/dsh.patch.yml" --json --permission-mode "$SANDBOX" --approval-policy never -)
+  local patch=dsh.patch.yml
+  # 显式给了 --env-file 时，以它为准：不打开凭据存储，免得桌面端保存的密钥优先于 env 文件里的密钥
+  if [ -n "${ENV_FILE:-}" ]; then patch=dsh-envfile.patch.yml; NOTES="${NOTES}给了 --env-file，dsh 不用桌面端保存的凭据，以 env 文件为准；"; fi
+  argv+=("$bin" headless --patch "$BE_DIR/$patch" --json --permission-mode "$SANDBOX" --approval-policy never -)
   if [ "$SANDBOX" = workspace-write ]; then
     BE_COMMIT=1
     NOTES="${NOTES}dsh 沙箱不能写主仓库 .git，worker 无法自行提交：退出码 0 时由 cli-worker 在沙箱外把 worktree 改动提交到 hq/<id>；"

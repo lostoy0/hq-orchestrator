@@ -35,7 +35,7 @@ DeepSeek 只有 pro 和 flash 两档，五档合成两档，靠思考深度区�
 | T3 | pro | max |
 | T4 | pro | max |
 
-- 思考深度：0.2.2-rc.5 随包文档写 DeepSeek 适配器只有 `off`/`low`/`high`/`max`，**没有 `medium`**（第 5 节第 5 项）。所以 T1、T2 用 `high`（宁可一次做对；T1 也用 `high` 是用户的决定，2026-12-04）。T3、T4 用 `max`：这是用户的决定（2026-12-04），按 `SKILL.md` 红线第 7 条的例外照表使用。T3 与 T4 的模型和深度因此相同。以 `list_subagent_models` 为准：不支持 `max` 时 T3、T4 用 `high`，不支持 `high` 时用支持的最高一级。W 通道的 dsh 后端遇到 `medium` 按 `high` 跑；T3、T4 派 W 时传 `--effort max`。
+- 思考深度：0.2.2-rc.5 随包文档写 DeepSeek 适配器只有 `off`/`low`/`high`/`max`，**没有 `medium`**（第 5 节第 5 项）。所以 T1、T2 用 `high`（宁可一次做对；T1 也用 `high` 是用户的决定，2026-12-04）。T3、T4 用 `max`：这是用户的决定（2026-12-04），按 `SKILL.md` 红线第 7 条的例外照表使用。T3 与 T4 的模型和深度因此相同，**在 dsh 上从 T3“升一档”不会更强**：按 `calibration.md` 规则 5 的“升档无效”处理，不新开同配置会话重试。以 `list_subagent_models` 为准：不支持 `max` 时 T3、T4 用 `high`，不支持 `high` 时用支持的最高一级。W 通道的 dsh 后端遇到 `medium` 按 `high` 跑；T3、T4 派 W 时传 `--effort max`。
 - task 记录：`host` 记 `dsh`，`channel` 记 `A`，`model` 记 `list_subagent_models` 返回的 `<provider>/<model>`。
 
 ## 4. 安装与调用
@@ -49,7 +49,7 @@ DeepSeek 只有 pro 和 flash 两档，五档合成两档，靠思考深度区�
 - **W 通道**：`cli-worker.sh start --cli dsh --model <provider>/<model> --effort <off|low|high|max> …`，底层是 `dsh headless`（0.2.2-rc.5 实机核实，2026-12-04）。dsh 宿主用 `--cli dsh` 是宿主自己的 CLI，不需要 `worker_clis` 授权。适合要真正进程隔离的任务；一般派发仍优先用 `subagent`（有完成通知、能 `send_message`）。注意：
   - headless 没有 `--model` 参数，后端用 `backends/dsh.patch.yml` 覆盖默认模型。模型名以 DeepSeek 接口为准（实测本机可用 `deepseek-flash`、`deepseek-v4-pro`；写错会报 `INVALID_REQUEST` 并列出可用名，worker 状态为 failed）。
   - 思考深度只有 `off`/`low`/`high`/`max`，档位表里的 `medium` 会按 `high` 跑并写进 notes。
-  - 后端会打开凭据存储，所以桌面端保存的密钥可直接用；它优先于 `--env-file` 里的 `DEEPSEEK_API_KEY`。
+  - 没给 `--env-file` 时，后端打开凭据存储，桌面端保存的密钥可直接用；给了 `--env-file`（如辅助执行者单独计费的密钥）时，改用 `backends/dsh-envfile.patch.yml`，不打开凭据存储，以 env 文件里的 `DEEPSEEK_API_KEY` 为准（显式配置优先于隐式配置）。
   - `workspace-write` 是真正的文件沙箱（不限网络），沙箱写不了主仓库 `.git`，由 cli-worker 在沙箱外代提交。
   - 每次运行在 `${DSH_HOME:-~/.dsh}/sessions/` 留一份会话日志；首次使用会在 `${DSH_HOME:-~/.dsh}/profiles/` 下建 `headless` profile。
 

@@ -22,6 +22,17 @@
 
 ## 未发布
 
+### 升档无效时换方案；`max` 例外收紧；dsh 后端显式 `--env-file` 优先
+- **改动**：
+  - `calibration.md` 规则 5 新增“升档无效时”：高一档与当前档模型和深度完全相同（如 dsh 的 T3、T4）或已是 T4 时，不新开同配置会话重试，改为先调研或拆小、交给已授权的更强跨厂商模型，或列为卡住项；`flags` 记 `escalation:noop`（`metrics-schema.md`、脱敏导出白名单同步）。`SKILL.md` 第 7 步“卡住”一句指向这条；`hosts/dsh.md` 档位说明补一句。
+  - `max` 例外收紧：宿主文档档位表里的 `max` 必须注明是用户的决定和日期才算用户已要求（`SKILL.md` 红线第 7 条、`calibration.md`）。
+  - `backends/dsh.sh`：给了 `--env-file` 时改用新的 `backends/dsh-envfile.patch.yml`，不打开凭据存储，以 env 文件里的密钥为准；没给时照旧用桌面端保存的密钥。`hosts/dsh.md` 第 4 节同步；`tests/test_cli_worker.sh` 加 1 项。
+- **原因/假设**：审核 dsh 改动时发现三点：dsh 上 T3、T4 配置相同，“升一档”只是重复同一次尝试；`max` 例外对所有宿主生效，只要宿主文档写了 `max` 就算数，口子偏大；dsh 后端打开凭据存储后，桌面端保存的密钥会压过辅助执行者显式配置的 `env_file`，计费可能落到错误的账户。按“显式配置优先于隐式配置”“升档要真的换能力”的原则修正。预期：dsh 上不再出现同配置重试；`max` 只出现在注明用户决定的档位；配了 `env_file` 的 dsh worker 用的就是那把密钥。
+- **验收指标**：`escalation:noop` 的任务之后没有同配置的重试（人工核对台账）；`max` 只出现在宿主文档注明用户决定的档位上。
+- **验收判定**：不适用：规则修正，样本不足前人工核对
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ### dsh 档位表改深度；`max` 红线加“宿主档位表”例外
 - **改动**：
   - `references/hosts/dsh.md` 第 3 节档位表：T1 low→high，T2 medium→high，T3 medium→max，T4 high→max（用户决定）。DeepSeek 适配器没有 `medium`；表下补说明：`list_subagent_models` 不支持 `max` 时，T3、T4 退回 `high`。

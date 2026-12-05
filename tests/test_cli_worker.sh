@@ -137,6 +137,9 @@ W start --id ds5 --cli dsh --model m --brief "$T/brief.md" --sandbox danger-full
 [ $rc -eq 2 ] && [ ! -e .hq/worktrees/ds5 ] && ok "dsh danger without --allow-dangerous -> exit 2" || bad "dsh danger gate" "rc=$rc"
 W start --id ds6 --cli dsh --model m --brief "$T/brief.md" --sandbox danger-full-access --allow-dangerous >/dev/null 2>&1
 s=$(wait_state ds6 done); grep -q -- '--permission-mode danger-full-access' .hq/workers/ds6/out.jsonl && ok "dsh danger with --allow-dangerous" || bad "dsh danger" "$s"
+printf 'DEEPSEEK_API_KEY=sk-test\n' > "$T/ds.env"; chmod 600 "$T/ds.env"
+W start --id ds8 --cli dsh --model m --env-file "$T/ds.env" --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ds8 done); grep -q -- 'backends/dsh-envfile.patch.yml' .hq/workers/ds8/out.jsonl && grep -q 'env 文件为准' .hq/workers/ds8/notes && ok "dsh --env-file -> no saved-credential patch" || bad "dsh envfile" "$s $(head -1 .hq/workers/ds8/out.jsonl)"
 FAKE_NO_USAGE=1 FAKE_EXIT=1 W start --id ds7 --cli dsh --model m --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state ds7 failed); u=$(W usage --id ds7); [ "$s" = failed ] && [ "$(jget "$u" tokens)" = null ] && ok "dsh failure -> failed, usage null" || bad "dsh fail" "$s $u"
 
