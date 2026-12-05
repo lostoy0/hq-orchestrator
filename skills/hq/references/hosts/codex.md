@@ -64,14 +64,14 @@
 
 ## 6. 能力缺口补救
 
-协议见 `../blockers.md`。Codex CLI 在用户电脑上运行，没有“用户电脑”类缺口；常见的是沙箱限制网络和写权限。**以下沙箱和审批设置的写法未实机核实**，以 `codex --help` 和官方文档为准。
+协议见 `../blockers.md`。Codex CLI 在用户电脑上运行，没有“用户电脑”类缺口；常见的是沙箱限制网络和写权限。以下写法已在 codex-cli 0.172.0（macOS，seatbelt 沙箱）上实机核实（2026-12-04）；版本升级后以 `codex --help` 为准。
 
 | 抽象能力 | Codex |
 |---|---|
-| request_env_change | 无自助审批工具。网络被沙箱挡住时告诉用户放行方式：workspace-write 沙箱默认不联网，用户可在 `~/.codex/config.toml` 的 `[sandbox_workspace_write]` 设 `network_access = true`（待核实），或换到允许联网的审批/沙箱模式后重开会话；推荐只在需要联网的那批任务这样做 |
-| request_credential | 无表单。请用户自己把密钥写进环境变量或 `env_file`（权限 600），不贴进聊天；主会话只引用路径 |
+| request_env_change | 无自助审批工具。workspace-write 沙箱默认不联网（沙箱内 `CODEX_SANDBOX_NETWORK_DISABLED=1`，`curl` 连不上，连本机代理 `127.0.0.1` 也被挡）。放行方式：只对这次运行加 `-c sandbox_workspace_write.network_access=true`（`codex` 和 `codex exec` 都支持，实测由 000 变为 200）；需要长期放行时由用户自己在 `~/.codex/config.toml` 的 `[sandbox_workspace_write]` 写 `network_access = true`。推荐只在需要联网的那批任务用命令行参数，不改全局配置 |
+| request_credential | 无表单。请用户在启动 codex 的终端里设好环境变量（实测父进程的环境变量会传进沙箱，名字含 `KEY` 的也在），不贴进聊天；主会话只引用变量名。Codex 自己的登录用 `codex login`（ChatGPT 账号），或 `printenv OPENAI_API_KEY \| codex login --with-api-key` 从标准输入读密钥；`codex login status` 查看状态 |
 | attach_local_machine | 不需要：已在本机 |
 | handoff_local_session | 按 `../handoff-template.md` 生成；适合要已登录浏览器、GUI、真机，交给用户本机另一个有浏览器能力的会话或用户手动操作 |
 | request_purchase | 只说明，不代买 |
 
-**权限被拒时怎么放行**：告诉用户调整审批策略或沙箱模式（如 `--ask-for-approval`/`-a`、`--sandbox`/`-s`，或会话内的审批设置命令，名称待核实），或在本地另开会话执行；不建议 `danger-full-access`，除非用户明确授权。
+**权限被拒时怎么放行**：交互会话里用户输入 `/permissions`（“choose what Codex is allowed to do”）切换权限档位；启动参数是 `--sandbox`/`-s`（`read-only` / `workspace-write` / `danger-full-access`）和 `--ask-for-approval`/`-a`（`on-request` / `never`，**只有交互式 `codex` 有，`codex exec` 不认 `-a`**，要写成 `-c approval_policy="on-request"`）；要写工作区外的目录用 `--add-dir <DIR>`。推荐只放行需要的那一项（如加 `--add-dir` 或只开网络），或在本地另开会话执行；不建议 `danger-full-access` 或 `--dangerously-bypass-approvals-and-sandbox`，除非用户明确授权。
