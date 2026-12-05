@@ -8,4 +8,3 @@ dsh             @DSH_HOME@/skills             .dsh/skills
 opencode        ~/.config/opencode/skills     .opencode/skills
 cursor          ~/.cursor/skills              .cursor/skills
 codex-skills    ~/.codex/skills               .codex/skills
-gemini          ~/.gemini/skills              .gemini/skills
