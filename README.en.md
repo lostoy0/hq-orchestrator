@@ -37,7 +37,7 @@ Handing a big goal to a single session tends to drift, run serially and fill the
 
 **Codex, OpenCode, Cursor, dsh** (one-line script that detects which tools you have):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.13.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.14.0/install.sh | bash -s -- --host auto
 ```
 
 Start a new session and give it a goal:
@@ -55,6 +55,7 @@ Other ways to install (in-project copies, cloud sessions, manual copying and mor
 | `/hq <goal>` | Coordinate one goal (one batch) |
 | `/hq --stay [goal]` | Standing mode: this session keeps coordinating batch after batch until you say "exit standing mode" |
 | `/hq --backlog R1` | Execute one release from the backlog `/hq-plan` produced |
+| `/hq --update` | Upgrade hq in this project and your personal directory to the latest release and check for duplicate installs (for a plugin install it tells you how to update in `/plugin`) |
 | `/hq --assist codex <goal>` | Hand low- and mid-difficulty tasks to an assist worker for this run |
 | `/hq --assist codex --save` | Save the assist settings for every project without starting a run; `--save-project` for this project only |
 | `/hq --assist-show` | Show and validate the effective assist settings |
@@ -282,9 +283,9 @@ cli-worker.sh list
 ### One-line script (recommended, works for every host)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.13.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.14.0/install.sh | bash -s -- --host auto
 ```
-When not run from inside the repository, the script first uses git to download the `v0.13.0` tag to `~/.hq-orchestrator/v0.13.0`, then installs. With a clone of this repository, run `./install.sh` directly. Full help: `./install.sh --help`.
+When not run from inside the repository, the script first uses git to download the `v0.14.0` tag to `~/.hq-orchestrator/v0.14.0`, then installs. With a clone of this repository, run `./install.sh` directly. Full help: `./install.sh --help`.
 
 **Common commands**
 
@@ -313,13 +314,14 @@ When not run from inside the repository, the script first uses git to download t
 | `--force` | Overwrite existing targets (by default it refuses, exit code 3) | `--host claude --force` |
 | `--list` | Show detected tools, installed copies and the install plan; writes nothing | `--list --scope project` |
 | `--update` | Update copies this script installed to the current version | `--update --scope project --project-dir ~/code/my-app` |
+| `--latest` | First look up the repository's latest release tag; if it is newer than this script, download that version and run it (usually with `--update` or `--list`). Cannot be combined with `HQ_REF` | `--update --latest` |
 | `--uninstall` | Remove copies this script installed (only those with an install record) | `--uninstall` |
 
 **Environment variables**
 
 | Variable | What it does | Example |
 |---|---|---|
-| `HQ_REF` | Which tag or branch the one-line install downloads; defaults to `v0.13.0` | `HQ_REF=main` |
+| `HQ_REF` | Which tag or branch the one-line install downloads; defaults to `v0.14.0` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | Download cache directory; defaults to `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | Which git repository to download from; defaults to this one | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh's home directory; defaults to `~/.dsh` | `DSH_HOME=~/tools/dsh` |
@@ -389,33 +391,38 @@ You could also run `install.sh` from the environment's setup script or a Session
 
 ### Avoiding duplicate installs
 
+The following describes Claude Code (per the ["skills that share a name" section of the official skills docs](https://code.claude.com/docs/en/skills), checked 2026-12). Other hosts resolve duplicate names differently; the principle is the same: keep one copy per machine and project.
+
 | Situation | Effect | Recommendation |
 |---|---|---|
-| A personal copy on your machine (`~/.claude/skills/hq`) plus an in-project copy committed in the project | Locally, this project sees two `/hq` skills with the same name, possibly at different versions | Check versions with `./install.sh --list`; keeping both on the same version is simplest |
-| Both a personal copy and the plugin on your machine | Locally you get both `/hq` and `/hq-orchestrator:hq`; the model may pick either one, the two versions drift apart over time, and the plugin copy looks up its helper scripts via `~/.hq/skill-path` first, so it may run the personal copy's older scripts | Pick one: if you only use the plugin, remove the personal copy with `./install.sh --uninstall`; if you develop it locally, keep it and call `/hq` explicitly while debugging |
+| A personal copy (`~/.claude/skills/hq`) plus an in-project copy (`.claude/skills/hq`) | Personal wins for same-name skills: only the personal copy loads locally and the project copy is **silently shadowed** (no extra tokens). If you upgrade the project copy but not the personal one, you still run the old version locally; cloud sessions cannot read your personal directory and use the project copy, so local and cloud behaviour can differ | To support the cloud, keep only the project copy and remove the personal one (`./install.sh --uninstall`); for local-only use, keep only the personal copy. If you keep both, keep them on the same version |
+| The plugin plus any copy (personal or project) | Plugin skills are namespaced, so **both load**: you get `/hq` and `/hq-orchestrator:hq`, the names and descriptions of all 9 skills take up context twice in every session, the model may pick either one, and the two versions drift apart over time | Pick one: if you only use the plugin, remove the copy; if you develop it locally, keep it and call `/hq` explicitly while debugging |
+| Using any other copy while a personal copy exists (installed with `--scope user`) | The installer's `~/.hq/skill-path` points at the personal copy, and `/hq` reads it first when looking for helper scripts (`resources.sh`, `cli-worker.sh`, `metrics.py` and so on), so the plugin or project copy may run the personal copy's older scripts | As above: keep one copy, or keep versions identical |
 
-The ledger and run records (`.hq/`, `~/.claude/hq/runs/`) are unaffected: both copies write to the same place. If you are unsure how it was installed locally, run `./install.sh --list` and `ls ~/.claude/skills ~/.claude/plugins`.
+The skill listing holds only names and descriptions; the full `SKILL.md` loads when a skill is invoked. So duplicates only cost tokens in the "plugin plus a copy" case, and not much; the main risk is **running a different version than you think**. The ledger and run records (`.hq/`, `~/.claude/hq/runs/`) are unaffected: every copy writes to the same place. If you are unsure what is installed locally, run `./install.sh --list` (add `--scope project --project-dir <path>` for project copies) and `ls ~/.claude/skills ~/.claude/plugins`.
 
 ## Upgrading and uninstalling
 
-First check what you have: `./install.sh --list` shows each installed copy with its path and version (from the copy's `.hq-install.json`). Then upgrade the same way you installed:
+**Easiest** (from v0.14.0): type `/hq --update` in a session in the project. It finds the copies the installer put in this project and in your personal directory, upgrades them to the latest release, lists what changed in between, flags duplicate installs, and finally asks whether to commit the project copy. For a plugin install it only tells you how to update in `/plugin`.
+
+Outside a session, first check what you have: `./install.sh --list` shows each installed copy with its path and version (from the copy's `.hq-install.json`) and flags duplicate installs. Then upgrade the same way you installed:
 
 | Install method | How to upgrade |
 |---|---|
-| One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.13.0/install.sh \| bash -s -- --update` |
-| One-line script (cloned repository) | `git pull`, then `./install.sh --update`; for project scope add `--scope project --project-dir <path>` |
+| One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.14.0/install.sh \| bash -s -- --update --latest` |
+| One-line script (cloned repository) | `./install.sh --update --latest` (or `git pull`, then `./install.sh --update`); for project scope add `--scope project --project-dir <path>` |
 | Claude Code plugin | `/plugin marketplace update hq-orchestrator-marketplace`, then update `hq-orchestrator` from `/plugin`; for a marketplace added from a local path, `git pull` in that directory first |
 | `npx skills add` | Run the same command again to overwrite |
 | Manual copy | Get the new version and run the `cp -r` command again (it overwrites the old files) |
-| In-project copy | `./install.sh --update --scope project --project-dir <path>`, then commit |
+| In-project copy | `./install.sh --update --latest --scope project --project-dir <path>`, then commit |
 
 Notes:
 
-- `--update` updates copies to the version of **the script you are running**; it does not check online for a newer one. Get the new script first (the one-line command with the new tag, or `git pull`).
+- `--update` updates copies to the version of **the script you are running**. With `--latest` it first uses git to look up the repository's latest release tag (vX.Y.Z) and, if that is newer than the script, downloads and runs that version's script; it never downgrades. Without it nothing goes online, so get the new script first (the one-line command with the new tag, or `git pull`).
 - Skills added in a new version (such as `hq-plan` in v0.6.0, `hq-blueprint` and `hq-launch` in v0.9.0): `--update` installs them next to each updated `hq`.
 - `--update` only touches copies with an install record. Copies installed by v0.3 or earlier, or copied by hand, are skipped with a notice; reinstall once with `./install.sh --host <host> --force` and `--update` will handle them from then on.
 - `--update` **does not update sub-agent templates** (`hq-t0…t4` installed with `--with-agents`). When a release changes them (see `CHANGELOG.md`), reinstall with your original flags plus `--force`: `./install.sh --host <host> --with-agents [--model-map '…'] --force`. `--force` overwrites templates you edited by hand.
-- Start a new session after upgrading so the host picks up the new skills.
+- Start a new session after upgrading so the host picks up the new skills (in Claude Code you can also run `/reload-skills`).
 
 **Uninstalling**: `./install.sh --uninstall` (for project scope add `--scope project --project-dir <path>`) removes only copies this script installed and recorded. Remove the plugin with `/plugin`.
 
@@ -489,7 +496,7 @@ Entirely voluntary, never uploaded automatically:
 
 ```
 Plugin and extension manifests
-  .claude-plugin/plugin.json             Claude Code plugin manifest (v0.13.0)
+  .claude-plugin/plugin.json             Claude Code plugin manifest (v0.14.0)
   .claude-plugin/marketplace.json        for installing with /plugin marketplace add
 
 Core skills /hq and /hq-retro

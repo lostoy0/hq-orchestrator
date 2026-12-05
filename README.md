@@ -37,7 +37,7 @@
 
 **Codex、OpenCode、Cursor、dsh**（一行脚本，自动检测本机装了哪些工具）：
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.13.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.14.0/install.sh | bash -s -- --host auto
 ```
 
 装好后重开会话，给它一个目标：
@@ -55,6 +55,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.13.0/ins
 | `/hq <目标>` | 统筹完成一个目标（一批） |
 | `/hq --stay [目标]` | 常驻模式：本会话一批接一批地统筹，直到你说“退出常驻” |
 | `/hq --backlog R1` | 按 `/hq-plan` 产出的计划清单执行一个版本 |
+| `/hq --update` | 把本项目和个人目录里的 hq 升级到最新发布版本，并检查有没有重复安装（插件安装的会告诉你在 `/plugin` 里怎么更新） |
 | `/hq --assist codex <目标>` | 本次把中低难度任务交给辅助执行者 |
 | `/hq --assist codex --save` | 保存辅助执行者设置（所有项目），不开始运行；`--save-project` 只对本项目 |
 | `/hq --assist-show` | 查看生效的辅助执行者设置并校验 |
@@ -282,9 +283,9 @@ cli-worker.sh list
 ### 一行脚本（推荐，所有宿主通用）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.13.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.14.0/install.sh | bash -s -- --host auto
 ```
-不在仓库里运行时，脚本先用 git 把 `v0.13.0` 标签下载到 `~/.hq-orchestrator/v0.13.0`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
+不在仓库里运行时，脚本先用 git 把 `v0.14.0` 标签下载到 `~/.hq-orchestrator/v0.14.0`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
 
 **常用命令**
 
@@ -313,13 +314,14 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.13.0/ins
 | `--force` | 目标已存在时覆盖（默认不覆盖，退出码 3） | `--host claude --force` |
 | `--list` | 显示检测结果、已装副本和安装计划，不写入 | `--list --scope project` |
 | `--update` | 把本脚本装过的副本更新到当前版本 | `--update --scope project --project-dir ~/code/my-app` |
+| `--latest` | 先查仓库最新的发布标签，比本脚本新就下载那个版本再执行（常配合 `--update`、`--list`）；不能和 `HQ_REF` 同用 | `--update --latest` |
 | `--uninstall` | 删除本脚本装过的副本（只删有安装记录的） | `--uninstall` |
 
 **环境变量**
 
 | 变量 | 作用 | 例子 |
 |---|---|---|
-| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.13.0` | `HQ_REF=main` |
+| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.14.0` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | 下载缓存目录，默认 `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | 从哪个 git 仓库下载，默认本仓库 | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh 的主目录，默认 `~/.dsh` | `DSH_HOME=~/tools/dsh` |
@@ -389,33 +391,38 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 
 ### 避免重复安装
 
+以下是 Claude Code 的行为（依据[官方技能文档](https://code.claude.com/docs/en/skills)“同名技能”一节，2026-12 核对）。其他宿主的同名规则各不相同，原则一样：每台机器每个项目只保留一份。
+
 | 情况 | 效果 | 建议 |
 |---|---|---|
-| 本机有个人副本（`~/.claude/skills/hq`），项目里又提交了项目内副本 | 本地在这个项目里会读到两个同名的 `/hq`，版本可能不同 | 用 `./install.sh --list` 看版本，两份保持同一版本最省事 |
-| 本机既有个人副本，又装了插件 | 本地会同时出现 `/hq` 和 `/hq-orchestrator:hq`，模型可能选到任意一个；两份版本会慢慢不一致；插件版找辅助脚本时会先读 `~/.hq/skill-path`，可能用到个人副本里的旧脚本 | 二选一：只用插件就 `./install.sh --uninstall` 删掉个人副本；要在本地改插件、调试就保留，调试时明确用 `/hq` |
+| 个人副本（`~/.claude/skills/hq`）+ 项目内副本（`.claude/skills/hq`） | 同名技能个人优先：本地只加载个人副本，项目副本被**静默遮蔽**，不额外占 token。项目副本升级了、个人副本没升级时，本地跑的仍是旧版；云端会话读不到个人目录，用的是项目副本，本地和云端行为可能不一致 | 要支持云端就只留项目副本，删掉个人副本（`./install.sh --uninstall`）；只在本地用就只留个人副本。两份都留时保持同一版本 |
+| 插件 + 任意副本（个人或项目） | 插件技能带命名空间，两边**都会加载**：同时出现 `/hq` 和 `/hq-orchestrator:hq`，9 个技能的名字和描述在每个会话都多占一份上下文；模型可能选到任意一个，两份版本会慢慢不一致 | 二选一：只用插件就删掉副本；要在本地改插件、调试就保留，调试时明确用 `/hq` |
+| 有个人副本（装过 `--scope user`）时用其他任何一份 | 安装脚本写的 `~/.hq/skill-path` 指向个人副本，`/hq` 找辅助脚本（`resources.sh`、`cli-worker.sh`、`metrics.py` 等）时先读它，插件或项目副本可能配着个人副本里的旧脚本运行 | 同上，只留一份；或保持版本一致 |
 
-台账和运行记录（`.hq/`、`~/.claude/hq/runs/`）不受影响，两份 skill 写的是同一处。不确定本地是哪种安装时，运行 `./install.sh --list` 和 `ls ~/.claude/skills ~/.claude/plugins` 查看。
+技能列表只放名字和描述，完整的 `SKILL.md` 在调用时才加载，所以重复安装的 token 开销只在“插件 + 副本”时出现，且不大；主要风险是**跑的不是你以为的那个版本**。台账和运行记录（`.hq/`、`~/.claude/hq/runs/`）不受影响，几份写的是同一处。不确定本地装了哪些时，运行 `./install.sh --list`（项目副本加 `--scope project --project-dir <路径>`）和 `ls ~/.claude/skills ~/.claude/plugins` 查看。
 
 ## 升级与卸载
 
-先看已装的是哪个版本：`./install.sh --list` 会列出每个副本的路径和版本（读取副本里的 `.hq-install.json`）。然后按当初的安装方式升级：
+**最省事**（v0.14.0 起）：在项目里的会话输入 `/hq --update`。它会找到本项目和个人目录里安装脚本装的副本，升级到最新发布版本，列出这之间的改动，提醒重复安装，最后问你要不要提交项目里的副本。插件安装的它只告诉你在 `/plugin` 里怎么更新。
+
+不在会话里时，先看已装的是哪个版本：`./install.sh --list` 会列出每个副本的路径和版本（读取副本里的 `.hq-install.json`），并提醒重复安装。然后按当初的安装方式升级：
 
 | 安装方式 | 升级方法 |
 |---|---|
-| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.13.0/install.sh \| bash -s -- --update` |
-| 一行脚本（已 clone 仓库） | `git pull` 后运行 `./install.sh --update`；项目范围加 `--scope project --project-dir <路径>` |
+| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.14.0/install.sh \| bash -s -- --update --latest` |
+| 一行脚本（已 clone 仓库） | `./install.sh --update --latest`（或 `git pull` 后 `./install.sh --update`）；项目范围加 `--scope project --project-dir <路径>` |
 | Claude Code 插件 | `/plugin marketplace update hq-orchestrator-marketplace`，再在 `/plugin` 里更新 `hq-orchestrator`；本地路径添加的 marketplace 先在那个目录 `git pull` |
 | `npx skills add` | 重新运行一次同样的命令覆盖 |
 | 手动复制 | 拉取新版本后重新执行 `cp -r` 命令（会覆盖旧文件） |
-| 项目内副本 | `./install.sh --update --scope project --project-dir <路径>`，然后提交 |
+| 项目内副本 | `./install.sh --update --latest --scope project --project-dir <路径>`，然后提交 |
 
 注意：
 
-- `--update` 会把副本更新成**正在运行的这份脚本**的版本，不会自己联网查新版。所以一定要先拿到新版本的脚本（用新标签的一行命令，或先 `git pull`）。
+- `--update` 会把副本更新成**正在运行的这份脚本**的版本。加 `--latest` 时先用 git 查仓库最新的发布标签（vX.Y.Z），比脚本新就下载那个版本的脚本来执行，不会降级；不加时不联网，要先拿到新版本的脚本（用新标签的一行命令，或先 `git pull`）。
 - 新版本新增的技能（如 v0.6.0 的 `hq-plan`、v0.9.0 的 `hq-blueprint` 和 `hq-launch`）：`--update` 会补装到已更新 `hq` 的目录里。
 - `--update` 只处理有安装记录的副本。v0.3 及更早装的、或手动复制的副本会被跳过并提示，用 `./install.sh --host <宿主> --force` 重装一次，以后就能正常 `--update`。
 - `--update` **不更新子代理模板**（`--with-agents` 装的 `hq-t0…t4`）。新版本改了模板时（见 `CHANGELOG.md`），用原来的参数加 `--force` 重装：`./install.sh --host <宿主> --with-agents [--model-map '…'] --force`。`--force` 会覆盖你手动改过的模板。
-- 升级后重开会话，宿主才会读到新技能。
+- 升级后重开会话，宿主才会读到新技能（Claude Code 也可运行 `/reload-skills`）。
 
 **卸载**：`./install.sh --uninstall`（项目范围加 `--scope project --project-dir <路径>`）只删本脚本装过、有安装记录的副本。插件用 `/plugin` 卸载。
 
@@ -489,7 +496,7 @@ PLAYBOOK 的 `runs_persist`：
 
 ```
 插件与扩展清单
-  .claude-plugin/plugin.json             Claude Code 插件清单（v0.13.0）
+  .claude-plugin/plugin.json             Claude Code 插件清单（v0.14.0）
   .claude-plugin/marketplace.json        方便用 /plugin marketplace add 安装
 
 核心技能 /hq 与 /hq-retro
