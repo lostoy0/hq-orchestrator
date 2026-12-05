@@ -31,11 +31,11 @@ DeepSeek 只有 pro 和 flash 两档，五档合成两档，靠思考深度区�
 |---|---|---|
 | T0 | flash | low |
 | T1 | flash | low |
-| T2 | flash | medium |
-| T3 | pro | medium |
+| T2 | flash | high |
+| T3 | pro | high |
 | T4 | pro | high |
 
-- 思考深度：0.2.2-rc.5 随包文档写 DeepSeek 适配器只有 `off`/`low`/`high`/`max`，**没有 `medium`**（第 5 节第 5 项）。以 `list_subagent_models` 为准：不支持 `medium` 时 T2、T3 用 `high`（宁可一次做对）；不支持 `high` 时 T4 用支持的最高一级（不含仅在用户要求时用的 `max`）。W 通道的 dsh 后端已按这个规则把 `medium` 映射为 `high`。
+- 思考深度：0.2.2-rc.5 随包文档写 DeepSeek 适配器只有 `off`/`low`/`high`/`max`，**没有 `medium`**（第 5 节第 5 项）。所以 T2、T3 用 `high`（宁可一次做对），因此 T3 与 T4 的模型和深度相同。`max` 只在用户要求时用。以 `list_subagent_models` 为准：不支持 `high` 时用支持的最高一级（不含 `max`）。W 通道的 dsh 后端遇到 `medium` 也按 `high` 跑。
 - task 记录：`host` 记 `dsh`，`channel` 记 `A`，`model` 记 `list_subagent_models` 返回的 `<provider>/<model>`。
 
 ## 4. 安装与调用
