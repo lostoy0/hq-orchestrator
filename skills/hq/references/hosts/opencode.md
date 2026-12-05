@@ -68,14 +68,14 @@
 
 ## 6. 能力缺口补救
 
-协议见 `../blockers.md`。OpenCode 在用户电脑上运行，没有“用户电脑”类缺口。
+协议见 `../blockers.md`。OpenCode 在用户电脑上运行，没有“用户电脑”类缺口，也没有网络沙箱（实测 `bash`/`shell` 工具里 `curl` 直接联网、父进程环境变量直接可见）。以下写法已在 opencode v2.2.6 上实机核实（2026-12-04，项目级临时 `opencode.json`）；版本升级后以 `https://opencode.ai/config.json` 的 schema 为准。
 
 | 抽象能力 | OpenCode |
 |---|---|
-| request_env_change | 无自助审批工具。网页抓取被权限挡住时，告诉用户在 `opencode.json` 的 `permission` 里把 `webfetch`（或相应工具）设为 `allow`/`ask`（键名以官方文档为准，未实机核实）；网络本身不通时请用户检查代理或 VPN；或 handoff_local_session |
-| request_credential | 无表单：请用户用 `opencode auth` 或环境变量配置（不贴进聊天） |
+| request_env_change | 无自助审批工具。网络本身不受 OpenCode 限制；挡住的通常是权限规则：`webfetch` 被设成 `deny` 时这个工具直接从工具列表消失。告诉用户在项目的 `opencode.json`（或全局 `~/.config/opencode/opencode.jsonc`）的 `permissions` 数组里放行，如 `{"action":"webfetch","resource":"*","effect":"allow"}`；网络本身不通时请用户检查代理或 VPN；或 handoff_local_session |
+| request_credential | 无表单。任务要用的密钥请用户在启动 opencode 的终端里设成环境变量（实测会传给 shell 工具），不贴进聊天；模型供应商的密钥用 `opencode auth login`，`opencode auth list` 查看已保存的（只显示名称和类型） |
 | attach_local_machine | 不需要：已在本机 |
 | handoff_local_session | 按 `../handoff-template.md` 生成，交给本机有浏览器能力的会话，或请用户换环境 |
 | request_purchase | 只说明，不代买 |
 
-**权限被拒时**：告诉用户在 `opencode.json` 的 `permission` 里放行对应工具或命令（如 `bash` 下的具体命令模式），推荐只放行这一条；或在本地另开会话执行。
+**权限被拒时**：拒绝原文形如 `Permission denied: shell`（规则为 `deny`），或 `This non-interactive run cannot ask the user for permission`（`opencode run` 非交互运行遇到 `ask` 会自动拒绝）。告诉用户在 `opencode.json` 的 `permissions` 里加一条只放行这件事的规则，如 `{"action":"shell","resource":"curl *","effect":"allow"}`（新写法里命令工具叫 `shell`，写 `bash` 不生效；旧写法 `"permission": {"bash": {"curl *": "allow"}}` 仍可用但 schema 已标为弃用），或改在交互会话里运行、到时在审批提示里同意；或在本地另开会话执行。不建议 `--auto`（自动批准所有未明确拒绝的权限），除非用户明确授权。
