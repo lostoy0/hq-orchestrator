@@ -62,3 +62,17 @@
 5. 子代理同步执行、不能续发消息，检查点只能靠“提前返回 + 再派一个”。
 6. 子代理与主会话共用工作区，隔离只靠说明约束和派发前后 `git status` 检查。
 7. W 通道的 `auto_edit` 下 shell 命令可能不可用（见 `runtimes.md` W 节）。
+
+## 6. 能力缺口补救
+
+协议见 `../blockers.md`。Gemini CLI 在用户电脑上运行，没有“用户电脑”类缺口。以下写法按 Gemini CLI 0.45.0（macOS）核实（2026-12-04）：沙箱网络用安装包自带的 seatbelt 配置直接实测；审批、策略和密钥写法按 `--help` 与安装包源码核实，**未端到端实测**（原因：本机登录的 Google 个人免费档报 `UNSUPPORTED_CLIENT`，模型调用不了；有 Gemini API 密钥后可补测）。
+
+| 抽象能力 | Gemini CLI |
+|---|---|
+| request_env_change | 无自助审批工具。不开沙箱时不限网络。开沙箱（`-s`/`--sandbox` 或环境变量 `GEMINI_SANDBOX`）后，macOS 用 seatbelt，档位由环境变量 `SEATBELT_PROFILE` 决定，默认 `permissive-open`：`*-open` 档（permissive / restrictive / strict）能联网，`*-proxied` 档只允许连 `localhost:8877` 代理（实测 `curl https://example.com`：open 档 200、proxied 档 000）。网络被沙箱挡住时，告诉用户换成 `*-open` 档重启会话（如 `SEATBELT_PROFILE=restrictive-open gemini -s`），或不开沙箱；容器沙箱（docker/podman）另有 `tools.sandbox` 的 `networkAccess` 设置（只在 schema 里看到，未实测）。网络本身不通请用户检查代理；或 handoff_local_session |
+| request_credential | 无表单。Gemini 自己的鉴权：`GEMINI_API_KEY` 或 `GOOGLE_API_KEY` 环境变量（两个都设时用 `GOOGLE_API_KEY`），或 Vertex AI（`GOOGLE_CLOUD_PROJECT`、`GOOGLE_CLOUD_LOCATION`），或交互登录 Google 账号（非交互模式无法弹登录）。任务要用的密钥请用户设成环境变量，或写进项目或 `~/.gemini/` 下的 `.env`（会自动加载；不提交、不贴进聊天）。`security.environmentVariableRedaction` 设置可能把密钥类变量从工具环境里去掉（未实测，遇到变量读不到时先查它） |
+| attach_local_machine | 不需要：已在本机 |
+| handoff_local_session | 按 `../handoff-template.md` 生成，交给本机有浏览器能力的会话，或请用户换环境 |
+| request_purchase | 只说明，不代买 |
+
+**权限被拒时**：告诉用户两种放行方式，推荐第二种（只放行这一类）：1. 调整审批模式 `--approval-mode`（`default` 逐项询问 / `auto_edit` 自动批准编辑 / `plan` 只读；`yolo` 不建议）；2. 用策略引擎加一条规则：在 `~/.gemini/policies/`（用户级）或项目 `.gemini/policies/` 放一个 `.toml`，或只对这次运行用 `--policy <文件>`，写法如 `[[rule]]`、`toolName = "run_shell_command"`、`commandPrefix = "curl"`、`decision = "allow"`、`priority = 100`（`--allowed-tools` 已弃用）。交互会话里 `/policies list` 查看生效的规则，审批提示里选“总是允许”会自动存成策略。非交互模式（`-p`）不能弹询问，需要询问的操作会被拒（报错原文含 `requires user confirmation, which is not supported in non-interactive mode`），要提前用策略放行；或在本地另开会话执行。

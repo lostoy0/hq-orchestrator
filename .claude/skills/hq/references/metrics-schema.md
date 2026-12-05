@@ -103,12 +103,14 @@
 | concurrency_limit / target_shard_min | 整数 / 数字（可选，v0.11.0 起） | 本次的并发上限、分片目标时长；用于并发利用率和片数建议 |
 | reserved_slots / max_overhead_ratio | 整数 / 数字（可选） | 片数建议用：为再拆、公共文件修复等预留的并发槽数（没有时 0），子会话固定开销占一片时长的上限（没有时 0.3；可以是 0）。与 `scale.py shards` 的同名参数一致 |
 | assist_disabled | `[{profile,reason}]`（可选，v0.5.1 起） | 本次被停用（熔断）的辅助执行者及原因（`unavailable:<原因>` / `consecutive_failures` / `max_failures` / `same_as_host`）；没有就省略 |
+| capability_gaps | `[{kind, task_id, remedy, resolved_by, degraded, user_accepted}]`（可选，v0.12.0 起；格式版本仍是 v1） | 能力缺口：会话缺联网、缺密钥、要用户电脑、要购买等，每个缺口一项；没有缺口可省略或写 `[]`（写 `[]` 表示“本次检查过、没有缺口”）。主会话发现缺口、告知用户并给出补救方案时登记，解决或降级交付后回填 `resolved_by`/`degraded`/`user_accepted`。<br>`kind`：`network`（含“能搜不能打开原文”）/`credential`（缺密钥）/`local`（需要用户电脑上的东西：本地文件、已登录浏览器、真机、GUI）/`purchase`（需要账号或付费）/`tool`（工具或依赖缺失）/`permission`（操作被权限检查拒绝）/`host`（宿主能力缺失：无子代理、无联网工具）；其他值归 `other`。<br>`task_id`：受影响的任务 id，可为 null（影响整批）。<br>`remedy`：实际采用（或推荐、尚未执行）的补救：`env_change`（改环境设置）/`credential`（提供密钥）/`attach_local`（连接用户电脑）/`handoff_local`（交接给本地会话）/`purchase`/`install`/`permission_change`/`degrade`（降级）/`none`；其他值归 `other`。<br>`resolved_by`：`self`（当前会话自助发起的审批被批准）/`user`（用户自己操作：改设置、购买、提供密钥）/`local_session`（交接给本地会话完成）/`degraded`（降级交付）/`unresolved`（没解决）；其他值归 `other`，缺失按 `unresolved`。<br>`degraded`：布尔，有没有按降级方式交付产物（如只靠搜索摘要、`--offline`、跳过某项检查）。<br>`user_accepted`：布尔，降级是否经用户明确同意。`degraded` 为 true 且 `user_accepted` 不为 true，就是“未经同意的降级交付”（违反能力缺口协议）。不要把原始报错、密钥、路径等自由文本写进这个字段，它会进汇总和导出 |
 | stage / stage_mode / review_rounds / review_findings / open_assumptions（可选，v0.6.0 起） | 见 `stages/common.md` 第 8 节 | 阶段技能（如 `/hq-plan`）的运行：阶段名、模式、评审轮数、各级意见数、交给用户的待确认条数。`metrics.py` 目前不汇总 |
 
 示例：
 
 ```json
 {"type":"run","run_id":"20260101-a","project":"hq-orchestrator","goal":"增加指标汇总","started_at":"2026-01-01T10:00:00Z","ended_at":"2026-01-01T11:00:00Z","wall_min":60,"critical_path_min":40,"tasks":5,"max_concurrency":3,"throttle_events":1,"autonomy_stops":1,"decisions":2,"integration_pass":true,"host":"claude-code","plugin_version_at_start":"0.3.0","plugin_version":"0.3.0"}
+{"type":"run","run_id":"20260102-b","project":"hq-orchestrator","goal":"调研并写报告","tasks":2,"integration_pass":true,"capability_gaps":[{"kind":"network","task_id":"t1","remedy":"env_change","resolved_by":"user","degraded":false,"user_accepted":null},{"kind":"credential","task_id":"t2","remedy":"degrade","resolved_by":"degraded","degraded":true,"user_accepted":true}]}
 ```
 
 ## merge 记录（v0.11.0 起）
@@ -141,16 +143,19 @@
 
 `metrics.py` 只读取和汇总，不写入、不校验字段；记录由主会话直接追加。写完可以运行一次 `metrics.py .hq/runs` 确认能读、`损坏行数` 为 0。
 
-缺失/null 的布尔按“否”、计数按 0 处理，分母为全部任务；均值、中位数、比值只统计有有效数值的记录；分母为 0 时显示 `-`。
+缺失/null 的布尔按“否”、计数按 0 处理，分母为全部任务（一次通过率除外，见下）；均值、中位数、比值只统计有有效数值的记录；分母为 0 时显示 `-`。
 
 报告各节与字段的对应：
+- **一次通过率的分母**（v0.11.2 起）：只算有有效 `review_outcome` 的任务（JSON `reviewed_n`）；一次通过 = `attempts`=1 且 `review_outcome` 为 pass/pass_with_fixes，`first_pass_rate` = `first_pass_k` ÷ `reviewed_n`。没有 `review_outcome` 的任务不再算作未通过，单列为“未审核”（`unreviewed_n`）；其中 `verify_pass` 为 `true`、`attempts` 是 ≤ 1 的数字的另列“已验证未审核”（`verified_unreviewed_n`；`attempts` 缺失不算）。适用于 3a–3d、3e、3f、3h、3i 所有一次通过率，各表“备注”写“未审核 N 条”，3a–3d 另有“未审核”“已验证未审核”两列；全组都未审核时一次通过率写“未审核”（JSON 为 null）。95% 区间、“一次通过率 < 60%”信号（要求 `reviewed_n` ≥ 3，信号 `n` = `reviewed_n`）、规则 9/11 标记信号（`reviewed_n` ≥ 5 / ≥ 3）和 `--check-changelog` 里 `first_pass_rate` 的样本量都按 `reviewed_n`。依据：opc-forge 复盘（2026-11-26）审核覆盖率约 22%，未审核任务被算成未通过，所有档位都报“一次通过率 < 60%”。
+- 总览的“有 task 行但没有 run 行的 run”（v0.11.2 起，JSON `overview.runs_without_run_record`）：有 task 记录、却没有 `type:"run"` 记录的 run 单独列出，提示这些批次收尾时漏写了 run 行。
 - 质量门槛：漂移率（`drift` 或 `scope_violation`）、验证到位率（有 `verify_evidence` 且 `verify_pass` 为 `true`；`"partial"` 不算到位，单列“partial 数”，JSON `verify_partial`）、各环节问题/任务（`issues`；integration 另加审核任务 `found_issues` 归到来源任务的问题）、major 数（`severity_max` 为 major，或被归因了 major 问题）、返工率（`review_outcome` 为 rework/failed）、合并通过率（run 的 `integration_pass`）。
+  - **关键字段不足**（v0.11.2 起）：本范围（总体或单个 run）`verify_evidence`、`issues`、`review_outcome` 覆盖率 < 50% 时，md 表里由它算出的列（分别是验证到位率；review/integration/user 问题数；返工率）写“数据不足”而不是 0%，备注写“数据不足：<字段> x%”；integration 列里含审核归因的问题时照常显示。备注另写“未审核 N 条”。JSON 的 `quality` 仍给数值，另有 `key_coverage`、`unreviewed_n`、`verified_unreviewed_n`。
   - **审核归因**（v0.3.3）：按同一 run 内的 `task_id` 把审核任务的每个 `found_issues` 计到 `origin_task_id` 那个任务头上，不计入审核任务自己。“审核归因数”（JSON `attributed_issues`）是归到本范围任务的个数，“未归因数”（`unattributed_found_issues`）是 `origin_task_id` 缺失、不在本 run 或等于审核任务自己 `task_id` 的个数（不会归到审核任务自己）。若审核任务的 `found_issues` 和来源任务自己的 `issues.integration` 都记了同一问题会重复计数，按约定只记在审核任务里。归因同样用于 3f 的漏网问题/任务和 3g 的漏到合并/漏网 major（按来源任务的档位、版本、验证级别统计）。
   - “partial 数”列和归因两列只在数据里有 `"partial"` / `found_issues` 时才出现，旧数据的报告不变。
-- 按档位、按模型/深度：一次通过率（`attempts`=1 且审核通过）、升档率（`tier_changes` 非空）、交接率、平均 cost_usd 和 tokens、actual/est 中位数。
+- 按档位、按模型/深度：一次通过率（已审核任务中 `attempts`=1 且审核通过的比例）、升档率（`tier_changes` 非空）、交接率、平均 cost_usd 和 tokens、actual/est 中位数。
   - **有值数**（v0.3.3）：3a/3b/3c/3d 分组表在 n 旁有“有值数 cost/tokens/ratio”列（JSON `cost_n`、`tokens_n`、`ratio_n`），是各均值、中位数实际用到的任务数；“5. 开销”表有“有值数 tokens/cost”（`tokens_n`、`cost_n`）。n 大而有值数小时均值不可靠，复盘引用均值时同时引用有值数。
-  - **归一化用时比**（v0.3.3）：分组 JSON 另有 `low_n`、`low_first_pass_k`、`low_first_pass_rate`（只算 `risk`=low 的任务）和 `low_norm_ratio_median`、`low_norm_ratio_n`：每个任务的 actual/est 先除以所在 run 全部任务（所有档位，排除数据矛盾 run）actual/est 的中位数，再取该组 risk=low 任务的中位数。
-  - **信号“可能降档”**（v0.3.3 起）：只看 `risk`=low 的任务。某组（档位或模型/深度）risk=low 且有用时数据的任务 ≥ 5 个（`low_norm_ratio_n`）、risk=low 任务一次通过率 100%（`low_first_pass_k` = `low_n`）、归一化中位数 < 0.7（比较时留 1e-9 容差，恰好 0.7 的浮点误差不触发）才触发，否则不触发。信号的 `n` 是 `low_n`，置信度按 `low_first_pass_k`/`low_n` 对 80%（`FULL_PASS_FLOOR`）计算。归一化消除“整次运行都估时偏保守”的影响，只看低风险任务是为了不对中高风险任务给出降档提示。旧规则（全组一次通过率 100% 且原始 actual/est 中位数 < 0.7）已废弃。
+  - **归一化用时比**（v0.3.3）：分组 JSON 另有 `low_n`、`low_reviewed_n`、`low_first_pass_k`、`low_first_pass_rate`（只算 `risk`=low 的任务，通过率分母是 `low_reviewed_n`）和 `low_norm_ratio_median`、`low_norm_ratio_n`：每个任务的 actual/est 先除以所在 run 全部任务（所有档位，排除数据矛盾 run）actual/est 的中位数，再取该组 risk=low 任务的中位数。
+  - **信号“可能降档”**（v0.3.3 起）：只看 `risk`=low 的任务。某组（档位或模型/深度）risk=low 且有用时数据的任务 ≥ 5 个（`low_norm_ratio_n`）、已审核的 risk=low 任务一次通过率 100%（`low_first_pass_k` = `low_reviewed_n` > 0）、归一化中位数 < 0.7（比较时留 1e-9 容差，恰好 0.7 的浮点误差不触发）才触发，否则不触发。信号的 `n` 是 `low_reviewed_n`，置信度按 `low_first_pass_k`/`low_reviewed_n` 对 80%（`FULL_PASS_FLOOR`）计算。归一化消除“整次运行都估时偏保守”的影响，只看低风险任务是为了不对中高风险任务给出降档提示。旧规则（全组一次通过率 100% 且原始 actual/est 中位数 < 0.7）已废弃。
 - 效率（每个 run）：wall/关键路径、并行加速比（各任务 actual_min 之和 / wall_min，即平均同时在跑几个任务）、加速比上限（actual_min 之和 / critical_path_min，任务图允许的最好情况）、max_concurrency、throttle_events。
   - **数据矛盾**：加速比 > max_concurrency × 1.1，或某个任务的 actual_min > wall_min，说明 actual_min 口径不对（常见原因是把等审核、合并的时间也算了进去）。备注列标“数据矛盾”，该 run 不产生加速比信号，改为提示核对口径；它的任务也不计入按档位、按模型/深度、按宿主/通道和总体的 actual/est 用时比（备注列写“用时比排除矛盾 run 的 N 条”），所以“估时偏乐观”“可能存在降档空间”这两类用时信号不受它影响。一次通过率、升档率、成本等与时间无关的统计照常包含这些任务。
   - “加速比偏低”信号只在加速比 < 1.3、且加速比上限 ≥ 1.3（任务图本来允许并行）时给出；没记 critical_path_min 的 run 不判断。
@@ -176,8 +181,8 @@
 
 ### 信号的可信度与数据覆盖（v0.12.0 起）
 
-- **字段覆盖率（1b）**：est_min、actual_min、tokens、cost_usd、tier、verify_level、verify_pass、review_outcome、attempts、issues、score、independent_review、review_wait_min 各自“有有效值”的任务占全部任务的比例。有效值指类型和取值合法：数字字段是有限数字，`tier`/`verify_level`/`review_outcome` 在取值表内，`verify_pass` 是布尔或 `"partial"`，`issues` 至少有一个数字计数，`score` 至少有一维是 0/1/2，`independent_review` 是带布尔 `ran` 的对象，`review_wait_min` 是 ≥ 0 的数字。JSON 报告的 `coverage` 含 `fields`（每个字段的 `n`、`rate`、`sparse`）和 `joint`（`est_min+actual_min`、`attempts+review_outcome` 两个组合的覆盖率）。
-- **`data: "sparse"`**：信号依赖的字段覆盖率 < 50% 时，信号加 `data: "sparse"`、`data_field`、`data_coverage`，md 末尾标“（数据不足：<字段> 覆盖 x%）”。依赖关系：一次通过率类依赖 `attempts+review_outcome`；用时比类依赖 `est_min+actual_min`；加速比偏低依赖 `actual_min`；3i 信号依赖 `score`；规则 9/规则 11 的 flag 信号依赖该 flag 分组的 `attempts+review_outcome`；计划预估偏低/偏高依赖 `tier`（在有 `plan_tier` 的任务里算）；验证级别漏网信号依赖 `issues`；6d 信号依赖 `independent_review`；审核等待信号依赖 `review_wait_min`。按档位/模型的信号用该分组自己的覆盖率，其余用全部任务的。信号仍保留。
+- **字段覆盖率（1b，紧跟总览）**：先列 8 个**关键字段**（v0.11.2 起）tier、model、effort、kind、verify_level、verify_evidence、issues、review_outcome，再列 est_min、actual_min、tokens、cost_usd、verify_pass、attempts、score、independent_review、review_wait_min，各自“有有效值”的任务占全部任务的比例。有效值指类型和取值合法：数字字段是有限数字，`tier`/`verify_level`/`review_outcome` 在取值表内，`model`/`effort`/`kind`/`verify_evidence` 是去掉空白后非空的字符串，`verify_pass` 是布尔或 `"partial"`，`issues` 至少有一个数字计数，`score` 至少有一维是 0/1/2，`independent_review` 是带布尔 `ran` 的对象，`review_wait_min` 是 ≥ 0 的数字。JSON 报告的 `coverage` 含 `fields`（每个字段的 `n`、`tasks`（分母，验收判定里 `coverage.fields.<字段>.rate` 的样本量按它算）、`rate`、`sparse`）、`key_fields`、`key_sparse`（覆盖率 < 50% 的关键字段）和 `joint`（`est_min+actual_min`、`attempts+review_outcome` 两个组合的覆盖率）。
+- **`data: "sparse"`**：信号依赖的字段覆盖率 < 50% 时，信号加 `data: "sparse"`、`data_field`、`data_coverage`，md 末尾标“（数据不足：<字段> 覆盖 x%）”。依赖关系：一次通过率类依赖 `review_outcome` 和 `attempts+review_outcome`；用时比类依赖 `est_min+actual_min`；加速比偏低依赖 `actual_min`；3i 信号依赖 `score`；规则 9/规则 11 的 flag 信号依赖该 flag 分组的 `review_outcome` 和 `attempts+review_outcome`；计划预估偏低/偏高依赖 `tier`（在有 `plan_tier` 的任务里算）；验证级别漏网信号依赖 `issues`；6d 信号依赖 `independent_review`；审核等待信号依赖 `review_wait_min`。按档位/模型的信号用该分组自己的覆盖率，其余用全部任务的。依赖的是**关键字段**（`tier`、`issues`、`review_outcome` 等，不含 `attempts+review_outcome` 这类组合）且覆盖率 < 50% 时（v0.11.2 起），信号**不输出**到 `signals` 和第 7 节，移到 JSON `suppressed_signals`（带 `suppressed: true`），第 7 节末尾写“另有 N 条信号因关键字段覆盖率 < 50% 未输出（字段）”；依赖的是非关键字段时信号仍保留，只标“数据不足”。恰好 50% 不算不足。
 - **`confidence`**：所有基于比例的信号（一次通过率 < 60%、risk=low 任务一次通过率 100% 的降档空间、计划预估偏低/偏高 > 30%、规则 9/规则 11 标记的通过率、推荐采纳率 < 30%、3i 升档率偏高、6d 有发现比例 < 10%）加 `confidence`、`ci`（Wilson 95% 区间 `[下限, 上限]`）、`threshold`。区间整体落在越界一侧（“低于”类的上限 < 阈值，“高于”类的下限 > 阈值）为 `"strong"`，跨过阈值为 `"weak"`，md 末尾标“（弱：95% 区间 a–b 跨过阈值）”。“一次通过率 100%”这类信号的阈值取 80%（下限 > 80% 才算 strong），样本少时（约 n<17）几乎总是 weak；3i 的阈值是“该维度其他取值的升档率 + 30 个百分点”。weak 的信号仍然保留在列表里，复盘时只有 `strong` 的当改进建议依据，weak 的只作线索。非比例信号（用时比、加速比、审核等待、掉队比等）没有 `confidence`。
 - 按档位、按模型两张表在一次通过率旁边加了“95% 区间”列（JSON 里是各分组的 `first_pass_ci`、`first_pass_k`）。
 
@@ -186,6 +191,8 @@
 - **3i 按打分维度**：每个维度（scope/ambiguity/context/risk/verify）的每个取值（0/1/2）的 n、一次通过率、升档率（各带 95% 区间）。信号：某维度某取值 n ≥ 5 且升档率比该维度其他取值（合并计算）高 30 个百分点以上 → “维度 X=v 的任务升档率偏高，打分可能低估了这一维”。该维度没有其他取值的记录时不判断。JSON：`by_score`（`{维度: [{value, n, first_pass_*, escalation_*}]}`，没数据是 `{}`）。
 - **6d 独立审核**：只统计 `ran` 为 true 的任务，按 `trigger` 分组（不在枚举内的算 `other`）：触发次数、有发现（`findings` > 0）的次数和比例、发现总数、其中 major 数；标题里另注 `ran` 为 false 的记录数。信号：某 trigger n ≥ 5 且有发现比例 < 10% → “这一触发条件几乎发现不了问题，可考虑放宽”。JSON：`independent_review`（`ran`、`not_run`、`by_trigger`，没数据是 `{}`）。
 - **审核等待**：每个 run 里有效 `review_wait_min` 的个数、中位数、最大值，写进效率表（4 节）的“审核等待中位数/最大”两列（有任一 run 有数据时才出这两列；JSON 在 `efficiency[*]` 的 `wait_n`/`wait_median`/`wait_max`）。信号：某 run n ≥ 3 且中位数 > 15 分钟 → “交付后平均 X 分钟才审核，巡检间隔偏长”。
+- **6f 能力缺口**（run 记录的 `capability_gaps`；没有任何 run 带这个字段时不出这一节，JSON `capability_gaps` 为 `{}`，旧数据报告不变）：只统计 run 记录里是列表的 `capability_gaps`；不是列表的整个忽略，列表里不是对象的项跳过，`degraded`/`user_accepted` 只有布尔 `true` 才算真（字符串 `"true"`、数字 1 按缺省），枚举值不在取值表内（含非字符串）归 `other`，`resolved_by` 缺失归 `unresolved`、`kind`/`remedy` 缺失归 `other`。写了 `[]` 的 run 算“记录了该字段”（计入 `n`），但没有缺口。节标题给出记录了该字段的 run 数、有缺口的 run 数、缺口总数、未解决数；表按 kind 一行：缺口数 | 补救方式分布 | 解决方式分布 | 降级交付 | 其中未经同意；表后逐项列出未经同意的降级交付（`[run_id/task_id] kind`）。JSON `capability_gaps`：`n`（记录了该字段的 run 数）、`total`（缺口数）、`runs_with_gaps`、`by_kind`/`by_remedy`/`by_resolved_by`（封闭枚举各取值的计数，0 也列出）、`degraded`（降级交付数）、`degraded_unapproved`（`degraded` 为真且 `user_accepted` 不为真的个数）、`unresolved`（`resolved_by` 为 `unresolved` 或缺失）、`unapproved_items`（`run_id`/`task_id`/`kind`）、`kinds`（md 表的数据：每个 kind 的 `total`/`by_remedy`/`by_resolved_by`/`degraded`/`degraded_unapproved`）。
+  - **信号**：`degraded_unapproved` ≥ 1 时给出一条“出现未经用户同意的降级交付 N 次（run/task 列表）：应按能力缺口协议先告诉用户并给补救选项”，`n` 是未经同意的个数。这是规则违反，不是统计估计：不设样本量门槛，`confidence` 固定为 `"strong"`（没有 `ci`、不会标“弱”），复盘时直接当作高优先级问题。`unresolved` 占比不出信号，只在表里供复盘参考。
 
 ## CHANGELOG 验收判定（`metrics.py --check-changelog CHANGELOG.md`）
 
@@ -198,6 +205,7 @@
 - **路径**是 `metrics.py --format json` 报告里的字段，用点连接：`quality.overall.rework_rate`。列表用 `[字段=值]` 选一项（`by_tier[key=T2].first_pass_rate`、`efficiency[run_id=r2].speedup`），或用 `[*]` 配合聚合函数 `median`/`mean`/`max`/`min`/`sum`（`median(scale_out[*].straggler_ratio)`）。
 - **比较**：`<=`、`>=`、`<`、`>`、`==`、`!=`，都带 1e-9 容差（`sum(c[*].x) <= 0.3` 在 0.1 + 0.2 = 0.30000000000000004 时判达到；`<`、`>` 恰好等于时判未达到）。
 - **样本 n**：按读的字段取对应的有值数——`ratio_median` → `ratio_n`，`avg_cost_usd`/`cost_per_est_min` → `cost_n`，`avg_tokens` → `tokens_n`，`low_norm_ratio_median` → `low_norm_ratio_n`，`low_first_pass_rate` → `low_n`，`unit_est_*_median` → `unit_est_n`，`wait_median`/`wait_max` → `wait_n`，`acceptance_rate` → `offered`；其他字段取所在对象的 `n`，再依次 `tasks`、`shards`、`offered`；所在对象都没有（如 `adjust.escalated`）时用 `overview.tasks`。聚合时 n 是有值的项数。默认至少 3。
+  - **能力缺口**（v0.12.0 起）：`capability_gaps.total`、`.runs_with_gaps`、`.degraded`、`.degraded_unapproved`、`.unresolved` 的样本 n 是 `capability_gaps.n`，即记录了 `capability_gaps` 字段（含 `[]`）的 run 数，不是任务数——没有写这个字段的 run 说明不了“没有缺口”。如 `capability_gaps.degraded_unapproved <= 0` 在 n ≥ 3（可用 `n>=` 调整）时才判定。所有 run 都没有这个字段时 `capability_gaps` 是 `{}`，取不到值，判“样本不足”（不会误判“达到”）。`by_kind.<kind>` 之类的子表路径没有自己的 n，按上面的规则回退到 `overview.tasks`，不建议用来验收。
 - **since**：只用这个插件版本及以后的 run 计算；条目在 `## vX.Y.Z`（或 `## [X.Y.Z]`）下时默认就是这个版本，在“未发布”下（或在第一个 `## ` 之前、在解析不出版本的标题下）要写明即将发布的版本号，没写的判“无法解析”。since/before 解析不出 X.Y.Z 时也判“无法解析”，不会退回用全部数据。
 - **解析**：` ``` `/`~~~` 代码块里的内容（包括其中的 `##`、`###`）忽略。状态行取开头的“待验证 / 已验证 / 已撤回”（`**待验证**`、`待验证，自测通过`、`待验证（…）` 都算待验证）。验收判定可以写成多行，续行一直收到下一个 `- **`、标题或空行。判定文字以“不适用”开头时没有表达式；否则只把能解析或含比较符号的反引号片段当表达式（`` `scale.py shards` `` 这类提及忽略），一个都没有时全部当表达式（判“无法解析”）。
 - 只判定状态为“待验证”的条目。每条判定给出“达到 / 未达到 / 样本不足 / 无法解析”，整条：任一未达到（或质量护栏触发）→ 未达到；否则任一无法解析 → 无法解析；全部达到 → 达到；否则样本不足。
@@ -212,6 +220,7 @@
   - `found_issues` 每项只保留 `severity`（`minor`/`major`，其他写 `other`）和 `origin_task_id`（换成本 run 内的序号；不在本 run 或指向审核任务自己的写 null），即只剩严重程度和个数。
   - `followups` 只保留计数：每项变成 `{"fixed_in": "fixed"}` 或 `{"fixed_in": null}`，`desc` 和原 `fixed_in` 文本丢弃。
   - `score` 每一维只保留整数 0/1/2（其他写 null）；`independent_review` 只保留 `ran`（布尔）、`trigger`（枚举，不在内的写 `other`）、`findings`、`major`（数字）；`review_wait_min` 按数字字段保留。
+  - `capability_gaps`（run 记录）每项只保留 `kind`、`remedy`、`resolved_by`（都按上面的封闭枚举，不在内的、非字符串的写 `other`，缺失为 null）、`degraded`、`user_accepted`（只留布尔，其他为 null），`task_id` 换成本 run 内的序号（与 task 记录的序号一致；不在本 run 或不是字符串的写 null）；不是列表的字段不导出，列表里不是对象的项丢弃，其他键和所有自由文本一律丢弃。
   - 改写：`run_id` 换成哈希（`r-` + 10 位），`task_id` 换成本 run 内的序号，`started_at`/`ended_at` 只留日期，`verify_evidence` 只留“有没有”（`[redacted]` 或空）。
   - 删除：`title`、`project`、`goal`、`notes`、`drift_note`、`tier_changes.reason`、merge 的 `shards`（只留个数）/`reasons`/`culprits`/`conflicts`，和所有未知字段；旧数据里的 monitor 记录不导出。
   - 与原始数据的差异：导出里没有 `project`，所以汇总里的常驻推荐（`recommendations`）可能把不同项目、序号相邻的批次配成前后批；按项目看推荐采纳率要用原始数据。

@@ -8,8 +8,12 @@
 用户在这里一次性设定，`/hq` 按此执行，不再逐次询问。没写的项取默认值。
 
 ```yaml
-merge_default: ask        # ask | auto-if-gates-pass：合入默认分支。默认 ask；auto-if-gates-pass 仅在三项质量门槛都通过时自动合入
-open_pr: ask              # ask | auto：开 PR。默认 ask
+merge_default: ask        # ask | auto-if-gates-pass | hq：合入哪个分支。默认 ask；auto-if-gates-pass 仅在三项质量门槛都通过时自动合入默认分支；hq 由主会话按安排决定合到哪个分支（含 main），不开 PR
+open_pr: ask              # ask | auto | never：开 PR。默认 ask；never 永不开
+ci:                       # 检查与 CI（GitHub Actions 按量计费，项目多时费用高）
+  prefer: local           # local | github：local = Actions 能做的检查用项目本地脚本跑，只有本地做不了的（特定 runner、分支保护实测）才走 GitHub；默认 local
+  push_triggers: []       # 推哪些分支会自动触发 CI，如 [main, "hq/*"]；首次运行时主会话从工作流 on: 读出填入；有 schedule 定时也记下
+  push_policy: batch      # 只改记录类文件（台账、计划清单、运行记录）可直接推；代码改动攒批推
 budget_usd: <数额>        # 本项目单次运行的预算上限（美元）。超出前必须停下来问用户
 remote_concurrency: 4     # 远程子会话（B 通道）并发上限，默认 4；调高前确认审核和归并跟得上。只调并发，不影响档位
 max_subtasks: 12          # 单批最多派多少个子任务，默认 12；按计划清单整版推进时可设成该版本的任务数

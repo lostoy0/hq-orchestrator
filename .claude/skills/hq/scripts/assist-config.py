@@ -35,7 +35,7 @@ ASSIST_TIERS = TIERS[:3]
 EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 # Default thinking depth per tier, same as adapters/tiers.tsv.
 TIER_EFFORT = {"T0": "low", "T1": "low", "T2": "medium", "T3": "medium", "T4": "high"}
-KNOWN_CLIS = ["codex", "claude", "opencode", "gemini", "cursor"]
+KNOWN_CLIS = ["codex", "claude", "opencode", "gemini", "cursor", "dsh"]
 CATALOG_CLIS = ["codex"]
 SMALL_WORDS = ("affordable", "easier", "simpler", "easy tasks", "lightweight", "mini", "small", "cheap")
 STRONG_WORDS = ("most capable", "complex", "frontier", "hardest")

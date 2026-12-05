@@ -48,3 +48,17 @@
 3. 待核实：Cursor 子代理的文件格式、能否指定模型；`agent -p` 的 `--model` 参数（团队管理员可禁用 headless）。
 4. Gemini CLI 的子代理已确认可在定义文件里设 `model`（官方文档），见 `gemini.md`。
 5. 待核实：Cursor 是否读取 `~/.agents/skills`（登记表暂未计入，Cursor 按 `~/.claude/skills` 覆盖）。
+
+## 6. 能力缺口补救
+
+协议见 `../blockers.md`。这些工具在用户电脑上运行，一般没有自助审批类工具：
+
+| 抽象能力 | 通用 |
+|---|---|
+| request_env_change | 无：告诉用户被挡的主机、工具或命令，请用户在本工具的设置里放行，或换一个能联网的会话/环境 |
+| request_credential | 无：请用户用环境变量或配置文件提供（不贴进聊天） |
+| attach_local_machine | 不需要：已在本机 |
+| handoff_local_session | 按 `../handoff-template.md` 生成，交给本机有浏览器能力的会话，或请用户换环境 |
+| request_purchase | 只说明，不代买 |
+
+**权限被拒时**：告诉用户被拒的操作原文和放行位置（本工具的权限或审批设置），或在本地另开会话执行。

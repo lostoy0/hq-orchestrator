@@ -42,7 +42,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 | 步 | 内容 | kind | 典型档位 | 依赖 |
 |---|---|---|---|---|
 | a1 侦察 | 只读：读需求、设计和代码，产出约束清单（规模、性能、合规、预算、团队）、质量属性优先级、现有技术栈和结构、需要外部服务的地方、候选的关键选择 | research | T2（已有大型代码库时 T3） | - |
-| a2 关键选择调研 | 对 a1 列出的关键选择（如数据库、部署方式、实时通信方案），每个选择一个只读任务并行，比较 2–3 个选项的成熟度、成本、维护负担、和需求的匹配度；能联网时查官方文档和定价，按 `common.md` 第 7 节标来源 | research | T2 | a1 |
+| a2 关键选择调研 | 对 a1 列出的关键选择（如数据库、部署方式、实时通信方案），每个选择一个只读任务并行，比较 2–3 个选项的成熟度、成本、维护负担、和需求的匹配度；查官方文档和定价，按 `common.md` 第 7 节标来源（不能联网时按 `<hq>/references/blockers.md` 先补救，用户明确同意后才只凭模型知识写，并标“未核实”） | research | T2 | a1 |
 | a3 架构设计 | 按模板写 `tech/architecture.md` 全部 12 章和各章的图（按 `diagram-style.md`），每个关键选择写一条 ADR | docs | T4 | a1、a2 |
 | a4 详细设计 | 按模板写 `tech/detailed-design.md`；模块多时按模块并行，每个任务只写自己的 `### M-xx` 一节，接口和数据模型由一个任务统一写 | docs | T3 | a3 |
 | a5 检查 | 主会话运行 `python3 <hq>/scripts/doc-check.py arch <architecture.md> --detailed <detailed-design.md> --prd <需求文档>`，有错误就交回对应任务修改，直到没有错误；能渲染 Mermaid 时按 `diagram-style.md` 最后一节渲染并查看每张图 | - | - | a3、a4 |
