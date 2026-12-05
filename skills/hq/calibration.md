@@ -36,7 +36,8 @@
 | Codex | 见 `references/hosts/codex.md` 第 3 节 | | | | |
 | dsh（DeepSeek Harness，DeepSeek 推荐路径） | flash / low | flash / low | flash / medium | pro / medium | pro / high |
 | OpenCode | 见 `references/hosts/opencode.md` 第 3 节（`hq-t0…t4` 子代理，`provider/model#variant`） | | | | |
-| Gemini CLI | 见 `references/hosts/gemini.md` 第 3 节（`hq-t0…t4` 子代理，只靠模型区分档位） | | | | |
+| Antigravity | 见 `references/hosts/antigravity.md` 第 3 节（`hq-t0…t4` 子代理只能选 flash/pro；逐任务的思考深度走 W `--cli agy --effort`） | | | | |
+| Gemini CLI（旧版） | 见 `references/hosts/gemini.md` 第 3 节（`hq-t0…t4` 子代理，只靠模型区分档位） | | | | |
 | DeepSeek 后端（经 Claude Code / Codex） | 见 `references/hosts/deepseek.md` 第 3 节 | | | | |
 | 其他 / 降级模式 | 按“所需能力”从宿主可用模型中选 | | | | |
 
@@ -61,7 +62,7 @@
 8. 用户纠正过的选档偏好，后续任务沿用，并在下次复盘时写进本文件。
 9. **拿不准就往上选（用户偏好，2026-11-25；原为只对低成本宿主生效，同日扩展到所有宿主）**：难度判断不确定时，“选低了”失败重来的代价通常大于“选高了”多花的钱，所以**所有宿主**拿不准时都上调一步；额度成本只决定上调多少。
    - **拿不准**指以下任一情况：总分离上一档分数线只差 1 分；模糊度 ≥1；你在两个档位之间犹豫。
-   - **成本系数**（默认值；项目 PLAYBOOK 的 `cost_weight` 可以覆盖）：Claude Code 为 `high`；Codex、dsh、Gemini CLI、DeepSeek 后端（经 Claude Code 或 Codex 接入、按 DeepSeek 计费）为 `low`。按**实际计费方**判断：即使宿主接的是 DeepSeek，派到 claude.ai 云端子会话（B 通道）的任务仍按 Claude 额度计，算 `high`。
+   - **成本系数**（默认值；项目 PLAYBOOK 的 `cost_weight` 可以覆盖）：Claude Code 为 `high`；Codex、dsh、Antigravity、Gemini CLI、DeepSeek 后端（经 Claude Code 或 Codex 接入、按 DeepSeek 计费）为 `low`。按**实际计费方**判断：即使宿主接的是 DeepSeek，派到 claude.ai 云端子会话（B 通道）的任务仍按 Claude 额度计，算 `high`。
    - **上调多少**：
      - `low`：**上调一整档**（T0→T1 … T3→T4，模型和思考深度都按新档位）。
      - `high`：**默认只把思考深度上调一级、模型不变**（如 haiku/low→haiku/medium、sonnet/low→sonnet/medium、sonnet/medium→sonnet/high、opus/medium→opus/high）；模糊度 ≥1 或风险 2 时，按规则 1 本就该“直接用够强的档位”，此时**上调一整档**（连模型一起）。

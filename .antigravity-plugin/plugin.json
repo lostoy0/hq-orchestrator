@@ -1,0 +1,15 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "hq-orchestrator",
+  "displayName": "HQ Orchestrator",
+  "version": "0.12.0",
+  "description": "司令部模式：规划任务图，按难度给子代理配模型与思考深度，控制并发，自主推进、审核归并，并记录运行数据供 /hq-retro 复盘。",
+  "author": {
+    "name": "lostoy0",
+    "url": "https://github.com/lostoy0"
+  },
+  "homepage": "https://github.com/lostoy0/hq-orchestrator",
+  "repository": "https://github.com/lostoy0/hq-orchestrator",
+  "license": "SEE LICENSE IN LICENSE",
+  "keywords": ["orchestration", "multi-agent", "subagents", "retrospective", "metrics", "antigravity"]
+}
