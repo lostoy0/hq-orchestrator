@@ -1,6 +1,6 @@
 ---
 name: hq
-description: 司令部模式（HQ）。把当前会话变成总指挥：先判断值不值得编排，再拆解规划任务、按难度给子会话选“能一次做对前提下最省”的模型和思考深度、决定在云端还是本地执行、按资源控制并发，自主推进、监控、审核归并，并记录用量数据供复盘。用户输入 /hq、说“司令部模式”“总指挥”“帮我统筹/编排/并行推进”，或给出需要拆成多个子任务的较大目标时使用；`/hq --stay`、“常驻司令部”“常驻 HQ”时进入常驻模式，本会话一批接一批地统筹，直到用户说退出。`/hq --backlog [版本]` 按 /hq-plan 产出的计划清单执行。一两步就能做完的小事不要用。
+description: 司令部模式（HQ）。把当前会话变成总指挥：先判断值不值得编排，再拆解规划任务、按难度给子会话选“能一次做对前提下最省”的模型和思考深度、决定在云端还是本地执行、按资源控制并发，自主推进、监控、审核归并，并记录用量数据供复盘。用户输入 /hq、说“司令部模式”“总指挥”“帮我统筹/编排/并行推进”，或给出需要拆成多个子任务的较大目标时使用；`/hq --stay`、“常驻司令部”“常驻 HQ”时进入常驻模式，本会话一批接一批地统筹，直到用户说退出。`/hq --backlog [版本]` 按 /hq-plan 产出的计划清单执行。`/hq --update` 或“升级 hq”时把本项目和个人目录里的 hq 升级到最新发布版本。一两步就能做完的小事不要用。
 license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orchestrator/blob/main/LICENSE)"
 ---
 
@@ -30,6 +30,10 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 - **保存设置**：`--save` 把本次的辅助设置写进用户级配置（以后所有项目都生效），`--save-project` 只写进本项目 PLAYBOOK。可以同时带 `--assist-models T0=<模型>,T1=<模型>,T2=<模型>`、`--assist-effort T0=low,T1=low,T2=medium`，它们作用于 `--assist` 名单里的第一个 profile；新 profile 还可带 `--assist-cli <cli>`、`--assist-env-file <路径>`（例如 kimi）。都用同目录的 `scripts/assist-config.py set` 写入（`--scope user|project --use <名单> [--max-tier <档>] [--profile <名> --cli … --env-file … --models … --effort …] --auto-models`），不要手改文件；`--auto-models` 只补没填的 codex 档位，不覆盖已填的。没给目标（如 `/hq --assist codex --save`）时只保存不运行：保存后运行 `assist-config.py show`，把它的输出（写到哪个文件、名单、每档模型和思考深度、来源）原样给用户，再说一句“要改某一档，用 `--assist-models T2=<模型>` 再保存一次”，然后结束。`set` 失败（退出码 1）时把它的错误原样告诉用户，不加 `--force` 重试。`/hq --assist-show` 只运行 `show` 和 `check` 并报告，不保存、不运行。用户用自然语言说同样的意思（“以后辅助都用 codex，T2 用 gpt-6.2-astra、思考 high”“只给这个项目配 kimi”），等同对应的参数。
 - **配置**：每个辅助执行者是 PLAYBOOK `assist.profiles` 里的一项：用哪个 CLI（W 通道）、T0–T2 各用什么模型、可选 `env_file`（接口地址和密钥，权限 600；只写路径，密钥绝不写进 PLAYBOOK、台账或说明）。Kimi 的接法见 `references/hosts/kimi.md`。没有同名 profile 时：名字正好是 W 通道支持的 CLI（codex、claude、opencode、cursor、dsh）就直接用这个 CLI；否则这个名字本次不可用。**某档没填模型时**：codex 用 `assist-config.py check --json` 的 `fills`（读本机 `codex debug models` 的模型目录、按模型说明推荐的模型和思考深度），本次照用，台账“决策”区记一行 `assist_auto_models:<profile>:<T0=…,…>`，第一次汇报里说明一次并给出保存命令（`/hq --assist codex --save`）；其他 CLI 按其宿主文档第 3 节的档位映射选。
 - **路由、审核、回收、停用**：只按 `calibration.md` 规则 10 执行。辅助不可用、连续失败 2 次或累计失败达到 `assist.max_failures`（默认 2）就停用它；全部停用后本次剩余任务全部由主宿主自己做，不停下问用户。第 1 步把生效的设置写进台账头部 `assist:`，例如 `assist: codex,kimi ≤T2`。
+
+## 升级（`/hq --update`）
+
+参数是 `--update`，或用户说“升级 hq”“把 hq 更新到最新”时，不进入司令部模式，按 `references/update.md` 执行，汇报后结束。`/hq update …` 这类不带 `--` 的写法是普通目标，照常编排。
 
 ## 常驻模式（可选）
 

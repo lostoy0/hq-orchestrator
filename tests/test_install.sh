@@ -171,6 +171,48 @@ else
   echo "SKIP: 没有 git，跳过引导下载测试"
 fi
 
+# 19b. --latest：查仓库最新的 vX.Y.Z 标签，比本脚本新就下载那个版本执行，否则用本脚本
+if command -v git >/dev/null 2>&1; then
+  cur=$(sed -n 's/^HQ_VERSION=//p' "$INST")
+  rm -rf "$T/src2" "$T/old" "$T/cache2"; mkdir -p "$T/src2" "$T/old"
+  (cd "$REPO" && tar cf - --exclude=.git .) | (cd "$T/src2" && tar xf -)
+  (cd "$T/old" && git init -q && echo x >f && git add f && git -c user.email=t@t -c user.name=t commit -qm o && git tag v0.0.1 && git tag v0.9.0-rc1) >/dev/null 2>&1
+  (cd "$T/src2" && git init -q && git add -A && git -c user.email=t@t -c user.name=t commit -qm a && git tag v0.0.1 \
+    && sed -i.bak 's/^HQ_VERSION=.*/HQ_VERSION=9.10.0/' install.sh && rm -f install.bak && git -c user.email=t@t -c user.name=t commit -qam b && git tag v9.10.0 \
+    && git tag v9.9.0 HEAD~1) >/dev/null 2>&1
+  lat() { HOME="$T/h" HQ_REPO_URL="$1" HQ_CACHE_DIR="$T/cache2" bash "$INST" "${@:2}" >"$T/out" 2>&1; }
+  fresh; inst --host claude --scope project --project-dir "$T/p"
+  lat "$T/src2" --update --latest --scope project --project-dir "$T/p"; rc=$?
+  [ $rc = 0 ] && grep -q '"version":"9.10.0"' "$T/p/.claude/skills/hq/.hq-install.json" && grep -q 'v9.10.0' "$T/out" \
+    && ok "--update --latest 按数字比较选最新标签（9.10.0 > 9.9.0）并升级" || bad "--latest newer" "rc=$rc $(tail -2 "$T/out")"
+  fresh; inst --host claude --scope project --project-dir "$T/p"
+  lat "$T/old" --update --latest --scope project --project-dir "$T/p"; rc=$?
+  [ $rc = 0 ] && grep -q "\"version\":\"$cur\"" "$T/p/.claude/skills/hq/.hq-install.json" && grep -q '比最新发布版本 v0.0.1 还新' "$T/out" \
+    && ok "--latest 不会降级，且忽略非 vX.Y.Z 标签" || bad "--latest older" "rc=$rc $(tail -2 "$T/out")"
+  fresh; HOME="$T/h" HQ_REPO_URL="$T/src2" HQ_CACHE_DIR="$T/cache2" bash -s -- --host claude --latest <"$INST" >"$T/out" 2>&1; rc=$?
+  [ $rc = 0 ] && grep -q '"version":"9.10.0"' "$T/h/.claude/skills/hq/.hq-install.json" && ok "管道运行加 --latest 装最新版本" || bad "--latest pipe" "rc=$rc $(tail -2 "$T/out")"
+  fresh; lat "$T/nope" --list --latest; rc=$?
+  [ $rc = 5 ] && ok "--latest 查不到版本 => 5" || bad "--latest unreachable" "rc=$rc"
+  fresh; HOME="$T/h" HQ_REF=v1.0.0 HQ_REPO_URL="$T/src2" bash "$INST" --list --latest >"$T/out" 2>&1; rc=$?
+  [ $rc = 2 ] && ok "--latest 与 HQ_REF 同用 => 2" || bad "--latest + HQ_REF" "rc=$rc"
+else
+  echo "SKIP: 没有 git，跳过 --latest 测试"
+fi
+
+# 19c. 重复安装提醒：个人 + 项目各一份、插件 + 副本
+fresh; inst --host claude; inst --host claude --scope project --project-dir "$T/p"
+inst --list --scope project --project-dir "$T/p"
+grep -q '个人目录和项目里都装了 hq' "$T/out" && ok "--list 提醒个人与项目重复安装" || bad "dup personal+project" "$(tail -3 "$T/out")"
+sed -i.bak 's/"version":"[^"]*"/"version":"0.1.0"/' "$T/h/.claude/skills/hq/.hq-install.json" && rm -f "$T/h/.claude/skills/hq/.hq-install.json.bak"
+inst --update --scope project --project-dir "$T/p"
+grep -q '本机实际跑的是个人副本 v0.1.0' "$T/out" && ok "--update 后提醒个人副本版本不同" || bad "dup version differ" "$(tail -3 "$T/out")"
+fresh; inst --host claude --scope project --project-dir "$T/p"
+inst --list --scope project --project-dir "$T/p"
+! grep -q '注意:' "$T/out" && ok "只有一份时不提醒" || bad "dup false positive" "$(grep '注意' "$T/out")"
+mkdir -p "$T/h/.claude/plugins/cache/hq-orchestrator-marketplace/hq-orchestrator/0.13.0/skills/hq" && touch "$T/h/.claude/plugins/cache/hq-orchestrator-marketplace/hq-orchestrator/0.13.0/skills/hq/SKILL.md"
+inst --list --scope project --project-dir "$T/p"
+grep -q '还装了 Claude Code 插件' "$T/out" && grep -q '/hq-orchestrator:hq' "$T/out" && ok "--list 提醒插件与副本并存" || bad "dup plugin" "$(tail -3 "$T/out")"
+
 # 20. 版本号一致：install.sh 与 plugin.json、marketplace.json
 v=$(sed -n 's/^HQ_VERSION=//p' "$INST")
 grep -q "\"version\": \"$v\"" "$REPO/.claude-plugin/plugin.json" && grep -q "\"version\": \"$v\"" "$REPO/.claude-plugin/marketplace.json" && ok "版本号一致 ($v)" || bad "version" "install.sh=$v"

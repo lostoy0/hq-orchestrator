@@ -3,7 +3,7 @@
 # 兼容 bash 3.2（macOS 自带），不使用关联数组。
 # 一行安装：curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v<版本>/install.sh | bash -s -- --host auto
 set -u
-HQ_VERSION=0.13.0
+HQ_VERSION=0.14.0
 SKILLS=(hq hq-retro hq-plan hq-prd hq-research hq-arch hq-design hq-blueprint hq-launch)  # 安装的技能目录（skills/<名>）；新增技能加在这里
 HQ_REPO_URL_DEFAULT=https://github.com/lostoy0/hq-orchestrator.git
 
@@ -15,7 +15,7 @@ hq-orchestrator 安装脚本 v${HQ_VERSION}
 用法
   install.sh --host <宿主> [选项]    安装
   install.sh --list        [选项]    只看检测结果、已装副本和安装计划，不写入
-  install.sh --update      [选项]    把本脚本装过的副本更新到当前版本
+  install.sh --update      [选项]    把本脚本装过的副本更新到当前版本（加 --latest 更新到最新发布版本）
   install.sh --uninstall   [选项]    删除本脚本装过的副本（只删有安装记录的）
   install.sh --help                  显示本说明
 
@@ -25,6 +25,7 @@ hq-orchestrator 安装脚本 v${HQ_VERSION}
   ./install.sh --host codex --with-agents --model-map auto   装 Codex，并按本机模型生成档位模板
   ./install.sh --list                                        先看会装到哪里
   ./install.sh --update                                      升级已装的副本
+  ./install.sh --update --latest                             先查最新发布版本，再升级到那个版本
   curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v${HQ_VERSION}/install.sh | bash -s -- --host auto
                                                              不 clone 仓库，一行安装
 
@@ -60,6 +61,12 @@ hq-orchestrator 安装脚本 v${HQ_VERSION}
   --with-codex-agents    旧写法：只装 Codex 模板，不管 --host 是什么
                          例：--host claude --with-codex-agents
 
+━━ 版本 ━━
+  --latest               先查仓库最新的发布标签（vX.Y.Z），比本脚本新就下载那个版本再执行，否则用本脚本；
+                         常配合 --update、--list。需要 git 和网络；不能和 HQ_REF 同时用
+                         例：--update --latest
+                             --list --latest --scope project --project-dir ~/code/my-app
+
 ━━ 预览与覆盖 ━━
   --dry-run              只打印将要做的事，不写入
                          例：--host auto --dry-run
@@ -85,13 +92,39 @@ U
 }
 die2() { echo "错误: $1" >&2; echo "运行 install.sh --help 查看用法和例子" >&2; exit 2; }
 
-# ---------- 引导：不在仓库里运行时先下载 ----------
+# X.Y.Z 比较：$1 比 $2 新时返回 0
+ver_gt() { local IFS=. i; local a=($1) b=($2)
+  for i in 0 1 2; do
+    [ "${a[$i]:-0}" -gt "${b[$i]:-0}" ] && return 0
+    [ "${a[$i]:-0}" -lt "${b[$i]:-0}" ] && return 1
+  done; return 1; }
+# 仓库里最新的发布标签（只认 vX.Y.Z），输出不带 v 的版本号
+latest_tag() { git ls-remote --tags --refs "$1" 'v*' 2>/dev/null \
+  | sed -n 's#.*refs/tags/v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$#\1#p' \
+  | sort -t. -k1,1n -k2,2n -k3,3n | tail -1; }
+
+# ---------- --latest：先查最新发布版本，比本脚本新就改用它（参数里去掉 --latest 再转交） ----------
+url=${HQ_REPO_URL:-$HQ_REPO_URL_DEFAULT}
+latest=0; ARGS=()
+for a in "$@"; do if [ "$a" = --latest ]; then latest=1; else ARGS+=("$a"); fi; done
+set -- ${ARGS[@]+"${ARGS[@]}"}
+boot_ref=""
+if [ $latest -eq 1 ]; then
+  [ -z "${HQ_REF:-}" ] || die2 "--latest 不能和 HQ_REF 同时使用"
+  command -v git >/dev/null 2>&1 || { echo "错误: --latest 需要 git 查询版本" >&2; exit 5; }
+  lv=$(latest_tag "$url")
+  [ -n "$lv" ] || { echo "错误: 查不到 $url 的发布版本（网络不通或没有 vX.Y.Z 标签）" >&2; exit 5; }
+  if ver_gt "$lv" "$HQ_VERSION"; then echo "最新发布版本 v${lv}（本脚本 v${HQ_VERSION}），改用 v${lv} 执行"; boot_ref=v$lv
+  elif [ "$lv" = "$HQ_VERSION" ]; then echo "本脚本 v${HQ_VERSION} 就是最新发布版本"
+  else echo "本脚本 v${HQ_VERSION} 比最新发布版本 v${lv} 还新（开发中的版本），用本脚本执行"; fi
+fi
+
+# ---------- 引导：不在仓库里运行（或 --latest 要换版本）时先下载 ----------
 src="${BASH_SOURCE[0]:-}"
 ROOT=""
 if [ -n "$src" ] && [ -f "$src" ]; then ROOT="$(cd "$(dirname "$src")" && pwd)"; fi
-if [ -z "$ROOT" ] || [ ! -f "$ROOT/skills/hq/SKILL.md" ]; then
-  ref=${HQ_REF:-v$HQ_VERSION}
-  url=${HQ_REPO_URL:-$HQ_REPO_URL_DEFAULT}
+if [ -n "$boot_ref" ] || [ -z "$ROOT" ] || [ ! -f "$ROOT/skills/hq/SKILL.md" ]; then
+  ref=${boot_ref:-${HQ_REF:-v$HQ_VERSION}}
   cache=${HQ_CACHE_DIR:-$HOME/.hq-orchestrator}
   dst="$cache/$(printf '%s' "$ref" | tr '/' '_')"
   # 版本标签（vX.Y.Z）下载过就复用；分支名每次重新下载
@@ -248,8 +281,30 @@ scan_installed() {
   done
 }
 
+# 重复安装检查：同一类目录个人和项目各有一份、或装了 Claude Code 插件又有副本时提醒（见 README“避免重复安装”）
+dup_notes() {
+  local dp=${pdir:-$PWD} i u p uv pv any=0 plug
+  for i in "${!D_KEY[@]}"; do
+    u="$(expand "${D_USER[$i]}")/hq"; p="$dp/${D_PROJ[$i]}/hq"
+    [ -f "$u/SKILL.md" ] && any=1; [ -f "$p/SKILL.md" ] && any=1
+    [ -f "$u/SKILL.md" ] && [ -f "$p/SKILL.md" ] || continue
+    [ "$(cd "$u" && pwd -P)" = "$(cd "$p" && pwd -P)" ] && continue
+    uv=$(marker_version "$u/.hq-install.json"); pv=$(marker_version "$p/.hq-install.json")
+    echo "注意: 个人目录和项目里都装了 hq：${u}（v${uv:-未知}）、${p}（v${pv:-未知}）。"
+    echo "      Claude Code 同名技能个人优先，项目副本在本机不生效（云端会话用项目副本）；辅助脚本也会先用 ~/.hq/skill-path 指向的个人副本。只留一份最省事。"
+    [ "$uv" != "$pv" ] && echo "      两份版本不同，本机实际跑的是个人副本 v${uv:-未知}。"
+  done
+  plug=$(find "$HOME/.claude/plugins/cache" -path '*hq-orchestrator*' -path '*/skills/hq/SKILL.md' 2>/dev/null | head -1)
+  if [ -n "$plug" ]; then
+    echo "注意: 还装了 Claude Code 插件（$(dirname "$plug")）。插件不归本脚本管，要在 Claude Code 里运行 /plugin marketplace update hq-orchestrator-marketplace，再在 /plugin 里更新。"
+    [ $any -eq 1 ] && echo "      插件和副本并存时会同时出现 /hq 和 /hq-orchestrator:hq，两份技能描述都占上下文。只留一种最省事。"
+  fi
+  return 0
+}
+
 # ---------- --list ----------
 if [ "$action" = list ]; then
+  echo "本脚本版本 v${HQ_VERSION}（来源 ${ROOT}）"
   echo "检测到的工具（${scope} 范围）："
   det=" $(detect) "
   for i in "${!H_ID[@]}"; do
@@ -263,10 +318,11 @@ if [ "$action" = list ]; then
       if [ "$st" = managed ]; then echo "  $p  v$v"; else echo "  $p  （无安装记录：旧版本或手动复制）"; fi
     done
   fi
-  if [ "$host" = auto ] && [ "$det" = "  " ]; then echo "安装计划：未检测到工具，请用 --host 指定"; exit 0; fi
+  if [ "$host" = auto ] && [ "$det" = "  " ]; then echo "安装计划：未检测到工具，请用 --host 指定"; dup_notes; exit 0; fi
   resolve_hosts "$host"; plan_dirs
   echo "安装计划（--host $host --layout ${layout}）："
   for k in "${KEYS[@]}"; do echo "  $(dir_path "$k")/{$(IFS=,; echo "${SKILLS[*]}")}  <- $(readers_of "$k")"; done
+  dup_notes
   exit 0
 fi
 
@@ -304,6 +360,7 @@ EOF
     done
   done
   [ -n "$first" ] && write_skill_path "$first"
+  [ "$action" = update ] && { dup_notes; echo "完成（v${HQ_VERSION}）。重开会话后生效（Claude Code 也可运行 /reload-skills）；项目里的副本记得提交，云端会话才用得上。"; }
   [ "$action" = uninstall ] && echo "完成。子代理模板（如装过）不会自动删除：~/.codex/agents/hq-t*.toml、~/.config/opencode/agents/hq-t*.md，或项目里的 .codex/agents/、.opencode/agents/。"
   exit 0
 fi
