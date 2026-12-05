@@ -22,6 +22,16 @@
 
 ## 未发布
 
+### dsh 档位表改深度；`max` 红线加“宿主档位表”例外
+- **改动**：
+  - `references/hosts/dsh.md` 第 3 节档位表：T1 low→high，T2 medium→high，T3 medium→max，T4 high→max（用户决定）。DeepSeek 适配器没有 `medium`；表下补说明：`list_subagent_models` 不支持 `max` 时，T3、T4 退回 `high`。
+  - `SKILL.md` 红线第 7 条、`calibration.md` 档位表说明：`max` 仍只在用户明确要求时用。例外：宿主文档第 3 节档位表里明确写了 `max` 的档位，视为用户已要求。PLAYBOOK“选档偏好”由 hq 自己写入，不算。
+- **原因/假设**：原表的 `medium` 在 DeepSeek 上不可用（传了报 `UNSUPPORTED_REASONING_EFFORT`）。用户希望 dsh 宿主上 T1 起用 `high`、T3/T4 用 `max`，DeepSeek 成本低（`cost_weight: low`），宁可一次做对。原红线会让模型不敢照表用 `max`，所以加例外；例外只认宿主文档，避免 hq 自己写进 PLAYBOOK 就绕过红线。预期：dsh 宿主上 T1–T4 的一次通过率上升，单任务 tokens 上升但总返工下降。
+- **验收指标**：dsh 宿主的 run 中，T1–T4 task 的一次通过率高于改动前同档位（样本各 ≥ 5）；`max` 只出现在 host 为 `dsh` 的 T3/T4 task 上（人工核对台账）。
+- **验收判定**：不适用：样本不足前人工核对
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ### W 通道新增 dsh 后端（`cli-worker.sh --cli dsh`）
 - **改动**：
   - 新增 `skills/hq/scripts/backends/dsh.sh` 和 `backends/dsh.patch.yml`：底层是 `dsh headless --json --permission-mode <档> --approval-policy never -`。headless 没有 `--model` 参数，后端用 `--patch` 覆盖 `agent-default-model`，`--model` 可写 `<provider>/<model>`。思考深度只接受 `off`/`low`/`high`/`max`，`medium` 按 `high` 跑并记入 notes。覆盖层同时打开凭据存储，桌面端保存的密钥可以直接用。`workspace-write` 由 cli-worker 在沙箱外代提交；不用 `--add-dir <.git>`，避免放开钩子。用量把每步 `status.usage` 相加（input + output + cache_write）。PATH 里没有 `dsh` 时，依次用 `HQ_DSH_BIN` 和 macOS 桌面版自带的 CLI。
