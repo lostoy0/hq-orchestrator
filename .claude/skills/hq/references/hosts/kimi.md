@@ -86,3 +86,7 @@ assist:
 - Kimi Anthropic 兼容接口的确切地址、可用模型名、是否支持 `--effort` 和工具调用的全部格式。
 - claude CLI 走第三方接口时 `result.usage` 是否完整。
 - 原生 Kimi CLI 的非交互参数（路径三）。
+
+## 6. 能力缺口
+
+Kimi 是辅助执行者，不是宿主，不自己处理缺口：它缺联网、密钥等能力时在交付格式的 BLOCKERS 里写明，由主宿主按 `../blockers.md` 和主宿主文档第 6 节处理（云端会话放行 Moonshot 主机、保存密钥见上面第 4 节）。

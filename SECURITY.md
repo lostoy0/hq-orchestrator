@@ -18,7 +18,7 @@
 ## 不算漏洞的情况
 
 - 你主动关闭沙箱或授予 worker 更高权限后发生的事（`PLAYBOOK.md` 里的授权配置是你自己设的）。
-- 第三方 CLI（Claude Code、Codex、OpenCode、Gemini CLI、Cursor 等）本身的问题，请报给对应厂商。
+- 第三方 CLI（Claude Code、Codex、OpenCode、Cursor、dsh 等）本身的问题，请报给对应厂商。
 
 ## 支持的版本
 

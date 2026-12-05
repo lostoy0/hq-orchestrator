@@ -8,13 +8,17 @@
 用户在这里一次性设定，`/hq` 按此执行，不再逐次询问。没写的项取默认值。
 
 ```yaml
-merge_default: ask        # ask | auto-if-gates-pass：合入默认分支。默认 ask；auto-if-gates-pass 仅在三项质量门槛都通过时自动合入
-open_pr: ask              # ask | auto：开 PR。默认 ask
+merge_default: ask        # ask | auto-if-gates-pass | hq：合入哪个分支。默认 ask；auto-if-gates-pass 仅在三项质量门槛都通过时自动合入默认分支；hq 由主会话按安排决定合到哪个分支（含 main），不开 PR
+open_pr: ask              # ask | auto | never：开 PR。默认 ask；never 永不开
+ci:                       # 检查与 CI（GitHub Actions 按量计费，项目多时费用高）
+  prefer: local           # local | github：local = Actions 能做的检查用项目本地脚本跑，只有本地做不了的（特定 runner、分支保护实测）才走 GitHub；默认 local
+  push_triggers: []       # 推哪些分支会自动触发 CI，如 [main, "hq/*"]；首次运行时主会话从工作流 on: 读出填入；有 schedule 定时也记下
+  push_policy: batch      # 只改记录类文件（台账、计划清单、运行记录）可直接推；代码改动攒批推
 budget_usd: <数额>        # 本项目单次运行的预算上限（美元）。超出前必须停下来问用户
 remote_concurrency: 4     # 远程子会话（B 通道）并发上限，默认 4；调高前确认审核和归并跟得上。只调并发，不影响档位
 max_subtasks: 12          # 单批最多派多少个子任务，默认 12；按计划清单整版推进时可设成该版本的任务数
 autonomy: auto            # auto | confirm-plan：默认 auto；confirm-plan 表示派发前计划必须经用户确认
-worker_clis: []           # 跨厂商 worker（W 通道）可用的 CLI，可选 codex、claude、opencode、gemini、cursor。默认空，即关闭；宿主自己的 CLI 不需要列
+worker_clis: []           # 跨厂商 worker（W 通道）可用的 CLI，可选 codex、claude、opencode、cursor、dsh。默认空，即关闭；宿主自己的 CLI 不需要列
 scale_out:                # 分片任务（references/scale-out.md）
   target_shard_min: 40    # 单片目标时长（分钟），建议 30–45
   overhead_min: 8         # 每个子会话的固定开销（克隆、装依赖、构建）；实测后改成本项目的值
@@ -34,7 +38,7 @@ assist:                   # 辅助执行者（calibration.md 规则 10），默�
   max_failures: 2         # 本次运行里某个辅助累计失败几次就停用它（连续失败 2 次、不可用时都会立即停用）；全部停用后剩余任务由主宿主做
   profiles:               # 每个辅助执行者一项；模型名填你账户里实际可用的。codex 可不填 models：按本机 `codex debug models` 自动推荐（assist-config.py suggest）；<占位符> 视为没填
     codex:
-      cli: codex          # W 通道用哪个 CLI：codex | claude | opencode | gemini | cursor
+      cli: codex          # W 通道用哪个 CLI：codex | claude | opencode | cursor | dsh
       models: {T0: <模型>, T1: <模型>, T2: <模型>}
       effort: {T0: low, T1: low, T2: medium}
     kimi:

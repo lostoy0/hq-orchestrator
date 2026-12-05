@@ -12,7 +12,7 @@ For security issues, do not post here; see SECURITY.md.
 
 ## 环境 / Environment
 
-- 宿主 / Host: <!-- claude-code / codex / dsh / opencode / cursor / gemini -->
+- 宿主 / Host: <!-- claude-code / codex / dsh / opencode / cursor -->
 - 插件版本 / Plugin version:
 - 系统 / OS:
 - 本地还是云端 / Local or cloud:

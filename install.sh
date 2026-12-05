@@ -3,7 +3,7 @@
 # 兼容 bash 3.2（macOS 自带），不使用关联数组。
 # 一行安装：curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v<版本>/install.sh | bash -s -- --host auto
 set -u
-HQ_VERSION=0.11.2
+HQ_VERSION=0.13.0
 SKILLS=(hq hq-retro hq-plan hq-prd hq-research hq-arch hq-design hq-blueprint hq-launch)  # 安装的技能目录（skills/<名>）；新增技能加在这里
 HQ_REPO_URL_DEFAULT=https://github.com/lostoy0/hq-orchestrator.git
 
@@ -31,7 +31,7 @@ hq-orchestrator 安装脚本 v${HQ_VERSION}
 ━━ 装给谁 ━━
   --host <宿主>          要装给哪些工具，可逗号分隔多个
                            auto    自动检测本机已装的工具
-                           all     全部：claude、codex、dsh、opencode、cursor、gemini
+                           all     全部：claude、codex、dsh、opencode、cursor
                            both    旧写法，等同 claude,codex
                          例：--host auto
                              --host claude,codex
@@ -46,17 +46,16 @@ hq-orchestrator 安装脚本 v${HQ_VERSION}
                          per-host 每个工具装到自己的专属目录
                          例：--host claude,codex --layout per-host
   目录对照：~/.claude/skills 被 claude、opencode、cursor 读取；
-           ~/.agents/skills 被 codex、dsh、opencode、gemini 读取（详见 adapters/skill-dirs.tsv）
+           ~/.agents/skills 被 codex、dsh、opencode 读取（详见 adapters/skill-dirs.tsv）
            dsh 也会读取 ~/.agents/skills，所以装过 codex 的不必再装 dsh
 
-━━ 子代理档位模板（让 T0–T4 用不同模型，codex、opencode、gemini 有模板）━━
+━━ 子代理档位模板（让 T0–T4 用不同模型，codex、opencode 有模板）━━
   --with-agents          同时安装 hq-t0…hq-t4 模板
                          例：--host codex --with-agents
   --model-map <映射>     生成模板时填入模型，只能配合一个宿主；没填的档位保留占位符
-                           codex、gemini   写模型名；codex 可写 auto，按本机 codex 模型目录推荐
+                           codex           写模型名，可写 auto，按本机 codex 模型目录推荐
                            opencode        写 provider/model，可带 #思考深度
                          例：--host codex --with-agents --model-map auto
-                             --host gemini --with-agents --model-map 'T0=<快模型>,T3=<强模型>'
                              --host opencode --with-agents --model-map 'T0=<提供方>/<模型>,T4=<提供方>/<模型>#high'
   --with-codex-agents    旧写法：只装 Codex 模板，不管 --host 是什么
                          例：--host claude --with-codex-agents
@@ -76,7 +75,7 @@ hq-orchestrator 安装脚本 v${HQ_VERSION}
                          例：HQ_REPO_URL=https://example.com/fork.git bash install.sh --host auto
   DSH_HOME=<目录>        dsh 的主目录，默认 ~/.dsh
                          例：DSH_HOME=~/tools/dsh ./install.sh --host dsh
-  CODEX_AGENTS_DIR、OPENCODE_AGENTS_DIR、GEMINI_AGENTS_DIR=<目录>
+  CODEX_AGENTS_DIR、OPENCODE_AGENTS_DIR=<目录>
                          改放子代理模板的目录
                          例：CODEX_AGENTS_DIR=~/tmp/agents ./install.sh --host codex --with-agents
 
@@ -187,6 +186,7 @@ resolve_hosts() {
     both) HOSTS=(claude codex);;
     *) local IFS=,; for h in $v; do
          [ -n "$h" ] || continue
+         [ "$h" = gemini ] && die2 "已不支持 Gemini CLI（v0.13.0 起移除）。其余可选宿主: ${H_ID[*]}"
          host_idx "$h" >/dev/null || die2 "--host 不认识的宿主: ${h}（可选 auto|all|${H_ID[*]}；both 为旧写法）"
          in_list "$h" ${HOSTS[@]+"${HOSTS[@]}"} || HOSTS+=("$h")
        done
@@ -304,7 +304,7 @@ EOF
     done
   done
   [ -n "$first" ] && write_skill_path "$first"
-  [ "$action" = uninstall ] && echo "完成。子代理模板（如装过）不会自动删除：~/.codex/agents/hq-t*.toml、~/.config/opencode/agents/hq-t*.md、~/.gemini/agents/hq-t*.md，或项目里的 .codex/agents/、.opencode/agents/、.gemini/agents/。Gemini 扩展请用 gemini extensions uninstall hq-orchestrator。"
+  [ "$action" = uninstall ] && echo "完成。子代理模板（如装过）不会自动删除：~/.codex/agents/hq-t*.toml、~/.config/opencode/agents/hq-t*.md，或项目里的 .codex/agents/、.opencode/agents/。"
   exit 0
 fi
 
@@ -388,10 +388,6 @@ for k in "${KEYS[@]}"; do base=$(dir_path "$k"); rd=$(readers_of "$k")
 done
 write_skill_path "$first"
 
-# 已装 Gemini 扩展时提醒：用户目录的技能优先于扩展里的同名技能
-if in_list gemini "${HOSTS[@]}" && [ -d "$HOME/.gemini/extensions/hq-orchestrator" ]; then
-  echo "注意: 已装 Gemini 扩展 hq-orchestrator；Gemini CLI 会优先用这次装到用户/项目目录的副本，扩展里的同名技能被覆盖。建议只留一种（卸载扩展: gemini extensions uninstall hq-orchestrator）。"
-fi
 # 同一工具从多个目录读到同名技能时提醒
 for h in "${HOSTS[@]}"; do n=0
   for k in "${KEYS[@]}"; do reads "$h" "$k" && n=$((n+1)); done

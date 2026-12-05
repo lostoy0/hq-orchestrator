@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# 假 dsh：打印参数、stdin 和 HQ_DSH_* 环境变量，输出按 dsh 0.2.2-rc.5 `headless --json` 实测格式模拟的事件。
+# FAKE_EXIT 控制退出码，FAKE_NO_USAGE=1 不输出 usage，FAKE_SLEEP 控制时长，FAKE_WRITE=<文件> 在当前目录写一个文件（模拟改动）。
+echo "{\"type\":\"args\",\"argv\":\"$*\"}"
+echo "{\"type\":\"env\",\"provider\":\"${HQ_DSH_PROVIDER:-}\",\"model\":\"${HQ_DSH_MODEL:-}\",\"effort\":\"${HQ_DSH_EFFORT:-}\"}"
+echo "{\"type\":\"stdin\",\"text\":\"$(cat | tr '\n"' '  ')\"}"
+echo '{"type":"session","sessionId":"session-00000000","cwd":"/x"}'
+echo '{"type":"status","phase":"turn_start","turn":1}'
+[ -n "${FAKE_WRITE:-}" ] && echo "fake" > "$FAKE_WRITE"
+if [ "${FAKE_NO_USAGE:-0}" = 1 ]; then echo '{"type":"status","phase":"step_end","turn":1,"step":1}'
+else
+echo '{"type":"status","phase":"step_end","turn":1,"step":1,"usage":{"inputTokens":600,"outputTokens":40,"cacheReadTokens":0,"cacheWriteTokens":10,"totalTokens":650}}'
+echo '{"type":"status","phase":"step_end","turn":1,"step":2,"usage":{"inputTokens":200,"outputTokens":50,"cacheReadTokens":6000,"cacheWriteTokens":0,"totalTokens":6250}}'
+fi
+echo '{"type":"final","sessionId":"session-00000000","reason":{"kind":"completed"},"text":"done"}'
+sleep "${FAKE_SLEEP:-1}"
+exit "${FAKE_EXIT:-0}"

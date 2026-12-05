@@ -82,7 +82,7 @@ s=$(wait_state da2 done); grep -q -- '-s danger-full-access' .hq/workers/da2/out
 n=$(W list | wc -l); [ "$n" -ge 4 ] && ok "list shows workers" || bad "list" "$n"
 [ "$(jget "$(W status --id nope)" state)" = unknown ] && ok "status unknown for missing id" || bad "status unknown" ""
 
-# 8 v0.4.2 新后端：opencode / gemini / cursor
+# 8 v0.4.2 新后端：opencode / cursor
 W start --id o1 --cli opencode --model prov/mod --effort medium --brief "$T/brief.md" >"$T/o1.out" 2>&1
 s=$(wait_state o1 done); [ "$s" = done ] && ok "opencode worker done" || bad "opencode done" "$s"
 grep -q -- 'run --model prov/mod#medium --format json --title hq/o1 --auto' .hq/workers/o1/out.jsonl && grep -q 'do the task' .hq/workers/o1/out.jsonl && ok "opencode args (#effort, --auto) and stdin brief" || bad "opencode args" "$(head -1 .hq/workers/o1/out.jsonl)"
@@ -92,14 +92,6 @@ u=$(W usage --id o1); [ "$(jget "$u" tokens)" = 215 ] && [ "$(jget "$u" cost_usd
 W start --id o2 --cli opencode --model p/m#max --effort low --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state o2 done); grep -q -- '--model p/m#max ' .hq/workers/o2/out.jsonl && grep -q -- '--agent plan' .hq/workers/o2/out.jsonl && ! grep -q -- '--auto' .hq/workers/o2/out.jsonl && ok "opencode read-only -> --agent plan, explicit variant kept" || bad "opencode ro" "$(head -1 .hq/workers/o2/out.jsonl)"
 
-W start --id g1 --cli gemini --model gm --effort high --brief "$T/brief.md" >/dev/null 2>&1
-s=$(wait_state g1 done); [ "$s" = done ] && ok "gemini worker done" || bad "gemini done" "$s"
-grep -q -- '-m gm --output-format stream-json --approval-mode auto_edit -p' .hq/workers/g1/out.jsonl && grep -q 'do the task' .hq/workers/g1/out.jsonl && ok "gemini args and stdin brief" || bad "gemini args" "$(head -1 .hq/workers/g1/out.jsonl)"
-grep -q '忽略 --effort high' .hq/workers/g1/notes && ok "gemini notes effort ignored" || bad "gemini notes" "$(cat .hq/workers/g1/notes 2>&1)"
-# (1200-800)+100=500
-u=$(W usage --id g1); [ "$(jget "$u" tokens)" = 500 ] && [ "$(jget "$u" cost_usd)" = null ] && ok "usage gemini (cached excluded)" || bad "usage gemini" "$u"
-W start --id g2 --cli gemini --model gm --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
-s=$(wait_state g2 done); grep -q -- '--approval-mode plan' .hq/workers/g2/out.jsonl && ok "gemini read-only -> plan" || bad "gemini ro" "$s"
 
 W start --id u1 --cli cursor --model cm --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state u1 done); [ "$s" = done ] && ok "cursor worker done" || bad "cursor done" "$s"
@@ -108,17 +100,41 @@ u=$(W usage --id u1); [ "$(jget "$u" tokens)" = 350 ] && ok "usage cursor (cache
 W start --id u2 --cli cursor --model cm --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state u2 done); ! grep -q -- '--force' .hq/workers/u2/out.jsonl && ok "cursor read-only -> no --force" || bad "cursor ro" "$s"
 
-for c in opencode gemini cursor; do
+for c in opencode cursor; do
   W start --id dd-$c --cli $c --model m/m --brief "$T/brief.md" --sandbox danger-full-access >/dev/null 2>&1; rc=$?
   [ $rc -eq 2 ] && [ ! -e .hq/worktrees/dd-$c ] && ok "$c danger without --allow-dangerous -> exit 2" || bad "$c danger gate" "rc=$rc"
 done
-W start --id dg --cli gemini --model m --brief "$T/brief.md" --sandbox danger-full-access --allow-dangerous >/dev/null 2>&1
-s=$(wait_state dg done); grep -q -- '--approval-mode yolo' .hq/workers/dg/out.jsonl && ok "gemini danger -> yolo with --allow-dangerous" || bad "gemini danger" "$s"
 FAKE_NO_USAGE=1 W start --id on --cli opencode --model p/m --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state on done); u=$(W usage --id on); [ "$(jget "$u" tokens)" = null ] && ok "usage opencode null without step_finish" || bad "usage opencode null" "$u"
+# gemini 已移除（v0.13.0）：--cli gemini 被拒绝，不创建 worktree
+W start --id gx --cli gemini --model m --brief "$T/brief.md" >/dev/null 2>&1; rc=$?
+[ $rc -eq 2 ] && [ ! -e .hq/worktrees/gx ] && [ ! -e .hq/workers/gx ] && ok "--cli gemini rejected (removed)" || bad "gemini rejected" "rc=$rc"
 # 后端目录里每个 CLI 都有假 CLI（测试覆盖约定）
 miss=""; for f in "$HERE"/skills/hq/scripts/backends/*.sh; do c=$(basename "$f" .sh); b=$c; [ $c = cursor ] && b=cursor-agent; [ -x "$HERE/tests/fixtures/fake-cli/$b" ] || miss="$miss $c"; done
 [ -z "$miss" ] && ok "every backend has a fake CLI" || bad "fake CLI missing" "$miss"
+
+# 8b dsh 后端：headless --json，模型经 --patch + HQ_DSH_* 传入，medium 映射为 high，workspace-write 代提交
+W start --id ds1 --cli dsh --model deepseek-flash --effort low --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ds1 done); [ "$s" = done ] && ok "dsh worker done" || bad "dsh done" "$s"
+grep -q -- 'headless --patch .*/backends/dsh.patch.yml --json --permission-mode workspace-write --approval-policy never -' .hq/workers/ds1/out.jsonl && grep -q 'do the task' .hq/workers/ds1/out.jsonl && ok "dsh args and stdin brief" || bad "dsh args" "$(head -1 .hq/workers/ds1/out.jsonl)"
+grep -q '"provider":"deepseek-official","model":"deepseek-flash","effort":"low"' .hq/workers/ds1/out.jsonl && ok "dsh model via HQ_DSH_* (default provider)" || bad "dsh env" "$(sed -n 2p .hq/workers/ds1/out.jsonl)"
+# (600+40+10)+(200+50+0)=900，cacheRead 不计
+u=$(W usage --id ds1); [ "$(jget "$u" tokens)" = 900 ] && [ "$(jget "$u" cost_usd)" = null ] && ok "usage dsh summed over steps (cache read excluded)" || bad "usage dsh" "$u"
+W start --id ds2 --cli dsh --model myprov/v4-pro --effort medium --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ds2 done); grep -q '"provider":"myprov","model":"v4-pro","effort":"high"' .hq/workers/ds2/out.jsonl && grep -q -- '--permission-mode read-only' .hq/workers/ds2/out.jsonl && grep -q 'medium' .hq/workers/ds2/notes && ! grep -q 'cli-worker' .hq/workers/ds2/notes && ok "dsh provider/model split, medium->high noted, read-only no proxy commit" || bad "dsh ro" "$(sed -n 2p .hq/workers/ds2/out.jsonl) $(cat .hq/workers/ds2/notes 2>&1)"
+W start --id ds3 --cli dsh --model m --effort xhigh --brief "$T/brief.md" >/dev/null 2>&1; rc=$?
+[ $rc -eq 2 ] && [ ! -e .hq/worktrees/ds3 ] && ok "dsh unsupported effort -> exit 2, nothing created" || bad "dsh effort" "rc=$rc"
+FAKE_WRITE=out.txt W start --id ds4 --cli dsh --model m --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ds4 done); [ "$s" = done ] && git show hq/ds4:out.txt >/dev/null 2>&1 && ! grep -q '"effort":"[a-z]' .hq/workers/ds4/out.jsonl && ok "dsh workspace-write proxy commit, no effort env when omitted" || bad "dsh commit" "$s"
+W start --id ds5 --cli dsh --model m --brief "$T/brief.md" --sandbox danger-full-access >/dev/null 2>&1; rc=$?
+[ $rc -eq 2 ] && [ ! -e .hq/worktrees/ds5 ] && ok "dsh danger without --allow-dangerous -> exit 2" || bad "dsh danger gate" "rc=$rc"
+W start --id ds6 --cli dsh --model m --brief "$T/brief.md" --sandbox danger-full-access --allow-dangerous >/dev/null 2>&1
+s=$(wait_state ds6 done); grep -q -- '--permission-mode danger-full-access' .hq/workers/ds6/out.jsonl && ok "dsh danger with --allow-dangerous" || bad "dsh danger" "$s"
+printf 'DEEPSEEK_API_KEY=sk-test\n' > "$T/ds.env"; chmod 600 "$T/ds.env"
+W start --id ds8 --cli dsh --model m --env-file "$T/ds.env" --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ds8 done); grep -q -- 'backends/dsh-envfile.patch.yml' .hq/workers/ds8/out.jsonl && grep -q 'env 文件为准' .hq/workers/ds8/notes && ok "dsh --env-file -> no saved-credential patch" || bad "dsh envfile" "$s $(head -1 .hq/workers/ds8/out.jsonl)"
+FAKE_NO_USAGE=1 FAKE_EXIT=1 W start --id ds7 --cli dsh --model m --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ds7 failed); u=$(W usage --id ds7); [ "$s" = failed ] && [ "$(jget "$u" tokens)" = null ] && ok "dsh failure -> failed, usage null" || bad "dsh fail" "$s $u"
 
 # 9 v0.5.0 --env-file / --label（辅助执行者，如 Kimi 经 claude CLI）
 printf 'ANTHROPIC_BASE_URL=https://kimi.example/anthropic\nANTHROPIC_AUTH_TOKEN=sekret-123\n' > "$T/kimi.env"; chmod 600 "$T/kimi.env"

@@ -34,11 +34,11 @@ fresh; HOME="$T/h" DSH_HOME="$T/dh" bash "$INST" --host dsh --scope project --pr
 
 # 5c. all（v0.4 起为全部登记宿主 + 最小目录集合）：只装 ~/.agents 和 ~/.claude 两处
 fresh; inst --host all; rc=$?
-[ $rc = 0 ] && [ -f "$T/h/.claude/skills/hq/SKILL.md" ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.dsh" ] && [ ! -e "$T/h/.config" ] && [ ! -e "$T/h/.cursor" ] && [ ! -e "$T/h/.gemini" ] && ok "all 最小集合只装两处" || bad "all" "rc=$rc"
-# 5c'. all --layout per-host：六个工具各自的专属目录
+[ $rc = 0 ] && [ -f "$T/h/.claude/skills/hq/SKILL.md" ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.dsh" ] && [ ! -e "$T/h/.config" ] && [ ! -e "$T/h/.cursor" ] && ok "all 最小集合只装两处" || bad "all" "rc=$rc"
+# 5c'. all --layout per-host：五个工具各自的专属目录
 fresh; inst --host all --layout per-host; rc=$?
-n=0; for d in .claude/skills .agents/skills .dsh/skills .config/opencode/skills .cursor/skills .gemini/skills; do [ -f "$T/h/$d/hq/SKILL.md" ] && n=$((n+1)); done
-[ $rc = 0 ] && [ $n = 6 ] && ok "all per-host 六处都装" || bad "all per-host" "rc=$rc n=$n"
+n=0; for d in .claude/skills .agents/skills .dsh/skills .config/opencode/skills .cursor/skills; do [ -f "$T/h/$d/hq/SKILL.md" ] && n=$((n+1)); done
+[ $rc = 0 ] && [ $n = 5 ] && ok "all per-host 五处都装" || bad "all per-host" "rc=$rc n=$n"
 
 # 5d. both 仍兼容：只装 claude + codex
 fresh; inst --host both; rc=$?
@@ -100,12 +100,15 @@ fresh; inst --host opencode; rc=$?
 [ $rc = 0 ] && [ -f "$T/h/.config/opencode/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.agents" ] && ok "opencode/user 装到 ~/.config/opencode/skills" || bad "opencode/user" "rc=$rc"
 fresh; inst --host cursor --scope project --project-dir "$T/p"; rc=$?
 [ $rc = 0 ] && [ -f "$T/p/.cursor/skills/hq-retro/SKILL.md" ] && ok "cursor/project 装到 <项目>/.cursor/skills" || bad "cursor/project" "rc=$rc"
-fresh; inst --host gemini; rc=$?
-[ $rc = 0 ] && [ -f "$T/h/.gemini/skills/hq/SKILL.md" ] && ok "gemini/user 装到 ~/.gemini/skills" || bad "gemini/user" "rc=$rc"
+# gemini 已移除（v0.13.0 起）：--host gemini 退出码 2 且不写入，提示里说明原因
+fresh; HOME="$T/h" bash "$INST" --host gemini >"$T/out" 2>&1; rc=$?
+[ $rc = 2 ] && grep -q "已不支持 Gemini CLI" "$T/out" && [ -z "$(ls -A "$T/h")" ] && ok "--host gemini 退出码 2、提示已移除、不写入" || bad "gemini removed" "rc=$rc $(head -2 "$T/out")"
+fresh; HOME="$T/h" bash "$INST" --host claude,gemini >"$T/out" 2>&1; rc=$?
+[ $rc = 2 ] && [ -z "$(ls -A "$T/h")" ] && ok "--host claude,gemini 也被拒绝且不写入" || bad "gemini in list" "rc=$rc"
 
 # 13. 最小集合：共享目录优先，不给同一工具装两份
-fresh; inst --host opencode,gemini; rc=$?
-[ $rc = 0 ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.config" ] && [ ! -e "$T/h/.gemini" ] && ok "opencode,gemini 只装 ~/.agents/skills" || bad "min opencode,gemini" "rc=$rc"
+fresh; inst --host opencode,codex; rc=$?
+[ $rc = 0 ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.config" ] && ok "opencode,codex 只装 ~/.agents/skills" || bad "min opencode,codex" "rc=$rc"
 fresh; inst --host claude,cursor,opencode; rc=$?
 [ $rc = 0 ] && [ -f "$T/h/.claude/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.agents" ] && [ ! -e "$T/h/.cursor" ] && [ ! -e "$T/h/.config" ] && ok "claude,cursor,opencode 只装 ~/.claude/skills" || bad "min claude,cursor,opencode" "rc=$rc"
 fresh; inst --host codex,codex,dsh; rc=$?
@@ -114,9 +117,9 @@ fresh; inst --host codex,codex,dsh; rc=$?
 fresh; inst --host all; grep -q "注意: opencode 会从 2 个目录" "$T/out" && ! grep -q "注意: cursor" "$T/out" && ok "重复读取只对 opencode 提示" || bad "dup notice" "$(grep 注意 "$T/out")"
 
 # 14. auto：按检测目录选宿主；HQ_NO_CMD_DETECT=1 屏蔽本机命令
-fresh; mkdir -p "$T/h/.cursor" "$T/h/.gemini"
+fresh; mkdir -p "$T/h/.cursor" "$T/h/.dsh"
 HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host auto >"$T/out" 2>&1; rc=$?
-[ $rc = 0 ] && [ -f "$T/h/.cursor/skills/hq/SKILL.md" ] && [ -f "$T/h/.gemini/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.claude" ] && ok "auto 检测到 cursor、gemini 并安装" || bad "auto" "rc=$rc"
+[ $rc = 0 ] && [ -f "$T/h/.cursor/skills/hq/SKILL.md" ] && [ -f "$T/h/.dsh/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.claude" ] && ok "auto 检测到 cursor、dsh 并安装" || bad "auto" "rc=$rc"
 fresh; HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host auto >"$T/out" 2>&1; rc=$?
 [ $rc = 4 ] && [ -z "$(ls -A "$T/h")" ] && ok "auto 什么都没检测到 => 4 且不写入" || bad "auto none" "rc=$rc"
 
@@ -128,8 +131,8 @@ fresh; inst --host codex --scope project --project-dir "$T/p"
 [ ! -e "$T/h/.hq" ] && ok "项目范围不写 ~/.hq" || bad "project skill-path" "written"
 
 # 16. --list 不写入
-fresh; mkdir -p "$T/h/.gemini"; HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --list >"$T/out" 2>&1; rc=$?
-[ $rc = 0 ] && grep -q "✓ gemini" "$T/out" && grep -q "\.gemini/skills" "$T/out" && [ "$(find "$T/h" -type f | wc -l | tr -d ' ')" = 0 ] && ok "--list 显示检测和计划且不写入" || bad "--list" "rc=$rc"
+fresh; mkdir -p "$T/h/.cursor"; HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --list >"$T/out" 2>&1; rc=$?
+[ $rc = 0 ] && grep -q "✓ cursor" "$T/out" && grep -q "\.cursor/skills" "$T/out" && [ "$(find "$T/h" -type f | wc -l | tr -d ' ')" = 0 ] && ok "--list 显示检测和计划且不写入" || bad "--list" "rc=$rc"
 
 # 17b. --update：旧版本没有的技能（hq-plan）补装到已更新 hq 的目录，沿用 hq 的宿主记录
 fresh; inst --host claude; rm -rf "$T/h/.claude/skills/hq-plan"
@@ -170,7 +173,7 @@ fi
 
 # 20. 版本号一致：install.sh 与 plugin.json、marketplace.json
 v=$(sed -n 's/^HQ_VERSION=//p' "$INST")
-grep -q "\"version\": \"$v\"" "$REPO/.claude-plugin/plugin.json" && grep -q "\"version\": \"$v\"" "$REPO/.claude-plugin/marketplace.json" && grep -q "\"version\": \"$v\"" "$REPO/gemini-extension.json" && ok "版本号一致 ($v)" || bad "version" "install.sh=$v"
+grep -q "\"version\": \"$v\"" "$REPO/.claude-plugin/plugin.json" && grep -q "\"version\": \"$v\"" "$REPO/.claude-plugin/marketplace.json" && ok "版本号一致 ($v)" || bad "version" "install.sh=$v"
 
 # 21. 登记表的每个宿主都有说明，读取目录都在 skill-dirs.tsv 里
 okreg=1
@@ -230,49 +233,6 @@ HOME="$T/h" OPENCODE_AGENTS_DIR="$T/ag" bash "$INST" --host opencode --with-agen
 fresh; HOME="$T/h" bash "$INST" --host opencode --with-agents --model-map 'T0=a/b' --dry-run >"$T/out" 2>&1; rc=$?
 [ $rc = 0 ] && [ -z "$(find "$T/h" -type f)" ] && ok "dry-run + --model-map 不写入" || bad "dry map" "rc=$rc"
 
-# ---------- v0.4.3：Gemini 扩展与 Gemini 子代理 ----------
-# 30. 扩展清单与目录结构
-python3 - "$REPO" >"$T/out" 2>&1 <<'PY2'
-import json,sys,os,tomllib
-r=sys.argv[1]; errs=[]
-m=json.load(open(os.path.join(r,"gemini-extension.json")))
-if m.get("name")!="hq-orchestrator": errs.append("name")
-if not m.get("description"): errs.append("description")
-if "contextFileName" in m: errs.append("contextFileName 会把文件注入每个会话")
-if os.path.exists(os.path.join(r,"GEMINI.md")): errs.append("根目录不应有 GEMINI.md（会自动注入上下文）")
-if os.path.isdir(os.path.join(r,"agents")): errs.append("根目录不应有 agents/（Claude Code 插件会加载）")
-for s in ("hq","hq-retro","hq-plan","hq-prd","hq-research","hq-arch","hq-design","hq-blueprint","hq-launch"):
-    if not os.path.isfile(os.path.join(r,"skills",s,"SKILL.md")): errs.append("skills/"+s)
-for c,skill in (("hq","hq"),("hq-retro","hq-retro"),("hq-plan","hq-plan"),("hq-prd","hq-prd"),("hq-research","hq-research"),("hq-arch","hq-arch"),("hq-design","hq-design"),("hq-blueprint","hq-blueprint"),("hq-launch","hq-launch")):
-    t=tomllib.load(open(os.path.join(r,"commands",c+".toml"),"rb"))
-    if not t.get("description") or "{{args}}" not in t.get("prompt","") or ("技能名 "+skill) not in t["prompt"]: errs.append("commands/"+c)
-if [f for f in os.listdir(os.path.join(r,"commands")) if not f.endswith(".toml")]: errs.append("commands/ 只放 .toml")
-for f in os.listdir(os.path.join(r,"commands")):
-    if f.endswith(".toml") and not os.path.isfile(os.path.join(r,"skills",f[:-5],"SKILL.md")): errs.append("commands/"+f+" 没有对应的技能 skills/"+f[:-5])
-print("\n".join(errs)); sys.exit(1 if errs else 0)
-PY2
-[ $? = 0 ] && ok "Gemini 扩展清单、技能、命令结构正确" || bad "gemini extension" "$(cat "$T/out")"
-# 31. gemini 模板：与生成器一致；name 与文件名一致、kind local、默认不写 model
-bash "$R" --format gemini --check "$REPO/adapters/gemini/agents" >"$T/out" 2>&1 && ok "gemini 模板与 tiers.tsv 一致" || bad "gemini render check" "$(cat "$T/out")"
-bad31=""
-for f in "$REPO"/adapters/gemini/agents/hq-t*.md; do
-  fm=$(awk 'NR==1{next} /^---$/{exit} {print}' "$f"); n=$(basename "$f" .md)
-  echo "$fm" | grep -qx "name: $n" || bad31="$bad31 $n:name"
-  echo "$fm" | grep -qx 'kind: local' || bad31="$bad31 $n:kind"
-  echo "$fm" | grep -q '^model:' && bad31="$bad31 $n:model"
-  echo "$fm" | grep -qx 'timeout_mins: 60' || bad31="$bad31 $n:timeout"
-done
-[ -z "$bad31" ] && ok "gemini 模板格式（name/kind/timeout，默认无 model）" || bad "gemini fmt" "$bad31"
-rm -rf "$T/r"; bash "$R" --format gemini --out "$T/r" --model-map 'T0=g-small,T4=g-pro' >/dev/null 2>&1
-grep -qx 'model: g-small' "$T/r/hq-t0.md" && grep -qx 'model: g-pro' "$T/r/hq-t4.md" && ! grep -q '^model:' "$T/r/hq-t2.md" && ok "gemini --model-map 填模型名" || bad "gemini map" "$(grep -h '^model' "$T/r"/*.md)"
-# 32. install --host gemini --with-agents；已装扩展时提示
-fresh; HOME="$T/h" bash "$INST" --host gemini --with-agents --model-map 'T0=a,T1=b,T2=b,T3=c,T4=c' >"$T/out" 2>&1; rc=$?
-[ $rc = 0 ] && [ "$(ls "$T/h/.gemini/agents"/hq-t*.md 2>/dev/null | wc -l | tr -d ' ')" = 5 ] && grep -qx 'model: c' "$T/h/.gemini/agents/hq-t3.md" && [ -f "$T/h/.gemini/skills/hq/SKILL.md" ] && ok "gemini --with-agents 装到 ~/.gemini/agents" || bad "gemini agents" "rc=$rc $(tail -2 "$T/out")"
-fresh; mkdir -p "$T/h/.gemini/extensions/hq-orchestrator"; HOME="$T/h" bash "$INST" --host gemini >"$T/out" 2>&1; rc=$?
-[ $rc = 0 ] && grep -q "已装 Gemini 扩展" "$T/out" && ok "已装 Gemini 扩展时提示重复" || bad "gemini ext notice" "rc=$rc"
-fresh; HOME="$T/h" bash "$INST" --host gemini >"$T/out" 2>&1
-! grep -q "已装 Gemini 扩展" "$T/out" && ok "未装扩展时不提示" || bad "gemini ext no notice" "-"
-
 # 32b. --model-map auto：读本机 codex 的模型目录推荐映射；读不到时退出码 2；只支持 codex 模板
 mkdir -p "$T/fc"; CAT="$(dirname "$INST")/tests/fixtures/codex-models/catalog.json"
 printf '#!/bin/sh\n[ "$1 $2" = "debug models" ] && cat "%s" && exit 0\nexit 1\n' "$CAT" >"$T/fc/codex"; chmod +x "$T/fc/codex"
@@ -281,8 +241,8 @@ fresh; PATH="$T/fc:$PATH" HOME="$T/h" CODEX_HOME="$T/h/.codex" bash "$INST" --ho
 printf '#!/bin/sh\nexit 1\n' >"$T/fc/codex"
 fresh; PATH="$T/fc:$PATH" HOME="$T/h" CODEX_HOME="$T/h/.codex" bash "$INST" --host codex --with-agents --model-map auto >"$T/out" 2>&1; rc=$?
 [ $rc = 2 ] && [ ! -e "$T/h/.codex/agents" ] && ok "读不到 codex 模型目录时 --model-map auto 退出码 2" || bad "codex map auto missing" "rc=$rc"
-fresh; HOME="$T/h" bash "$INST" --host gemini --with-agents --model-map auto >"$T/out" 2>&1; rc=$?
-[ $rc = 2 ] && ok "--model-map auto 只支持 codex" || bad "map auto gemini" "rc=$rc"
+fresh; HOME="$T/h" bash "$INST" --host opencode --with-agents --model-map auto >"$T/out" 2>&1; rc=$?
+[ $rc = 2 ] && ok "--model-map auto 只支持 codex" || bad "map auto opencode" "rc=$rc"
 
 # 32c. --help：每个参数都出现在说明里，并且每个参数块带例子；参数错误时只提示看 --help，不刷整屏说明
 bash "$INST" --help >"$T/help" 2>&1; rc=$?

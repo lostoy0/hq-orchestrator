@@ -15,7 +15,7 @@ This issue is public. Please review the content once more before posting.
 
 ## 环境 / Environment
 
-- 宿主 / Host: <!-- claude-code / codex / dsh / opencode / cursor / gemini -->
+- 宿主 / Host: <!-- claude-code / codex / dsh / opencode / cursor -->
 - 本地还是云端 / Local or cloud:
 - 插件版本 / Plugin version:
 

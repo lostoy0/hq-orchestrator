@@ -160,6 +160,19 @@ class Delivery(unittest.TestCase):
     def test_heading_but_partial(self):
         self.assertFalse(scale.check_delivery("## 交付\nSTATUS: PARTIAL\nVERIFY: 3 passed\n")["delivered"])
 
+    def test_blockers_block_delivery(self):
+        r = scale.check_delivery("## 交付\nSTATUS: DONE\nVERIFY: 3 passed\nBLOCKERS: 打不开网页原文，只有搜索摘要\n")
+        self.assertFalse(r["delivered"])
+        self.assertEqual(r["reason"], "section_with_blockers")
+        for v in ("none", "无", "<没有就写 none>"):
+            body = "## 交付\nSTATUS: DONE\nVERIFY: 3 passed\nBLOCKERS: %s\n" % v
+            self.assertTrue(scale.check_delivery(body)["delivered"], v)
+        # BLOCKERS ends a multi-line VERIFY block
+        body = "## 交付\nSTATUS: DONE\nVERIFY:\n- pytest 3 passed\nBLOCKERS: none\n- 不应算进 VERIFY\n"
+        r = scale.check_delivery(body)
+        self.assertTrue(r["delivered"])
+        self.assertNotIn("不应算进", r["verify"])
+
     def test_verify_outside_section_does_not_count(self):
         body = "## 交付\nSTATUS: DONE\n## 其他\nVERIFY: 3 passed\n"
         self.assertFalse(scale.check_delivery(body)["delivered"])

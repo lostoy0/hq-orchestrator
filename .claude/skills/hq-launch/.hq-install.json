@@ -1,1 +1,1 @@
-{"name":"hq-launch","version":"0.11.1","source":"/home/user/hq-orchestrator","dir_key":"claude","scope":"project","hosts":["claude"],"installed_at":"2026-11-27T03:12:35Z"}
+{"name":"hq-launch","version":"0.13.0","source":".","dir_key":"claude","scope":"project","hosts":["claude"],"installed_at":"2026-12-05T07:28:41Z"}

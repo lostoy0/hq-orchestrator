@@ -12,7 +12,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 ## 先读
 
-1. 找 hq 技能目录 `<hq>`：本文件同级的 `../hq/`（里面有 `SKILL.md`）；没有就读 `~/.hq/skill-path`；再没有就用 shell 查找：`find ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills ~/.gemini/skills ~/.gemini/extensions/hq-orchestrator/skills .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills .gemini/skills -path '*hq/SKILL.md' 2>/dev/null | head -1`，取其目录。各阶段技能在 `<hq>` 的同级目录（`../hq-research/` 等）。
+1. 找 hq 技能目录 `<hq>`：本文件同级的 `../hq/`（里面有 `SKILL.md`）；没有就读 `~/.hq/skill-path`；再没有就用 shell 查找：`find ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills -path '*hq/SKILL.md' 2>/dev/null | head -1`，取其目录。各阶段技能在 `<hq>` 的同级目录（`../hq-research/` 等）。
 2. 读 `<hq>/SKILL.md`（主流程）和 `<hq>/references/stages/common.md`。各阶段的 `SKILL.md` 等轮到它时再读，不要一开始全部读进来。
 3. 台账头部写 `stage: blueprint`，以及本次要跑的阶段列表。
 
@@ -42,7 +42,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 再按 `--until`、`--skip`、`--from` 定出本次要跑的阶段。**上游阶段一旦重跑，它下游所有已存在的阶段都要跟着对齐**（上游版本变了，下游会变成 `stale`）。
 
-开始前给用户发一条通知（不等确认，PLAYBOOK `autonomy: confirm-plan` 时才等）：每个阶段的状态、本次跑哪些、为什么跳过哪些、预计子任务数和大致花费；超过 `budget_usd` 时按 hq 停止条件 2 先问。
+开始前给用户发一条通知（不等确认，PLAYBOOK `autonomy: confirm-plan` 时才等）：每个阶段的状态、本次跑哪些、为什么跳过哪些、预计子任务数和大致花费、hq 能力预检发现的缺口（联网、Playwright、账号等，覆盖要跑的全部阶段，格式见 `<hq>/references/blockers.md` 第 5 节；能自助补救的同时发起审批）；超过 `budget_usd` 时按 hq 停止条件 2 先问。
 
 ## 2. 顺序与并行
 

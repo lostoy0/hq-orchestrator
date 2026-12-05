@@ -12,7 +12,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 ## 先读
 
-1. 找 hq 技能目录 `<hq>`：本文件同级的 `../hq/`（里面有 `SKILL.md`）；没有就读 `~/.hq/skill-path`；再没有就用 shell 查找：`find ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills ~/.gemini/skills ~/.gemini/extensions/hq-orchestrator/skills .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills .gemini/skills -path '*hq/SKILL.md' 2>/dev/null | head -1`，取其目录。
+1. 找 hq 技能目录 `<hq>`：本文件同级的 `../hq/`（里面有 `SKILL.md`）；没有就读 `~/.hq/skill-path`；再没有就用 shell 查找：`find ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills -path '*hq/SKILL.md' 2>/dev/null | head -1`，取其目录。
 2. 读 `<hq>/SKILL.md`（主流程：本次运行按它执行）、`<hq>/references/stages/common.md`（阶段通用规则）、`<hq>/references/roles/designer.md`，以及本文件同级的 `prototype-schema.md`（原型清单格式）、`template-design-system.md`、`template-screens.md`，浏览一遍 `prototype-starter/`（原型起步套件）。
 3. 台账头部写 `stage: design`。
 
@@ -59,7 +59,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 - 产品小（页面少于约 6 个）时，g4、g5 合成一个任务。
 - 接管的外来格式原型（普通 .html 文件、自带状态切换，没有 `manifest.js`）：g6 照样跑这两个脚本，它们自动进入外来格式模式，只查通用基线（本地链接、外部资源、报错、失败请求、页内 `#` 路由、页面文字里的 `[object Object]`/`undefined`/`NaN`）；不带脚本的走查只是冒烟，不登录、不切状态和角色。原型自己的状态、角色和流程写成 `--script` 项目脚本存在 `.hq/` 下，格式见 `prototype-schema.md` 的“外来格式原型”。
-- 没有 Playwright（`prototype-walk.mjs` 退出码 3）时，g6 只跑静态检查，g7 改为在宿主的浏览器工具里手动打开主要页面截图；都做不到时在评审记录里写明“未自动走查”。
+- 没有 Playwright（`prototype-walk.mjs` 退出码 3）是能力缺口（`tool`），按 `<hq>/references/blockers.md` 处理：先在当前会话安装（有权限、包源可达时）或用宿主文档第 6 节的补救（放行下载主机、连接用户电脑、本地会话交接）；补救期间 g6 先跑静态检查，g7 可在宿主的浏览器工具里打开主要页面截图作为替代，但这只是部分验证（完成标准 2 未满足）。都做不到时告诉用户补救选项，用户明确接受后才在评审记录和汇报里写“未自动走查（用户同意）”交付，不能悄悄以静态检查代替。
 - 带 `--figma` 且连了 Figma 时，g9 之后把截图按流程顺序推送到一个新的 Figma 文件（按 Figma 技能的要求先建会话），文件链接写进汇报。
 
 ## 3. 设计规则（写进 g3、g5、g7 的说明）
@@ -90,7 +90,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 ## 4. 完成标准（自检和评审都按这个清单）
 
 1. `prototype-check.py`（带 `--prd`）没有错误；每条警告都已改掉，或在“假设与待确认”里写明理由。
-2. `prototype-walk.mjs` 全部通过：每页每种状态都能打开、没有控制台报错，每条流程从头走到尾；截图在 `design/screens/`。没有 Playwright 时写明替代的检查方式。
+2. `prototype-walk.mjs` 全部通过：每页每种状态都能打开、没有控制台报错，每条流程从头走到尾；截图在 `design/screens/`。没有 Playwright 时按 `blockers.md` 先补救；用户明确接受降级后，写明替代的检查方式和“未自动走查（用户同意）”。
 3. 每个有界面的 P0、P1 功能都有页面；每个 P0 功能都有流程覆盖；注册登录等基础流程（需求里有的）能走通。
 4. 每页的空、加载、错误、无权限、首次使用状态要么做了且像样，要么在 `na` 里写了原因。
 5. 演示账号覆盖所有角色和关键状态；模拟数据像真的，覆盖边界。

@@ -428,7 +428,7 @@ OTHER_FIELD_RE = re.compile(
     r"\s*(?:\*\*|__)?\s*[:：]")
 # a VERIFY continuation line is a list item or a command line, never prose
 CONT_RE = re.compile(r"^(?:[-*+•$`]|\d+[.)．])")
-FIELD_RE = re.compile(r"^(?:[-*+]\s+)?(?:\*\*|__)?\s*(STATUS|VERIFY)\s*(?:\*\*|__)?\s*[:：]\s*(?:\*\*|__)?\s*(.*)$", re.I)
+FIELD_RE = re.compile(r"^(?:[-*+]\s+)?(?:\*\*|__)?\s*(STATUS|VERIFY|BLOCKERS)\s*(?:\*\*|__)?\s*[:：]\s*(?:\*\*|__)?\s*(.*)$", re.I)
 PLACEHOLDER = re.compile(
     r"^(none|n/?a|na|null|nil|无|暂无|没有|待补|待补记|待补充|待定|待验证|未验证|未运行|未跑|没跑|稍后|稍后补|"
     r"tbd|todo|pending|not run|not yet run|not yet|not verified|unverified|-+|—+|…+|\.{2,}|\?+|？+)?$", re.I)
@@ -476,7 +476,7 @@ def check_delivery(text):
     if not heads:
         return {"delivered": False, "reason": "no_delivery_section"}
     i, level = heads[-1]
-    status = verify = None
+    status = verify = blockers = None
     in_verify = False  # VERIFY's result may continue on the following lines (a list of commands and output)
     for l in lines[i + 1:]:
         if l is None:
@@ -502,6 +502,8 @@ def check_delivery(text):
         key, val = m.group(1).upper(), m.group(2).strip().strip("*_ ").strip()
         if key == "STATUS" and status is None:
             status = val
+        elif key == "BLOCKERS" and blockers is None:
+            blockers = val
         elif key == "VERIFY" and verify is None:
             verify = val
             in_verify = not val  # only an empty same-line value collects the lines below
@@ -510,6 +512,9 @@ def check_delivery(text):
         return {"delivered": False, "reason": "section_status_not_done", "status": status}
     if verify is None or is_placeholder(verify):
         return {"delivered": False, "reason": "section_without_verify", "status": status}
+    if blockers is not None and not is_placeholder(blockers):
+        # a capability gap means the result must not flow downstream (references/blockers.md section 4)
+        return {"delivered": False, "reason": "section_with_blockers", "status": status, "blockers": blockers}
     return {"delivered": True, "reason": "section", "status": status, "verify": verify}
 
 

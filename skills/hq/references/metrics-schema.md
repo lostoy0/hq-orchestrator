@@ -30,7 +30,7 @@
 | tier_score | 整数 0–10 | 难度评估总分 | 难度评估时 |
 | tier | `T0`–`T4` | 最终使用的档位 | 难度评估时；升降档后更新为最终值 |
 | plan_tier | `T0`–`T4`（可选，v0.6.0 起） | 按计划清单执行时，清单里预估的档位（`/hq-plan` 打分）；不是按计划执行的任务省略 | 规划完成时 |
-| host | `claude-code`/`codex`/`dsh`/`opencode`/`cursor`/`gemini`/`other`（可选） | 主会话所在宿主 | 派发时 |
+| host | `claude-code`/`codex`/`dsh`/`opencode`/`cursor`/`other`（可选） | 主会话所在宿主 | 派发时 |
 | model | 字符串 | 最终使用的模型；跨厂商（非宿主自带模型）写成 `<cli>:<模型名>`，如 `codex:<模型名>` | 派发时（升降档后更新） |
 | effort | 字符串 | 思考深度（low/medium/high/xhigh…） | 派发时（升降档后更新） |
 | channel | `A`/`B`/`C`/`D`/`W`/`main` | 派发通道。`W` 是 CLI 子进程 worker（`cli-worker.sh`）；`main` 表示主会话自己做（含降级模式） | 派发时 |
@@ -62,7 +62,7 @@
 | resplit / resplit_from | 布尔 / 字符串（可选） | 本片是否被再拆；由哪片拆出来 | 再拆时 |
 | test_scope / test_min | `related`/`full`、数字（可选） | 子会话的测试范围（关联 / 全量）和测试耗时 | 交付后 |
 | rework_rounds | 整数（可选） | 返工轮数（修复后复测、同一问题反复出现、被退回） | 交付后 |
-| flags | 字符串数组（可选，v0.11.0 起） | 规则标记，用于按规则分组复盘：`bias:+1(tier)`、`bias:+1(effort)`（规则 9 上调）、`downgrade:user_allowed(-N)`（规则 11 授权降档）、`rate_limited`、`assist_unavailable:<原因>`、`assist_auto_models`、`billing:<计费方>`、`effort_env:<值>`、`tier:not-applied`。旧数据写在 notes 里的同样识别（`bias:+1(cost_low)` 视为 `bias:+1(tier)`） | 发生时追加 |
+| flags | 字符串数组（可选，v0.11.0 起） | 规则标记，用于按规则分组复盘：`bias:+1(tier)`、`bias:+1(effort)`（规则 9 上调）、`downgrade:user_allowed(-N)`（规则 11 授权降档）、`rate_limited`、`assist_unavailable:<原因>`、`assist_auto_models`、`billing:<计费方>`、`effort_env:<值>`、`tier:not-applied`、`escalation:noop`（高一档与当前档配置相同，升档无效，v0.12.0 起）。旧数据写在 notes 里的同样识别（`bias:+1(cost_low)` 视为 `bias:+1(tier)`） | 发生时追加 |
 | score | `{scope,ambiguity,context,risk,verify}`（可选，v0.12.0 起） | 难度评估 5 维打分（`calibration.md` “5 维打分”表），每项整数 0–2。用来检验哪一维打偏了；拿不到的维度写 null | 难度评估时 |
 | independent_review | `{ran,trigger,findings,major}`（可选，v0.12.0 起） | 独立审核：`ran` 布尔（本任务是否实际做了独立审核；触发了但没做写 false）；`trigger` 取 `high`（high 级）/`tier`（T3 及以上）/`lines`（改动超过约 300 行）/`assist_lines`（辅助执行者产出超过约 150 行）/`other`；`findings` 审核发现的问题数，`major` 其中 major 数（整数）。没触发独立审核的任务省略整个字段 | 审核时 |
 | review_wait_min | 数字（可选，v0.12.0 起） | 子会话交付到主会话开始审核的分钟数（不含在 `actual_min` 里）；用来判断巡检间隔是否偏长 | 开始审核时 |
@@ -84,7 +84,7 @@
 | type | `"run"` | 记录类型 |
 | run_id | 字符串 | run id，与文件名一致 |
 | project | 字符串 | 项目名 |
-| host | `claude-code`/`codex`/`dsh`/`opencode`/`cursor`/`gemini`/`other`（可选） | 主会话所在宿主 |
+| host | `claude-code`/`codex`/`dsh`/`opencode`/`cursor`/`other`（可选） | 主会话所在宿主 |
 | goal | 字符串 | 用户目标 |
 | started_at / ended_at | ISO8601 字符串 | 开始 / 结束时间 |
 | wall_min | 数字 | 总耗时（墙钟分钟） |
@@ -103,12 +103,14 @@
 | concurrency_limit / target_shard_min | 整数 / 数字（可选，v0.11.0 起） | 本次的并发上限、分片目标时长；用于并发利用率和片数建议 |
 | reserved_slots / max_overhead_ratio | 整数 / 数字（可选） | 片数建议用：为再拆、公共文件修复等预留的并发槽数（没有时 0），子会话固定开销占一片时长的上限（没有时 0.3；可以是 0）。与 `scale.py shards` 的同名参数一致 |
 | assist_disabled | `[{profile,reason}]`（可选，v0.5.1 起） | 本次被停用（熔断）的辅助执行者及原因（`unavailable:<原因>` / `consecutive_failures` / `max_failures` / `same_as_host`）；没有就省略 |
+| capability_gaps | `[{kind, task_id, remedy, resolved_by, degraded, user_accepted}]`（可选，v0.12.0 起；格式版本仍是 v1） | 能力缺口：会话缺联网、缺密钥、要用户电脑、要购买等，每个缺口一项；没有缺口可省略或写 `[]`（写 `[]` 表示“本次检查过、没有缺口”）。主会话发现缺口、告知用户并给出补救方案时登记，解决或降级交付后回填 `resolved_by`/`degraded`/`user_accepted`。<br>`kind`：`network`（含“能搜不能打开原文”）/`credential`（缺密钥）/`local`（需要用户电脑上的东西：本地文件、已登录浏览器、真机、GUI）/`purchase`（需要账号或付费）/`tool`（工具或依赖缺失）/`permission`（操作被权限检查拒绝）/`host`（宿主能力缺失：无子代理、无联网工具）；其他值归 `other`。<br>`task_id`：受影响的任务 id，可为 null（影响整批）。<br>`remedy`：实际采用（或推荐、尚未执行）的补救：`env_change`（改环境设置）/`credential`（提供密钥）/`attach_local`（连接用户电脑）/`handoff_local`（交接给本地会话）/`purchase`/`install`/`permission_change`/`degrade`（降级）/`none`；其他值归 `other`。<br>`resolved_by`：`self`（当前会话自助发起的审批被批准）/`user`（用户自己操作：改设置、购买、提供密钥）/`local_session`（交接给本地会话完成）/`degraded`（降级交付）/`unresolved`（没解决）；其他值归 `other`，缺失按 `unresolved`。<br>`degraded`：布尔，有没有按降级方式交付产物（如只靠搜索摘要、`--offline`、跳过某项检查）。<br>`user_accepted`：布尔，降级是否经用户明确同意。`degraded` 为 true 且 `user_accepted` 不为 true，就是“未经同意的降级交付”（违反能力缺口协议）。不要把原始报错、密钥、路径等自由文本写进这个字段，它会进汇总和导出 |
 | stage / stage_mode / review_rounds / review_findings / open_assumptions（可选，v0.6.0 起） | 见 `stages/common.md` 第 8 节 | 阶段技能（如 `/hq-plan`）的运行：阶段名、模式、评审轮数、各级意见数、交给用户的待确认条数。`metrics.py` 目前不汇总 |
 
 示例：
 
 ```json
 {"type":"run","run_id":"20260101-a","project":"hq-orchestrator","goal":"增加指标汇总","started_at":"2026-01-01T10:00:00Z","ended_at":"2026-01-01T11:00:00Z","wall_min":60,"critical_path_min":40,"tasks":5,"max_concurrency":3,"throttle_events":1,"autonomy_stops":1,"decisions":2,"integration_pass":true,"host":"claude-code","plugin_version_at_start":"0.3.0","plugin_version":"0.3.0"}
+{"type":"run","run_id":"20260102-b","project":"hq-orchestrator","goal":"调研并写报告","tasks":2,"integration_pass":true,"capability_gaps":[{"kind":"network","task_id":"t1","remedy":"env_change","resolved_by":"user","degraded":false,"user_accepted":null},{"kind":"credential","task_id":"t2","remedy":"degrade","resolved_by":"degraded","degraded":true,"user_accepted":true}]}
 ```
 
 ## merge 记录（v0.11.0 起）
@@ -189,6 +191,8 @@
 - **3i 按打分维度**：每个维度（scope/ambiguity/context/risk/verify）的每个取值（0/1/2）的 n、一次通过率、升档率（各带 95% 区间）。信号：某维度某取值 n ≥ 5 且升档率比该维度其他取值（合并计算）高 30 个百分点以上 → “维度 X=v 的任务升档率偏高，打分可能低估了这一维”。该维度没有其他取值的记录时不判断。JSON：`by_score`（`{维度: [{value, n, first_pass_*, escalation_*}]}`，没数据是 `{}`）。
 - **6d 独立审核**：只统计 `ran` 为 true 的任务，按 `trigger` 分组（不在枚举内的算 `other`）：触发次数、有发现（`findings` > 0）的次数和比例、发现总数、其中 major 数；标题里另注 `ran` 为 false 的记录数。信号：某 trigger n ≥ 5 且有发现比例 < 10% → “这一触发条件几乎发现不了问题，可考虑放宽”。JSON：`independent_review`（`ran`、`not_run`、`by_trigger`，没数据是 `{}`）。
 - **审核等待**：每个 run 里有效 `review_wait_min` 的个数、中位数、最大值，写进效率表（4 节）的“审核等待中位数/最大”两列（有任一 run 有数据时才出这两列；JSON 在 `efficiency[*]` 的 `wait_n`/`wait_median`/`wait_max`）。信号：某 run n ≥ 3 且中位数 > 15 分钟 → “交付后平均 X 分钟才审核，巡检间隔偏长”。
+- **6f 能力缺口**（run 记录的 `capability_gaps`；没有任何 run 带这个字段时不出这一节，JSON `capability_gaps` 为 `{}`，旧数据报告不变）：只统计 run 记录里是列表的 `capability_gaps`；不是列表的整个忽略，列表里不是对象的项跳过，`degraded`/`user_accepted` 只有布尔 `true` 才算真（字符串 `"true"`、数字 1 按缺省），枚举值不在取值表内（含非字符串）归 `other`，`resolved_by` 缺失归 `unresolved`、`kind`/`remedy` 缺失归 `other`。写了 `[]` 的 run 算“记录了该字段”（计入 `n`），但没有缺口。节标题给出记录了该字段的 run 数、有缺口的 run 数、缺口总数、未解决数；表按 kind 一行：缺口数 | 补救方式分布 | 解决方式分布 | 降级交付 | 其中未经同意；表后逐项列出未经同意的降级交付（`[run_id/task_id] kind`）。JSON `capability_gaps`：`n`（记录了该字段的 run 数）、`total`（缺口数）、`runs_with_gaps`、`by_kind`/`by_remedy`/`by_resolved_by`（封闭枚举各取值的计数，0 也列出）、`degraded`（降级交付数）、`degraded_unapproved`（`degraded` 为真且 `user_accepted` 不为真的个数）、`unresolved`（`resolved_by` 为 `unresolved` 或缺失）、`unapproved_items`（`run_id`/`task_id`/`kind`）、`kinds`（md 表的数据：每个 kind 的 `total`/`by_remedy`/`by_resolved_by`/`degraded`/`degraded_unapproved`）。
+  - **信号**：`degraded_unapproved` ≥ 1 时给出一条“出现未经用户同意的降级交付 N 次（run/task 列表）：应按能力缺口协议先告诉用户并给补救选项”，`n` 是未经同意的个数。这是规则违反，不是统计估计：不设样本量门槛，`confidence` 固定为 `"strong"`（没有 `ci`、不会标“弱”），复盘时直接当作高优先级问题。`unresolved` 占比不出信号，只在表里供复盘参考。
 
 ## CHANGELOG 验收判定（`metrics.py --check-changelog CHANGELOG.md`）
 
@@ -201,6 +205,7 @@
 - **路径**是 `metrics.py --format json` 报告里的字段，用点连接：`quality.overall.rework_rate`。列表用 `[字段=值]` 选一项（`by_tier[key=T2].first_pass_rate`、`efficiency[run_id=r2].speedup`），或用 `[*]` 配合聚合函数 `median`/`mean`/`max`/`min`/`sum`（`median(scale_out[*].straggler_ratio)`）。
 - **比较**：`<=`、`>=`、`<`、`>`、`==`、`!=`，都带 1e-9 容差（`sum(c[*].x) <= 0.3` 在 0.1 + 0.2 = 0.30000000000000004 时判达到；`<`、`>` 恰好等于时判未达到）。
 - **样本 n**：按读的字段取对应的有值数——`ratio_median` → `ratio_n`，`avg_cost_usd`/`cost_per_est_min` → `cost_n`，`avg_tokens` → `tokens_n`，`low_norm_ratio_median` → `low_norm_ratio_n`，`low_first_pass_rate` → `low_n`，`unit_est_*_median` → `unit_est_n`，`wait_median`/`wait_max` → `wait_n`，`acceptance_rate` → `offered`；其他字段取所在对象的 `n`，再依次 `tasks`、`shards`、`offered`；所在对象都没有（如 `adjust.escalated`）时用 `overview.tasks`。聚合时 n 是有值的项数。默认至少 3。
+  - **能力缺口**（v0.12.0 起）：`capability_gaps.total`、`.runs_with_gaps`、`.degraded`、`.degraded_unapproved`、`.unresolved` 的样本 n 是 `capability_gaps.n`，即记录了 `capability_gaps` 字段（含 `[]`）的 run 数，不是任务数——没有写这个字段的 run 说明不了“没有缺口”。如 `capability_gaps.degraded_unapproved <= 0` 在 n ≥ 3（可用 `n>=` 调整）时才判定。所有 run 都没有这个字段时 `capability_gaps` 是 `{}`，取不到值，判“样本不足”（不会误判“达到”）。`by_kind.<kind>` 之类的子表路径没有自己的 n，按上面的规则回退到 `overview.tasks`，不建议用来验收。
 - **since**：只用这个插件版本及以后的 run 计算；条目在 `## vX.Y.Z`（或 `## [X.Y.Z]`）下时默认就是这个版本，在“未发布”下（或在第一个 `## ` 之前、在解析不出版本的标题下）要写明即将发布的版本号，没写的判“无法解析”。since/before 解析不出 X.Y.Z 时也判“无法解析”，不会退回用全部数据。
 - **解析**：` ``` `/`~~~` 代码块里的内容（包括其中的 `##`、`###`）忽略。状态行取开头的“待验证 / 已验证 / 已撤回”（`**待验证**`、`待验证，自测通过`、`待验证（…）` 都算待验证）。验收判定可以写成多行，续行一直收到下一个 `- **`、标题或空行。判定文字以“不适用”开头时没有表达式；否则只把能解析或含比较符号的反引号片段当表达式（`` `scale.py shards` `` 这类提及忽略），一个都没有时全部当表达式（判“无法解析”）。
 - 只判定状态为“待验证”的条目。每条判定给出“达到 / 未达到 / 样本不足 / 无法解析”，整条：任一未达到（或质量护栏触发）→ 未达到；否则任一无法解析 → 无法解析；全部达到 → 达到；否则样本不足。
@@ -210,11 +215,12 @@
 
 - **保存**：`scripts/runs-persist.sh save branch` 把 `.hq/runs/*.jsonl` 原样写到专用分支 `hq/runs` 的 `runs/` 下（只追加，每次运行一个文件，多个会话同时写不冲突）；`fetch` 取回到 `.hq/runs-archive/`。同一次运行在几个目录里都有时，`metrics.py` 按 `run_id`+`task_id`（merge 记录按上面“通用规则”的口径）去重。
 - **脱敏导出**：`metrics.py <目录…> --export-anon [--raw]` 先把每条记录按白名单裁剪，再汇总：
-  - 保留：task 的 `kind`、`risk`、`tier`、`plan_tier`、`host`、`channel`、`verify_level`、`review_outcome`（不在取值表内的写 `other`），`model`（只保留已知厂商或模型族前缀的形状，如 `claude-`、`gpt-`、`gemini-`、`deepseek`、`kimi`、`haiku`/`sonnet`/`opus`、`codex`，可带 `<cli>:` 前缀；含 24 位以上连续字母数字的写 `other`；其他写 `other`）、`assist`（只保留 codex/kimi/claude/opencode/gemini/cursor，其他写 `other`），`effort`（只允许 minimal/low/medium/high/xhigh/max/none，否则写 `other`），`task_type`、`test_scope`、`shard_group`（只留有没有），各数字字段、布尔字段，`issues` 的三个计数和 `severity_max`，`tier_changes` 的 `from`/`to`；run 的 `host`、各数字和布尔字段、`plugin_version`、`plugin_version_at_start`（规范化成 X.Y.Z，后缀丢弃，解析不出写 `other`）；merge 的计数、数字和布尔字段。`verify_pass` 为 `"partial"` 时原样保留。枚举字段的值不是字符串（列表、对象）时一律写 `other`（或 null），不会让导出失败。
-  - `flags`（含从 notes 识别出的）只保留已知规则标记：`bias:+1(tier)`、`bias:+1(effort)`、`downgrade:user_allowed(-N)`（N 最多两位）、`rate_limited`、`assist_auto_models`、`tier:not-applied`；带后缀的三种只保留白名单后缀，其他后缀压成 `<前缀>:other`：`billing:` deepseek/kimi/moonshot/codex/openai/anthropic/claude/gemini/other，`effort_env:` minimal/low/medium/high/xhigh/max，`assist_unavailable:` rate_limited/cli_missing/cli_unavailable/no_key/missing_key/auth/quota/timeout/network/same_as_host/other。其他写法丢弃。
+  - 保留：task 的 `kind`、`risk`、`tier`、`plan_tier`、`host`、`channel`、`verify_level`、`review_outcome`（不在取值表内的写 `other`），`model`（只保留已知厂商或模型族前缀的形状，如 `claude-`、`gpt-`、`gemini-`、`deepseek`、`kimi`、`haiku`/`sonnet`/`opus`、`codex`，可带 `<cli>:` 前缀；含 24 位以上连续字母数字的写 `other`；其他写 `other`）、`assist`（只保留 codex/kimi/claude/opencode/cursor/dsh，其他写 `other`），`effort`（只允许 minimal/low/medium/high/xhigh/max/none，否则写 `other`），`task_type`、`test_scope`、`shard_group`（只留有没有），各数字字段、布尔字段，`issues` 的三个计数和 `severity_max`，`tier_changes` 的 `from`/`to`；run 的 `host`、各数字和布尔字段、`plugin_version`、`plugin_version_at_start`（规范化成 X.Y.Z，后缀丢弃，解析不出写 `other`）；merge 的计数、数字和布尔字段。`verify_pass` 为 `"partial"` 时原样保留。枚举字段的值不是字符串（列表、对象）时一律写 `other`（或 null），不会让导出失败。
+  - `flags`（含从 notes 识别出的）只保留已知规则标记：`bias:+1(tier)`、`bias:+1(effort)`、`downgrade:user_allowed(-N)`（N 最多两位）、`rate_limited`、`assist_auto_models`、`tier:not-applied`、`escalation:noop`；带后缀的三种只保留白名单后缀，其他后缀压成 `<前缀>:other`：`billing:` deepseek/kimi/moonshot/codex/openai/anthropic/claude/gemini/other，`effort_env:` minimal/low/medium/high/xhigh/max，`assist_unavailable:` rate_limited/cli_missing/cli_unavailable/no_key/missing_key/auth/quota/timeout/network/same_as_host/other。其他写法丢弃。
   - `found_issues` 每项只保留 `severity`（`minor`/`major`，其他写 `other`）和 `origin_task_id`（换成本 run 内的序号；不在本 run 或指向审核任务自己的写 null），即只剩严重程度和个数。
   - `followups` 只保留计数：每项变成 `{"fixed_in": "fixed"}` 或 `{"fixed_in": null}`，`desc` 和原 `fixed_in` 文本丢弃。
   - `score` 每一维只保留整数 0/1/2（其他写 null）；`independent_review` 只保留 `ran`（布尔）、`trigger`（枚举，不在内的写 `other`）、`findings`、`major`（数字）；`review_wait_min` 按数字字段保留。
+  - `capability_gaps`（run 记录）每项只保留 `kind`、`remedy`、`resolved_by`（都按上面的封闭枚举，不在内的、非字符串的写 `other`，缺失为 null）、`degraded`、`user_accepted`（只留布尔，其他为 null），`task_id` 换成本 run 内的序号（与 task 记录的序号一致；不在本 run 或不是字符串的写 null）；不是列表的字段不导出，列表里不是对象的项丢弃，其他键和所有自由文本一律丢弃。
   - 改写：`run_id` 换成哈希（`r-` + 10 位），`task_id` 换成本 run 内的序号，`started_at`/`ended_at` 只留日期，`verify_evidence` 只留“有没有”（`[redacted]` 或空）。
   - 删除：`title`、`project`、`goal`、`notes`、`drift_note`、`tier_changes.reason`、merge 的 `shards`（只留个数）/`reasons`/`culprits`/`conflicts`，和所有未知字段；旧数据里的 monitor 记录不导出。
   - 与原始数据的差异：导出里没有 `project`，所以汇总里的常驻推荐（`recommendations`）可能把不同项目、序号相邻的批次配成前后批；按项目看推荐采纳率要用原始数据。

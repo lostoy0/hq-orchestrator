@@ -62,7 +62,7 @@ node <hq 技能目录>/scripts/prototype-walk.mjs design/prototype --out design/
 ```
 
 - `prototype-check.py`（只读，只要 Python）：清单格式、文件存在、状态区块齐全、本地链接都能打开、页面都能从入口走到、流程引用的页面和 testid 存在、没有引用外部网络资源、页面里没写死颜色；带 `--prd` 时检查每个有界面的 P0/P1 功能都有页面、P0 功能都有流程覆盖。
-- `prototype-walk.mjs`（需要 Node 和 Playwright）：启动本地服务，逐页逐状态打开并截图到 `--out`，记录控制台报错，按 `flows` 逐步执行。退出码 0 = 全部通过，1 = 有失败，2 = 参数错误或清单、脚本读不了，3 = 没有 Playwright（跳过走查，在评审记录里写明）。
+- `prototype-walk.mjs`（需要 Node 和 Playwright）：启动本地服务，逐页逐状态打开并截图到 `--out`，记录控制台报错，按 `flows` 逐步执行。退出码 0 = 全部通过，1 = 有失败，2 = 参数错误或清单、脚本读不了，3 = 没有 Playwright（能力缺口，按本目录 `SKILL.md` 和 hq 的 `references/blockers.md` 先补救；用户明确接受降级后才在评审记录里写“未自动走查（用户同意）”）。
 
 ## 外来格式原型
 

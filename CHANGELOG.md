@@ -20,7 +20,84 @@
 
 ---
 
-## 未发布
+## v0.13.0（2026-12-05）
+
+### 不再支持 Gemini CLI
+- **改动**：
+  - 删除：宿主文档 `skills/hq/references/hosts/gemini.md`、W 通道后端 `backends/gemini.sh` 与假 CLI、子代理模板 `adapters/gemini/`、扩展清单 `gemini-extension.json`、扩展命令 `commands/*.toml`。
+  - `install.sh`：去掉 `gemini` 宿主（登记表、技能目录、子代理目录、检测、帮助、卸载提示）；`--host gemini` 报错并说明已移除。`cli-worker.sh --cli gemini` 不再可用。
+  - `SKILL.md` 宿主识别、W 通道 CLI 名单、`worker_clis`；`runtimes.md`、`calibration.md`、`hosts/generic.md`、`metrics-schema.md`、`playbook-template.md`；9 个技能的 find 路径去掉 `~/.gemini/skills`、`~/.gemini/extensions/...`、`.gemini/skills`。
+  - `assist-config.py`、`metrics.py`：CLI 和宿主名单去掉 gemini（旧数据里的 `host: gemini` 导出时记为 `other`）。`gemini-` 开头的模型名照常识别（经 OpenCode 等仍可能用到 Gemini 模型）。
+  - README（中英）、CONTRIBUTING、SECURITY、`.claude-plugin/` 描述与关键词同步；`docs/design-*.md` 加说明，正文保留作设计记录。
+  - 同期曾短暂加入 Antigravity（`agy`）支持（71dfc2d..5c68b66），按用户决定整体撤回（f4943f0），未发布。
+- **原因/假设**：用户决定不再支持 Gemini CLI（已由 Antigravity 取代，用户本机已删除），也不支持 Antigravity。去掉没有实机验证、无人使用的宿主，减少维护面和文档噪音。
+- **验收指标**：`grep -rni gemini` 只剩模型名、历史记录和设计记录；全部测试通过。
+- **验收判定**：不适用：移除功能，人工核对
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+### 升档无效时换方案；`max` 例外收紧；dsh 后端显式 `--env-file` 优先
+- **改动**：
+  - `calibration.md` 规则 5 新增“升档无效时”：高一档与当前档模型和深度完全相同（如 dsh 的 T3、T4）或已是 T4 时，不新开同配置会话重试，改为先调研或拆小、交给已授权的更强跨厂商模型，或列为卡住项；`flags` 记 `escalation:noop`（`metrics-schema.md`、脱敏导出白名单同步）。`SKILL.md` 第 7 步“卡住”一句指向这条；`hosts/dsh.md` 档位说明补一句。
+  - `max` 例外收紧：宿主文档档位表里的 `max` 必须注明是用户的决定和日期才算用户已要求（`SKILL.md` 红线第 7 条、`calibration.md`）。
+  - `backends/dsh.sh`：给了 `--env-file` 时改用新的 `backends/dsh-envfile.patch.yml`，不打开凭据存储，以 env 文件里的密钥为准；没给时照旧用桌面端保存的密钥。`hosts/dsh.md` 第 4 节同步；`tests/test_cli_worker.sh` 加 1 项。
+- **原因/假设**：审核 dsh 改动时发现三点：dsh 上 T3、T4 配置相同，“升一档”只是重复同一次尝试；`max` 例外对所有宿主生效，只要宿主文档写了 `max` 就算数，口子偏大；dsh 后端打开凭据存储后，桌面端保存的密钥会压过辅助执行者显式配置的 `env_file`，计费可能落到错误的账户。按“显式配置优先于隐式配置”“升档要真的换能力”的原则修正。预期：dsh 上不再出现同配置重试；`max` 只出现在注明用户决定的档位；配了 `env_file` 的 dsh worker 用的就是那把密钥。
+- **验收指标**：`escalation:noop` 的任务之后没有同配置的重试（人工核对台账）；`max` 只出现在宿主文档注明用户决定的档位上。
+- **验收判定**：不适用：规则修正，样本不足前人工核对
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+### dsh 档位表改深度；`max` 红线加“宿主档位表”例外
+- **改动**：
+  - `references/hosts/dsh.md` 第 3 节档位表：T1 low→high，T2 medium→high，T3 medium→max，T4 high→max（用户决定）。DeepSeek 适配器没有 `medium`；表下补说明：`list_subagent_models` 不支持 `max` 时，T3、T4 退回 `high`。
+  - `SKILL.md` 红线第 7 条、`calibration.md` 档位表说明：`max` 仍只在用户明确要求时用。例外：宿主文档第 3 节档位表里明确写了 `max` 的档位，视为用户已要求。PLAYBOOK“选档偏好”由 hq 自己写入，不算。
+- **原因/假设**：原表的 `medium` 在 DeepSeek 上不可用（传了报 `UNSUPPORTED_REASONING_EFFORT`）。用户希望 dsh 宿主上 T1 起用 `high`、T3/T4 用 `max`，DeepSeek 成本低（`cost_weight: low`），宁可一次做对。原红线会让模型不敢照表用 `max`，所以加例外；例外只认宿主文档，避免 hq 自己写进 PLAYBOOK 就绕过红线。预期：dsh 宿主上 T1–T4 的一次通过率上升，单任务 tokens 上升但总返工下降。
+- **验收指标**：dsh 宿主的 run 中，T1–T4 task 的一次通过率高于改动前同档位（样本各 ≥ 5）；`max` 只出现在 host 为 `dsh` 的 T3/T4 task 上（人工核对台账）。
+- **验收判定**：不适用：样本不足前人工核对
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+### W 通道新增 dsh 后端（`cli-worker.sh --cli dsh`）
+- **改动**：
+  - 新增 `skills/hq/scripts/backends/dsh.sh` 和 `backends/dsh.patch.yml`：底层是 `dsh headless --json --permission-mode <档> --approval-policy never -`。headless 没有 `--model` 参数，后端用 `--patch` 覆盖 `agent-default-model`，`--model` 可写 `<provider>/<model>`。思考深度只接受 `off`/`low`/`high`/`max`，`medium` 按 `high` 跑并记入 notes。覆盖层同时打开凭据存储，桌面端保存的密钥可以直接用。`workspace-write` 由 cli-worker 在沙箱外代提交；不用 `--add-dir <.git>`，避免放开钩子。用量把每步 `status.usage` 相加（input + output + cache_write）。PATH 里没有 `dsh` 时，依次用 `HQ_DSH_BIN` 和 macOS 桌面版自带的 CLI。
+  - `tests/fixtures/fake-cli/dsh` 和 `tests/test_cli_worker.sh` 新增 10 项断言：参数、模型传递、用量、深度映射、沙箱闸门、代提交、失败。
+  - `assist-config.py` 的 `KNOWN_CLIS`、`metrics.py` 的 `ASSIST_NAMES` 加上 `dsh`。
+  - 同步 `references/runtimes.md` W 节（接口和映射表）、`SKILL.md`、`README.md`/`README.en.md`、`hosts/dsh.md` 第 3 节深度说明、第 4 节 W 通道、第 5 节第 4、5 项。
+- **原因/假设**：dsh 宿主之前没有 W 通道，要真正进程隔离时只能借用 codex、claude（跨厂商，需授权）。dsh 的 `workspace-write` 是系统级文件沙箱，比 opencode、cursor 的“全自动批准”更安全。预期：dsh 宿主（或开了 `worker_clis` 的其他宿主）能用 DeepSeek 模型跑隔离 worker，用量能自动记账，不再填 null。
+- **验收指标**：`channel` 为 `W` 且 model 以 `dsh:` 开头的 task，tokens 非 null 的比例 ≥ 0.9，且一次通过率不低于同档位 A 通道 task（人工核对台账，样本 ≥ 5）。
+- **验收判定**：不适用：样本不足前人工核对
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+### 宿主文档第 6 节“能力缺口补救”在真实 CLI 上核实（codex、opencode、gemini、dsh）
+- **改动**：
+  - `references/hosts/codex.md` 第 6 节（codex-cli 0.172.0 实测）：确认 workspace-write 沙箱默认不联网（连本机代理也被挡），`sandbox_workspace_write.network_access = true` 能放行，补只对单次运行生效的 `-c sandbox_workspace_write.network_access=true`；去掉不存在的 `env_file`，改为环境变量（实测会传进沙箱）和 `codex login`/`--with-api-key`；权限放行补会话内 `/permissions`、`--add-dir`，注明 `-a` 只有交互式 `codex` 有，`codex exec` 要用 `-c approval_policy=...`。
+  - `references/hosts/opencode.md` 第 6 节（opencode v2.2.6 实测，项目级临时 `opencode.json`）：配置键改为 `permissions` 规则数组（`{action, resource, effect}`；旧 `permission` 仍生效但已标弃用），新写法里命令工具叫 `shell`（写 `bash` 不生效）；补拒绝原文、`opencode run` 遇 `ask` 自动拒绝、OpenCode 无网络沙箱、`opencode auth login`；不建议 `--auto`。
+  - `references/hosts/gemini.md` 第 6 节（Gemini CLI 0.45.0）：沙箱网络用安装包自带 seatbelt 配置实测（默认 `permissive-open` 能联网，`*-proxied` 档挡外网，用 `SEATBELT_PROFILE` 切换）；权限放行改为 `--approval-mode` 与策略引擎（`~/.gemini/policies/`、`.gemini/policies/`、`--policy`，`--allowed-tools` 已弃用），补非交互模式拒绝原文；密钥补 `GEMINI_API_KEY`/`GOOGLE_API_KEY`/`.env`。审批和密钥部分按源码核实，未端到端实测（Google 个人免费档报 `UNSUPPORTED_CLIENT`），已在文档注明。
+  - `references/hosts/dsh.md` 第 6 节（DeepSeek Harness 桌面版 0.2.2-rc.5 自带的 CLI，`dsh headless` 加临时 `DSH_HOME` 实测）：沙箱只管文件写入、不限网络（bash 工具 `curl` 实测 200），去掉“在 dsh 配置里放行网络”的写法；权限补拒绝原文、`/permission`、`--permission-mode`、`--approval-policy`，headless 没有审批通道时提权直接报 `SANDBOX_ESCALATION_UNAVAILABLE`，推荐只放行单个目录的 `--add-dir`（实测生效）；密钥补 `DEEPSEEK_API_KEY` 的来源和优先级（headless 默认不用桌面端保存的凭据），实测父进程普通环境变量能传进 bash 工具，`DSH_` 开头的会被替换；注明 CLI 在 app 包内、不在 PATH。
+- **原因/假设**：v0.12.0 新增的各宿主第 6 节里，codex、opencode、gemini、dsh 的设置写法未经实机验证，其中 codex 的 `env_file`、opencode 的 `permission`/`bash` 键名、gemini 的放行方式、dsh 的“在配置里放行网络”与当前版本不符。用户照着错误写法放行会失败，缺口处理就会卡住或被迫降级。预期：在这四个宿主上遇到网络、权限、密钥缺口时，按文档给出的放行方式一次就能生效。
+- **验收指标**：在 codex、opencode、gemini、dsh 宿主上的 run 中，`capability_gaps` 的 `resolved_by` 为 `user` 的缺口，没有因“文档写的放行方式不对”而再次被拒或改走降级（人工核对台账“能力缺口”区）。
+- **验收判定**：不适用：文档核实
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+## v0.12.0（2026-12-05）
+
+### 能力缺口协议：缺联网、密钥、用户电脑、账号、工具、权限时主动告诉用户并给出可授权的补救方案，不跳过、不悄悄降级
+- **改动**：
+  - 新增 `references/blockers.md`：7 类缺口（network 含“能搜不能打开原文”、credential、local、purchase、tool、permission、host）及各自补救手段；5 个抽象补救能力（request_env_change、request_credential、attach_local_machine、handoff_local_session、request_purchase）；处理原则（区分质量缺口和效率缺口；能自助补救的直接发起审批；补救不了按停止条件 4 告诉用户，推荐项第一、写代价和耗时；降级只在用户明确选择后才做并显著标注；购买只说明不代买；红线不放松）；能力预检；质量门槛；告知格式；台账与记录；两个推演示例。
+  - 新增 `references/handoff-template.md`：本地会话交接提示词（仓库与分支、拉取命令、背景文件、任务优先级、红线含购买和反爬规则、个人信息边界、检查命令、推送同一分支且冲突合并不强推、总结格式、“回到原会话说继续”）。
+  - `SKILL.md`：第 1 步新增“能力预检”（用子任务实际会用的同一工具验证，只拿到搜索摘要不算联网）；第 2 步计划通知附能力缺口；第 4 步连不上用户电脑时生成交接提示词；第 8 步 PARTIAL/BLOCKERS/依据不足的产物不流向下游；第 10 步汇报固定一节“能力缺口与需要你授权的事项”；停止条件新增第 4 类；权限被拒规则补“写清用户怎样放行”；常驻模式 `needs_local` 待办与“继续”时先审核本地改动；台账新增“能力缺口”区；run 记录加 `capability_gaps`。降级模式改为在计划通知里说明（效率缺口）。
+  - `references/brief-template.md`：子会话开始前验证所需能力，缺口不降级、写进新字段 `BLOCKERS`。`scripts/scale.py delivered`：认识 `BLOCKERS` 字段，写了实际缺口的交付判为未交付（`section_with_blockers`），`tests/test_scale.py` 加用例。
+  - `references/hosts/*.md` 各加第 6 节“能力缺口补救”：claude-code 云端写 get_environment → create_environment（personal、最小主机清单、network_only）/ update_environment / switch_environment、request_credential、list_computer_folders/request_computer_folder、交接，以及权限被拒时的放行方式；codex、dsh、opencode、gemini、generic 写各自可用的手段（没有自助审批的写“请用户放行 / 本地交接”，设置写法未实机核实的已注明）；deepseek、kimi 指向主宿主。`runtimes.md` 抽象能力表补 5 项。
+  - 阶段技能统一说法：`common.md` 第 7 节不能联网一律按 blockers.md，新增“依据不足不流转”；`hq-prd` 第 2 节“不能联网就跳过”改为先补救、用户选择后才 `--no-research`；`hq-research` 第 2 节选项补专用环境和本地交接；`hq-arch` a2 去掉“能联网时才查”的静默降级；`hq-design` 没有 Playwright 时先补救、用户同意后才“未自动走查”（`prototype-schema.md` 同步）；`hq-launch` 需要账号、真机、生产环境的项先连用户电脑或交接，不用模拟代替；`hq-blueprint` 开始通知列出预检缺口。
+  - `metrics.py`：新增 6f“能力缺口”小节和 JSON `capability_gaps`（缺口数、按 kind/补救方式/解决方式分布、降级交付数、未经同意的降级交付数）；出现未经用户同意的降级交付时给 strong 信号；脱敏导出只留枚举和布尔。`metrics-schema.md` 同步；新增 `tests/test_metrics_capability_gaps.py`（30 项）。`hq-retro` 检查清单新增第 18 条“能力缺口”。
+  - README（中英）停止条件改为四类并说明能力缺口处理；版本号 0.12.0。
+- **原因/假设**：boss-recruit-assistant（hq 0.11.2，Claude Code 云端会话）侦察时已发现只能搜索、打不开原文，主会话仍派出竞品调研，子任务靠搜索摘要写报告（PARTIAL），主会话提一句就继续写需求文档；用户主动授权联网后才建专用环境，核查发现 65 条里 4 条不实、C-05 选错竞品、差异化结论要改写，返工两份文档。原规则“能搜不能抓算不能联网”只在阶段规则里，`hq-prd` 与 `hq-research` 说法矛盾，停止条件没有“能力缺口”，补救手段只写了“换会话或 --offline”，宿主实际有的建专用环境、request_credential、连接用户电脑、本地交接都没用上。预期：缺口在侦察时发现、第一份计划通知就给出补救选项并自助发起审批，未经同意的降级交付归零，因依据不足造成的下游返工减少。
+- **验收指标**：未经用户同意的降级交付数 = 0（`metrics.py` 6f）；记录了 `capability_gaps` 的 run 中，缺口在侦察阶段（第一份计划通知前）发现的比例 ≥ 80%（人工核对台账“能力缺口”区）；因上游依据不足返工的下游产物数 = 0（人工核对）。
+- **验收判定**：`capability_gaps.degraded_unapproved <= 0 n>=3 since=0.12.0`
+- **状态**：待验证
+- **复盘报告**：无（人工改动，来自用户反馈和 boss-recruit-assistant 运行记录）
 
 ## v0.11.2（2026-11-30）
 

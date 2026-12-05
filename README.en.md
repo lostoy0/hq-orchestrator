@@ -35,9 +35,9 @@ Handing a big goal to a single session tends to drift, run serially and fill the
 /plugin install hq-orchestrator@hq-orchestrator-marketplace
 ```
 
-**Codex, OpenCode, Gemini CLI, Cursor, dsh** (one-line script that detects which tools you have):
+**Codex, OpenCode, Cursor, dsh** (one-line script that detects which tools you have):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.11.2/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.13.0/install.sh | bash -s -- --host auto
 ```
 
 Start a new session and give it a goal:
@@ -46,7 +46,7 @@ Start a new session and give it a goal:
 ```
 It sends you the plan (task table, tier and model for each task, run location, concurrency, estimated time) as a notification and **starts dispatching without waiting for confirmation**. Ask about progress at any time, or read `.hq/LEDGER.md`. After a few runs, run `/hq-retro`.
 
-Other ways to install (in-project copies, cloud sessions, the Gemini extension and more) are under [Installation](#installation).
+Other ways to install (in-project copies, cloud sessions, manual copying and more) are under [Installation](#installation).
 
 ## Command cheat sheet
 
@@ -128,7 +128,7 @@ Notes:
 
 | Skill | Output | Highlights |
 |---|---|---|
-| `/hq-research` | `docs/research/competitors.md` | Competitors are grouped as direct, indirect and substitutes; in-depth entries cover positioning, features, pricing, user numbers, user reviews, strengths and weaknesses; the report ends with a comparison matrix, pricing comparison, opportunities and "suggestions for the requirements". Every fact carries a source id, and the source table at the end has links and access dates; inferences are marked as such. Without web access it says so instead of passing off model memory as research; if you explicitly accept that, `--offline` writes a version marked unverified. In review, the researcher spot-checks 5 claims against their sources |
+| `/hq-research` | `docs/research/competitors.md` | Competitors are grouped as direct, indirect and substitutes; in-depth entries cover positioning, features, pricing, user numbers, user reviews, strengths and weaknesses; the report ends with a comparison matrix, pricing comparison, opportunities and "suggestions for the requirements". Every fact carries a source id, and the source table at the end has links and access dates; inferences are marked as such. Without web access (including search-only access that can't open source pages) it doesn't pass off model memory as research; it first tries to fix access — a dedicated environment that allows only the competitors' domains, or a handoff to your local session — and only with your explicit consent does `--offline` write a version marked unverified. In review, the researcher spot-checks 5 claims against their sources |
 | `/hq-prd` | `docs/product/prd.md` | Target users, first-release scope and "not doing", each feature's user story, acceptance criteria and all UI states, non-functional requirements, monetization, success metrics and tracking, a launch-essentials table (sign-up and sign-in, password reset, account deletion, privacy policy and so on, 24 items, each marked included, not doing or not applicable), and a requirement index that `/hq-plan` reads directly. Without a research report it first runs a 5-competitor quick scan (`--no-research` skips it). An existing requirements doc is completed to the launch standard without deleting what you wrote; one in another format is left untouched and a new doc is written alongside. Reviewers: design, architecture, QA, plus security when accounts, payments or personal data are involved |
 | `/hq-design` | `docs/design/` | A design system (tokens, components, interaction, copy, accessibility), a pages-and-flows doc, and a high-fidelity clickable prototype that opens offline. The prototype is built on a bundled starter kit: mock sign-in with demo accounts (new user, existing user, paying user, admin and so on), realistic mock data, empty, loading, error, no-permission and first-use states on every page, main flows (including sign-up and sign-in) that click through end to end, and a toolbar in the bottom-left to switch pages, states and accounts. `prototype-check.py` checks it statically and `prototype-walk.mjs` uses Playwright to screenshot every page in every state and run every flow; a designer role then reviews the screenshots. The default style is clear and modern, with an explicit list of "AI-looking" patterns to avoid. Reviewers: product, engineering, QA |
 | `/hq-arch` | `docs/tech/architecture.md`, `detailed-design.md`, `adr/` | Constraints and quality attributes; six kinds of diagrams (system context, containers, components, data model, key-flow sequences, deployment) in Mermaid, drawn per `skills/hq-arch/diagram-style.md` (one layer per diagram, at most 15 nodes, subgraphs for boundaries, labeled edges, one color scheme); module responsibilities and requirement mapping; non-functional design; technology choices with decision records; risks to validate (which `/hq-plan` schedules as early research tasks). It defaults to mature, managed options one person can run. Reviewers: engineering, security, QA, plus ops when there are deployment or cost constraints |
@@ -148,10 +148,12 @@ Notes:
 ## Autonomous execution and stop conditions
 
 - The main session decides technical approach, models, task split and retries on its own, and logs each decision in the ledger's "Decisions" section.
-- It stops to ask you only in three cases, batching the questions into one message with a recommended option for each, while continuing unaffected work:
+- It stops to ask you only in four cases, batching the questions into one message with a recommended option for each, while continuing unaffected work:
   1. it needs a password, key, account or payment, or needs you to act in a UI or on your own computer;
   2. an irreversible action or one that affects others, without prior authorization: deleting data or branches, deploying, force-pushing, publishing externally, exceeding the budget;
-  3. the requirement is ambiguous, still undecidable after research, and a wrong guess would cost more than about an hour of rework.
+  3. the requirement is ambiguous, still undecidable after research, and a wrong guess would cost more than about an hour of rework;
+  4. a capability gap affects delivery quality or efficiency and the current session can't fix it itself (since v0.12.0, see below).
+- **Capability gaps are never silently downgraded or skipped** (since v0.12.0, `skills/hq/references/blockers.md`): during recon every task gets a capability preflight (web access, including actually opening source pages — search snippets alone don't count; keys; things on your computer; accounts or purchases; tools; permissions), checked once with the same tool the sub-task will use. When something is missing, approvals the current session can request itself (for example a dedicated cloud environment that allows only the needed domains, a secure key form, attaching your computer) are requested right away; otherwise the plan notice and every report get a "capability gaps and things that need your authorization" section: what's missing, which task and conclusion it affects, and remedies with the recommended one first plus cost and time, e.g. "dedicated environment (recommended) / local-session handoff / with your consent, a degraded version marked unverified". Degraded output only happens after you explicitly choose it; results delivered as PARTIAL or with weak evidence (e.g. facts only from search snippets) don't flow downstream. Work that needs your computer (a signed-in browser, a real device) gets a local-session handoff prompt (`references/handoff-template.md`); the local session pushes back to the same branch and you say "continue". For purchases it only tells you what to buy, why, the price and alternatives — it never buys. Denied operations are not retried or worked around, but the report says how you can allow them.
 - Pushing `hq/*` branches and merging into `hq/integration` are automatic by default; merging into the default branch and opening PRs ask by default.
 
 ---
@@ -166,7 +168,7 @@ budget_usd: 20            # spending cap per run; stops to ask before exceeding 
 remote_concurrency: 4     # cap on concurrent remote sessions (default 4); changes concurrency only, never tiers
 max_subtasks: 12          # max subtasks per batch (default 12)
 autonomy: auto            # auto | confirm-plan: with confirm-plan, the plan waits for your confirmation before dispatch
-worker_clis: []           # cross-vendor workers: any of codex/claude/opencode/gemini/cursor; empty (off) by default
+worker_clis: []           # cross-vendor workers: any of codex/claude/opencode/cursor/dsh; empty (off) by default
 runs_persist: off         # off | branch | commit: whether run records are saved into the repository; asked once in the cloud if unset
 assist: …                 # assist workers, see the next section; best set with commands
 cost_weight: …            # quota cost per billing party; decides how far to round up when difficulty is uncertain
@@ -174,7 +176,7 @@ cost_weight: …            # quota cost per billing party; decides how far to r
 
 ## Assist workers: the main model takes the hard tasks, Codex / Kimi take the easier ones
 
-Off by default. When a large goal splits into many subtasks, the host can keep the hard, important tasks and hand well-specified low- and mid-difficulty tasks to a cheaper model, then review the result itself. This saves host quota and adds parallelism. **The host is whatever host and model hq is running in** (Claude Code, Codex, Gemini CLI and so on), not necessarily Claude.
+Off by default. When a large goal splits into many subtasks, the host can keep the hard, important tasks and hand well-specified low- and mid-difficulty tasks to a cheaper model, then review the result itself. This saves host quota and adds parallelism. **The host is whatever host and model hq is running in** (Claude Code, Codex, dsh and so on), not necessarily Claude.
 
 ### How it works
 
@@ -188,7 +190,7 @@ Off by default. When a large goal splits into many subtasks, the host can keep t
 
 | Item | Notes |
 |---|---|
-| Platform (profile) | `codex` (works once the codex CLI is installed; models are read automatically); `kimi` and other third-party APIs go through the `claude` CLI and need an `env_file` (see `skills/hq/references/hosts/kimi.md`, **compiled from public docs, not run on a real machine**); `opencode`, `gemini` and `cursor` CLIs also work. Several profiles are tried in order; when one is disabled the next is used |
+| Platform (profile) | `codex` (works once the codex CLI is installed; models are read automatically); `kimi` and other third-party APIs go through the `claude` CLI and need an `env_file` (see `skills/hq/references/hosts/kimi.md`, **compiled from public docs, not run on a real machine**); `opencode`, `cursor` and `dsh` CLIs also work. Several profiles are tried in order; when one is disabled the next is used |
 | Tiers | Only **T0–T2** can go to an assist worker (`max_tier` is at most T2); T3, T4 and all reviews **always stay with the host**, using the host's own mapping (Claude Code: haiku/sonnet/opus, see section 3 of `skills/hq/references/hosts/claude-code.md`) |
 | Model and effort per tier | Each profile's `models` and `effort` are set per T0, T1, T2; codex may leave them empty and get a suggestion from the local model catalog; an unset effort means the tier default for codex (T0/T1 low, T2 medium) and no `--effort` for other CLIs |
 | Relation to the host | Settings are not per host: in Claude Code the list is used as is; inside Codex, `codex` is the host itself, is skipped, and the next profile (for example kimi) is used |
@@ -255,13 +257,13 @@ S=$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skill
 
 Off by default. `skills/hq/scripts/cli-worker.sh` runs a CLI worker in the background in a separate git worktree (`.hq/worktrees/<id>`, branch `hq/<id>`); any host with a shell can use it:
 ```bash
-cli-worker.sh start --id t2 --cli codex|claude|opencode|gemini|cursor --model <m> [--effort <e>] --brief <brief file> [--sandbox read-only|workspace-write]
+cli-worker.sh start --id t2 --cli codex|claude|opencode|cursor|dsh --model <m> [--effort <e>] --brief <brief file> [--sandbox read-only|workspace-write]
 cli-worker.sh status|stop|usage --id t2      # JSON output
 cli-worker.sh list
 ```
-- **Turning it on**: using a CLI from a different vendor than the host as a worker (cross-vendor) requires `worker_clis` (e.g. `[codex, claude]`) in the Authorization section of `.hq/PLAYBOOK.md`. The host's own CLI (e.g. `--cli gemini` on a Gemini CLI host) needs no authorization, and is how Cursor and Gemini CLI hosts get tiers to apply.
+- **Turning it on**: using a CLI from a different vendor than the host as a worker (cross-vendor) requires `worker_clis` (e.g. `[codex, claude]`) in the Authorization section of `.hq/PLAYBOOK.md`. The host's own CLI (e.g. `--cli cursor` on a Cursor host) needs no authorization, and is how Cursor hosts get tiers to apply.
 - **Sandbox**: defaults to `workspace-write`. `danger-full-access` disables all protection and **requires `--allow-dangerous` as well**; otherwise it is refused with exit code 2.
-- **Per CLI**: commands and sandbox mapping are in the W section of `skills/hq/references/runtimes.md`. The opencode, gemini and cursor backends are written from docs and source and tested only with fake CLIs, **not run on a real machine**; opencode and cursor have no workspace-only sandbox, so `workspace-write` also allows shell.
+- **Per CLI**: commands and sandbox mapping are in the W section of `skills/hq/references/runtimes.md`. The opencode and cursor backends are written from docs and source and tested only with fake CLIs, **not run on a real machine**; opencode and cursor have no workspace-only sandbox, so `workspace-write` also allows shell. The dsh backend has been run on a real machine; its `workspace-write` is a real file sandbox (network is not restricted). When the desktop app has not put `dsh` on PATH, the backend finds the CLI bundled in the app (or set `HQ_DSH_BIN`).
 - **Usage**: `usage` computes tokens with the common definition (input + output + cache_write, excluding cache_read).
 
 ---
@@ -274,16 +276,15 @@ cli-worker.sh list
 |---|---|
 | Only Claude Code, locally | [Claude Code plugin](#claude-code-plugin), or the [one-line script](#one-line-script-recommended-works-for-every-host) with `--host claude` |
 | Codex, OpenCode, Cursor, dsh, or several tools together | [One-line script](#one-line-script-recommended-works-for-every-host) with `--host auto` |
-| Only Gemini CLI | [Gemini extension](#gemini-extension) |
 | Claude Code cloud sessions, or pinning the version inside a project | [Install into the project repository](#cloud-sessions-and-in-project-copies) |
 | No scripts | [Manual copy](#manual-copy) or [`npx skills add`](#community-installer) |
 
 ### One-line script (recommended, works for every host)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.11.2/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.13.0/install.sh | bash -s -- --host auto
 ```
-When not run from inside the repository, the script first uses git to download the `v0.11.2` tag to `~/.hq-orchestrator/v0.11.2`, then installs. With a clone of this repository, run `./install.sh` directly. Full help: `./install.sh --help`.
+When not run from inside the repository, the script first uses git to download the `v0.13.0` tag to `~/.hq-orchestrator/v0.13.0`, then installs. With a clone of this repository, run `./install.sh` directly. Full help: `./install.sh --help`.
 
 **Common commands**
 
@@ -301,12 +302,12 @@ When not run from inside the repository, the script first uses git to download t
 
 | Option | What it does | Example |
 |---|---|---|
-| `--host <hosts>` | Which tools to install for, comma-separated. `auto` detects; `all` means every one; choose from `claude`, `codex`, `dsh`, `opencode`, `cursor`, `gemini`; `both` is the old spelling for `claude,codex` | `--host auto`<br>`--host claude,codex` |
+| `--host <hosts>` | Which tools to install for, comma-separated. `auto` detects; `all` means every one; choose from `claude`, `codex`, `dsh`, `opencode`, `cursor`; `both` is the old spelling for `claude,codex` | `--host auto`<br>`--host claude,codex` |
 | `--scope user\|project` | `user` (default) installs to the personal directory, usable in every project; `project` installs into one project | `--scope project` |
 | `--project-dir <path>` | With `--scope project`, the project to install into; defaults to the current directory | `--scope project --project-dir ~/code/my-app` |
 | `--layout minimal\|per-host` | `minimal` (default) installs only into the fewest directories that cover the chosen tools; `per-host` uses each tool's own directory | `--host claude,codex --layout per-host` |
-| `--with-agents` | Also install the tier sub-agent templates `hq-t0…hq-t4` (codex, opencode and gemini have templates) | `--host codex --with-agents` |
-| `--model-map <map>` | Fill in models while generating templates, for one host only; codex and gemini take model names, opencode takes `provider/model[#effort]`; codex accepts `auto` | `--model-map auto`<br>`--model-map 'T0=<model>,T3=<model>'` |
+| `--with-agents` | Also install the tier sub-agent templates `hq-t0…hq-t4` (codex and opencode have templates) | `--host codex --with-agents` |
+| `--model-map <map>` | Fill in models while generating templates, for one host only; codex takes model names, opencode takes `provider/model[#effort]`; codex accepts `auto` | `--model-map auto`<br>`--model-map 'T0=<model>,T3=<model>'` |
 | `--with-codex-agents` | Old spelling: install only the Codex templates, whatever `--host` says | `--host claude --with-codex-agents` |
 | `--dry-run` | Print what would be done, write nothing | `--host auto --dry-run` |
 | `--force` | Overwrite existing targets (by default it refuses, exit code 3) | `--host claude --force` |
@@ -318,23 +319,23 @@ When not run from inside the repository, the script first uses git to download t
 
 | Variable | What it does | Example |
 |---|---|---|
-| `HQ_REF` | Which tag or branch the one-line install downloads; defaults to `v0.11.2` | `HQ_REF=main` |
+| `HQ_REF` | Which tag or branch the one-line install downloads; defaults to `v0.13.0` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | Download cache directory; defaults to `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | Which git repository to download from; defaults to this one | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh's home directory; defaults to `~/.dsh` | `DSH_HOME=~/tools/dsh` |
-| `CODEX_AGENTS_DIR`, `OPENCODE_AGENTS_DIR`, `GEMINI_AGENTS_DIR` | Where to put the sub-agent templates instead | `CODEX_AGENTS_DIR=~/tmp/agents` |
+| `CODEX_AGENTS_DIR`, `OPENCODE_AGENTS_DIR` | Where to put the sub-agent templates instead | `CODEX_AGENTS_DIR=~/tmp/agents` |
 
-**Where it installs**: `--host auto` detects installed tools by command (`claude`, `codex`, `opencode`, `cursor-agent`, `gemini`) or config directory (`~/.claude`, `~/.codex`, `~/.dsh`, `~/.config/opencode`, `~/.cursor`, `~/.gemini`). Many tools read the same directory, so by default the skills go only into the fewest directories that cover the chosen tools, and no tool sees two copies; for all tools that is just two:
+**Where it installs**: `--host auto` detects installed tools by command (`claude`, `codex`, `opencode`, `cursor-agent`) or config directory (`~/.claude`, `~/.codex`, `~/.dsh`, `~/.config/opencode`, `~/.cursor`). Many tools read the same directory, so by default the skills go only into the fewest directories that cover the chosen tools, and no tool sees two copies; for all tools that is just two:
 
 | Directory (personal / project) | Read by |
 |---|---|
-| `~/.agents/skills` / `<project>/.agents/skills` | codex, dsh, opencode, gemini |
+| `~/.agents/skills` / `<project>/.agents/skills` | codex, dsh, opencode |
 | `~/.claude/skills` / `<project>/.claude/skills` | claude, opencode, cursor |
-| Tool-specific directory (used when installing for one tool) | `${DSH_HOME:-~/.dsh}/skills`, `~/.config/opencode/skills`, `~/.cursor/skills`, `~/.gemini/skills` (project scope: `skills/` under `.dsh/`, `.opencode/`, `.cursor/`, `.gemini/`) |
+| Tool-specific directory (used when installing for one tool) | `${DSH_HOME:-~/.dsh}/skills`, `~/.config/opencode/skills`, `~/.cursor/skills` (project scope: `skills/` under `.dsh/`, `.opencode/`, `.cursor/`) |
 
 OpenCode reads both of the first two, so with Claude Code and Codex both installed it sees two copies of the skill and loads one by its own rules.
 
-**Tier sub-agent templates** (`--with-agents`): make T0–T4 actually use different models on the host. Codex goes to `~/.codex/agents/*.toml`, OpenCode to `~/.config/opencode/agents/*.md`, Gemini CLI to `~/.gemini/agents/*.md` (project scope: `<project>/.codex/agents/`, `<project>/.opencode/agents/`, `<project>/.gemini/agents/`). `--model-map` generates templates with real models on the spot; without it, Codex templates hold placeholders (must be replaced) and OpenCode and Gemini templates set no model (inherit the parent session's model, so tiers do not apply).
+**Tier sub-agent templates** (`--with-agents`): make T0–T4 actually use different models on the host. Codex goes to `~/.codex/agents/*.toml`, OpenCode to `~/.config/opencode/agents/*.md` (project scope: `<project>/.codex/agents/`, `<project>/.opencode/agents/`). `--model-map` generates templates with real models on the spot; without it, Codex templates hold placeholders (must be replaced) and OpenCode templates set no model (inherit the parent session's model, so tiers do not apply).
 ```bash
 ./install.sh --host codex --with-agents --model-map auto
 ./install.sh --host opencode --with-agents --model-map 'T0=<p/small>,T1=<p/mid>,T2=<p/mid>,T3=<p/best>,T4=<p/best>'
@@ -342,7 +343,7 @@ OpenCode reads both of the first two, so with Claude Code and Codex both install
 
 **Install records and exit codes**: it only copies files and changes no config; all targets are checked first, so it never installs halfway. Each copy gets a `.hq-install.json` (version, source, hosts); personal scope also writes `~/.hq/skill-path` so the skill can find its scripts. Exit codes: 0 success; 2 invalid arguments; 3 target exists (add `--force`, or use `--update`); 4 nothing to act on (no tool detected, nothing to update or remove); 5 download failed.
 
-**After installing**: Codex usage in `hosts/codex.md`; dsh first-run steps in `hosts/dsh.md`; OpenCode in `hosts/opencode.md`; Gemini CLI in `hosts/gemini.md`; Cursor in `hosts/generic.md`.
+**After installing**: Codex usage in `hosts/codex.md`; dsh first-run steps in `hosts/dsh.md`; OpenCode in `hosts/opencode.md`; Cursor in `hosts/generic.md`.
 
 ### Claude Code plugin
 
@@ -351,14 +352,6 @@ OpenCode reads both of the first two, so with Claude Code and Codex both install
 /plugin install hq-orchestrator@hq-orchestrator-marketplace
 ```
 Then invoke them with `/hq-orchestrator:hq <goal>` and `/hq-orchestrator:hq-retro`.
-
-### Gemini extension
-
-Simplest if you only use Gemini CLI; includes `/hq`, `/hq-retro` and the stage commands:
-```bash
-gemini extensions install https://github.com/lostoy0/hq-orchestrator --ref v0.11.2
-```
-The extension holds only the skills and commands, not the sub-agent templates (the same repository is also a Claude Code plugin, and Claude Code would load a root `agents/` as its own sub-agents). For tiers to apply, also run `./install.sh --host gemini --with-agents --model-map 'T0=…,…,T4=…'`; if that also installs the skills, Gemini CLI prefers the user-directory copy over the extension's, and the script says so.
 
 ### Community installer
 
@@ -409,10 +402,9 @@ First check what you have: `./install.sh --list` shows each installed copy with 
 
 | Install method | How to upgrade |
 |---|---|
-| One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.11.2/install.sh \| bash -s -- --update` |
+| One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.13.0/install.sh \| bash -s -- --update` |
 | One-line script (cloned repository) | `git pull`, then `./install.sh --update`; for project scope add `--scope project --project-dir <path>` |
 | Claude Code plugin | `/plugin marketplace update hq-orchestrator-marketplace`, then update `hq-orchestrator` from `/plugin`; for a marketplace added from a local path, `git pull` in that directory first |
-| Gemini extension | `gemini extensions update hq-orchestrator` |
 | `npx skills add` | Run the same command again to overwrite |
 | Manual copy | Get the new version and run the `cp -r` command again (it overwrites the old files) |
 | In-project copy | `./install.sh --update --scope project --project-dir <path>`, then commit |
@@ -425,7 +417,7 @@ Notes:
 - `--update` **does not update sub-agent templates** (`hq-t0…t4` installed with `--with-agents`). When a release changes them (see `CHANGELOG.md`), reinstall with your original flags plus `--force`: `./install.sh --host <host> --with-agents [--model-map '…'] --force`. `--force` overwrites templates you edited by hand.
 - Start a new session after upgrading so the host picks up the new skills.
 
-**Uninstalling**: `./install.sh --uninstall` (for project scope add `--scope project --project-dir <path>`) removes only copies this script installed and recorded. Remove the plugin with `/plugin`, the Gemini extension with `gemini extensions uninstall hq-orchestrator`.
+**Uninstalling**: `./install.sh --uninstall` (for project scope add `--scope project --project-dir <path>`) removes only copies this script installed and recorded. Remove the plugin with `/plugin`.
 
 ---
 
@@ -473,7 +465,6 @@ Entirely voluntary, never uploaded automatically:
 | DeepSeek backend · path 2: Claude Code with DeepSeek | `hosts/deepseek.md` | Tiers collapse to flash/pro; cloud sub-sessions (B) still use Claude models |
 | DeepSeek backend · path 3: Codex with DeepSeek | `hosts/deepseek.md` + `hosts/codex.md` | Config example from official summaries, to be tested |
 | **OpenCode (V2)** | `hosts/opencode.md` + `adapters/opencode/` | Native host: `hq-t0…t4` sub-agents each carry `provider/model#variant`, so tiers apply per task; **only the official docs were read, not run on a real machine** |
-| **Gemini CLI** | `hosts/gemini.md` + `adapters/gemini/` + `gemini-extension.json` | Native host: `hq-t0…t4` sub-agents each carry a `model` (no reasoning-effort setting, tiers differ by model only); installable as a Gemini extension; **only the official docs were read, not run on a real machine** |
 | Cursor | `hosts/generic.md` | Basic support: skill directories registered from the official docs, **not run on a real machine**; with a shell, use the W channel, otherwise **degraded mode** (the main session executes serially itself with the same plan, ledger and quality gates). Native sub-agent adapters are planned in `docs/design-more-hosts.md` |
 | Other tools that support SKILL.md | `hosts/generic.md` | Same as above; installable with `npx skills add` |
 | Kimi (assist worker, not a host) | `hosts/kimi.md` | Takes T0–T2 tasks over the W channel; **compiled from public docs, not run on a real machine** |
@@ -498,10 +489,8 @@ Entirely voluntary, never uploaded automatically:
 
 ```
 Plugin and extension manifests
-  .claude-plugin/plugin.json             Claude Code plugin manifest (v0.11.2)
+  .claude-plugin/plugin.json             Claude Code plugin manifest (v0.13.0)
   .claude-plugin/marketplace.json        for installing with /plugin marketplace add
-  gemini-extension.json                  Gemini CLI extension manifest: the whole repository installs with gemini extensions install
-  commands/*.toml                        the Gemini extension's /hq, /hq-retro and stage commands (Claude Code does not read .toml)
 
 Core skills /hq and /hq-retro
   skills/hq/SKILL.md                     core workflow: orchestrate or not → recon → plan → pick tier → pick location → control concurrency → dispatch → monitor and re-tier → review and merge → record data → report
@@ -521,7 +510,9 @@ Reference docs (skills/hq/references/)
   runtimes.md                            abstract capabilities, general rules for dispatch channels (A/B/C/D/W) and host index
   scale-out.md                           large batches: shard by workload, shared tools and ownership, straggler re-split, layered verification, group merges; deferred features and their triggers
   hosts/*.md                             per-host capability table, tier mapping, install/invocation, open items; kimi.md is an assist worker
-  brief-template.md                      task brief template for sub-sessions (with verification level and checkpoints) and delivery format
+  brief-template.md                      task brief template for sub-sessions (with verification level and checkpoints) and delivery format (with BLOCKERS)
+  blockers.md                            capability-gap protocol: kinds, remedies, principles, preflight, how to tell the user
+  handoff-template.md                    local-session handoff prompt template (with purchase and anti-scraping rules)
   metrics-schema.md                      run-data format (JSONL, v1) and usage definitions
   playbook-template.md                   template for the project playbook .hq/PLAYBOOK.md (including authorization settings)
   roles/*.md                             role cards (product, design, architecture, engineering, QA, security, research, ops, legal, growth, business)
@@ -546,7 +537,7 @@ Adapters and installation
   adapters/hosts.tsv, skill-dirs.tsv     host registry and skill directory registry (add a line for a new host)
   adapters/tiers.tsv, render.sh          tier registry and template generator (single source for sub-agent templates)
   adapters/agent-dirs.tsv                install directories for sub-agent templates
-  adapters/codex/, opencode/, gemini/    each host's generated hq-t0…hq-t4 sub-agent templates
+  adapters/codex/, opencode/            each host's generated hq-t0…hq-t4 sub-agent templates
 
 Docs, tests and repository housekeeping
   PROMPT.md                              condensed prompt to paste directly when the plugin is not installed
@@ -564,7 +555,7 @@ Docs, tests and repository housekeeping
 for t in tests/test_*.sh; do bash "$t" || echo "FAILED: $t"; done
 python3 -m unittest discover tests
 ```
-- `test_cli_worker.sh` uses the fake `codex`, `claude`, `opencode`, `gemini` and `cursor-agent` under `tests/fixtures/fake-cli/` to test argument assembly and usage parsing; it never calls the real CLIs.
+- `test_cli_worker.sh` uses the fake `codex`, `claude`, `opencode`, `cursor-agent` and `dsh` under `tests/fixtures/fake-cli/` to test argument assembly and usage parsing; it never calls the real CLIs.
 - `resources.sh` accepts `HQ_FAKE_CORES`, `HQ_FAKE_LOAD1`, `HQ_FAKE_MEM_TOTAL_MB` and similar environment variables to inject simulated readings, covering the GREEN/YELLOW/RED cases; `HQ_FAKE_UNREADABLE=cores,mem_total,…` simulates unreadable readings (UNKNOWN).
 
 ## Open items and on-machine verification checklist
@@ -577,9 +568,8 @@ dsh and some other tools cannot be installed in this repository's development en
 - DeepSeek (paths 2 and 3): whether `CLAUDE_CODE_EFFORT_LEVEL=max` overrides the per-tier effort hq sets; whether `ANTHROPIC_DEFAULT_OPUS_MODEL` can be set to `deepseek-v4-pro`; whether `deepseek-flash` and `deepseek-v4-flash` are equivalent.
 - Claude Code: the flags for starting cloud tasks from the local CLI (channel D).
 - OpenCode: whether the `hq-t*` sub-agents are recognized and each tier's `model#variant` resolves; how to stop a sub-agent; token/cost fields in `opencode session export`; permission prompts when several background sub-agents run at once.
-- W backends: run `start/status/usage/stop` once each with `opencode run`, `gemini -p` and `cursor-agent -p` on your machine; check the flags are accepted and `usage` returns tokens (cursor's usage field names are unknown); whether gemini can run shell commands under `auto_edit`.
-- Gemini CLI: whether `gemini extensions install` works and `/hq` activates the skill; whether the `hq-t*` sub-agents load and their models apply; whether several sub-agent calls in one turn run in parallel; how to read sub-agent usage; after installing the Claude Code plugin, `commands/*.toml` must not show up as commands.
-- Cursor, Gemini CLI: after `--host auto`, whether each tool discovers and triggers the hq skill; whether Cursor also reads `~/.agents/skills`; whether `npx skills add` brings `scripts/` and `references/` along.
+- W backends: run `start/status/usage/stop` once each with `opencode run` and `cursor-agent -p` on your machine; check the flags are accepted and `usage` returns tokens (cursor's usage field names are unknown).
+- Cursor: after `--host auto`, whether it discovers and triggers the hq skill; whether Cursor also reads `~/.agents/skills`; whether `npx skills add` brings `scripts/` and `references/` along.
 
 **Codex smoke test**:
 ```bash
@@ -604,7 +594,7 @@ Ask codex to list the available agents and confirm hq-t0…hq-t4 are recognized.
 
 ## Known limitations
 
-- Codex native sub-agents, dsh, the DeepSeek backend and OpenCode/Cursor/Gemini CLI have no real-machine run data yet; see the previous section. Cursor only has basic support for now, so tiers do not apply; OpenCode and Gemini CLI sub-agents share the main session's working directory, so hq creates a worktree first for code-changing tasks.
+- Codex native sub-agents, dsh, the DeepSeek backend and OpenCode/Cursor have no real-machine run data yet; see the previous section. Cursor only has basic support for now, so tiers do not apply; OpenCode sub-agents share the main session's working directory, so hq creates a worktree first for code-changing tasks.
 - Whether the local CLI can create cloud sub-sessions directly depends on the CLI version (see channel D in runtimes.md). Monitoring these sub-sessions is weaker. When you need strong monitoring, put the main session in the cloud and handle local tasks through "connect computer".
 - In-process sub-agents share the same machine as the main session. Resource protection can only control dispatch pacing and cannot limit processes that sub-agents start themselves. So the parallelism limits in task briefs matter.
 - In-process sub-agents only report a token total that cannot be split out from cache reads, so `tokens` is left empty for those tasks; cost comparisons rely mainly on `cost_usd` from cloud sub-sessions.

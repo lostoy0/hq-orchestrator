@@ -12,7 +12,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 ## 先读
 
-1. 找 hq 技能目录 `<hq>`：本文件同级的 `../hq/`（里面有 `SKILL.md`）；没有就读 `~/.hq/skill-path`；再没有就用 shell 查找：`find ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills ~/.gemini/skills ~/.gemini/extensions/hq-orchestrator/skills .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills .gemini/skills -path '*hq/SKILL.md' 2>/dev/null | head -1`，取其目录。
+1. 找 hq 技能目录 `<hq>`：本文件同级的 `../hq/`（里面有 `SKILL.md`）；没有就读 `~/.hq/skill-path`；再没有就用 shell 查找：`find ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills -path '*hq/SKILL.md' 2>/dev/null | head -1`，取其目录。
 2. 读 `<hq>/SKILL.md`（主流程：本次运行按它执行）、`<hq>/references/stages/common.md`（阶段通用规则）、`<hq>/references/roles/pm.md`，以及本文件同级的 `template.md`（文档格式）。要做竞品速览时再读同级的 `../hq-research/SKILL.md` 和 `../hq-research/template.md`。
 3. 台账头部写 `stage: prd`。
 
@@ -21,7 +21,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 - 命令后面的文字：补充说明（目标用户、平台、时间、预算、必须有或不要的功能等），作为约束写进台账头部。
 - `--from <路径>`：指定输入（文件、目录、截图），可以写多次；不写时自动在项目里找。
 - `--scope <模块>`：只新写或补全某个模块的功能需求，其余章节只做一致性检查。
-- `--no-research`：没有竞品调研报告时也不做竞品速览（见第 2 节）。
+- `--no-research`：没有竞品调研报告时也不做竞品速览（见第 2 节）；这是用户主动选择的降级，差异化和定价写成假设。
 - `--convert`：已有需求文档不是本模板格式时，另写一份本模板格式的文档（默认是接管，不另写）。
 - `--ask`：侦察后先把待决定事项（`D-xx`）问一次，等回答再写（`common.md` 第 6 节）。
 - `--review-only`、`--rounds N`、`--panel 角色,…`：见 `common.md` 第 4、5 节。默认评审团：`designer`、`architect`、`qa`，第 4 个按产品选：涉及账号、支付、个人信息时加 `security`（多数产品都涉及），否则加 `engineer`；已有代码时 `engineer` 优先于 `architect`。
@@ -42,7 +42,8 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 - 有 `research/competitors.md`：直接用它的“对需求的建议”“定价对比”“机会点”。`updated` 超过 90 天时，在“假设与待确认”记一条，建议重跑 `/hq-research`。
 - 没有报告，也没有 `--no-research`：加一个竞品速览任务（第 3 节 d2），按 `/hq-research` 的规则做缩小版：`--n 5 --deep 1`，产出同样格式的 `research/competitors.md`（元数据如实写 `competitors_target: 5`、`deep_target: 1`），并用 `doc-check.py research` 检查；评审只做 `researcher` 事实核查 1 轮。
-- 不能联网，或带了 `--no-research`：跳过；在“假设与待确认”记“未做竞品调研”，差异化和定价写成假设，汇报里建议运行 `/hq-research`。
+- 不能联网（含能搜索但打不开原文），也没有 `--no-research`：这是能力缺口，按 `<hq>/references/blockers.md` 处理，不跳过：推荐先补救联网（能自助发起的直接发起审批，否则给出专用环境、本地会话交接的选项），d2 标 `BLOCKED`；d1 等不依赖调研的任务照常推进，d3 及以后依赖差异化和定价的部分等 d2 或用户的选择。用户明确选择不做调研（回复“不调研”，或重跑时带 `--no-research`）后，才按下一条处理。
+- 带了 `--no-research`（或用户已明确选择不调研）：不做竞品速览；在“假设与待确认”记“未做竞品调研”，差异化和定价写成假设，汇报里建议运行 `/hq-research`。
 
 ## 3. 任务图（hq 主流程第 2 步按这个模板拆）
 

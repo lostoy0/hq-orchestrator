@@ -1,0 +1,8 @@
+# cli-worker 的 dsh 后端在传了 --env-file 时用的覆盖层：只覆盖模型和思考深度，**不**打开凭据存储。
+# headless 默认只认启动环境变量和 .env（0.2.2-rc.5 实测），所以 --env-file 里的 DEEPSEEK_API_KEY 一定生效，
+# 不会被桌面端保存的密钥抢先（例如辅助执行者单独计费的那把）。
+- id: agent-default-model
+  config:
+    provider: !!js process.env.HQ_DSH_PROVIDER || 'deepseek-official'
+    model: !!js process.env.HQ_DSH_MODEL || 'deepseek-flash'
+    reasoningEffort: !!js process.env.HQ_DSH_EFFORT || undefined

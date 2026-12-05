@@ -12,7 +12,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 ## 先读
 
-1. 找 hq 技能目录 `<hq>`：本文件同级的 `../hq/`（里面有 `SKILL.md`）；没有就读 `~/.hq/skill-path`；再没有就用 shell 查找：`find ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills ~/.gemini/skills ~/.gemini/extensions/hq-orchestrator/skills .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills .gemini/skills -path '*hq/SKILL.md' 2>/dev/null | head -1`，取其目录。
+1. 找 hq 技能目录 `<hq>`：本文件同级的 `../hq/`（里面有 `SKILL.md`）；没有就读 `~/.hq/skill-path`；再没有就用 shell 查找：`find ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills -path '*hq/SKILL.md' 2>/dev/null | head -1`，取其目录。
 2. 读 `<hq>/SKILL.md`（主流程）、`<hq>/references/stages/common.md`，以及本文件同级的 `template-checklist.md`（46 项标准清单）、`template-runbook.md`。
 3. 台账头部写 `stage: launch`。
 
@@ -36,7 +36,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 | 步 | 内容 | 角色 | 典型档位 | 依赖 |
 |---|---|---|---|---|
 | c1 侦察 | 只读：确定版本范围、目标平台和市场、有没有付费和个人信息；把 46 项里明显不适用的标出来（写原因）；找出测试、构建、审计用什么命令 | - | T2 | - |
-| c2 产品与质量（A、B） | 对照需求和计划逐项核对；跑全量测试、构建、lint；核心流程冒烟（有原型流程时按流程在真实产品上走一遍，有 Playwright 就自动走） | `qa`、`pm` | T2 | c1 |
+| c2 产品与质量（A、B） | 对照需求和计划逐项核对；跑全量测试、构建、lint；核心流程冒烟（有原型流程时按流程在真实产品上走一遍，有 Playwright 就自动走，没有时按 `<hq>/references/blockers.md` 先补救，不悄悄改成只看代码） | `qa`、`pm` | T2 | c1 |
 | c3 安全（C） | 跑依赖漏洞审计（`npm audit`、`pnpm audit`、`pip-audit`、`cargo audit`、`govulncheck` 中项目适用的）、密钥扫描（有 `gitleaks` 用它，否则 `git grep` 常见密钥格式，含历史）；读认证、鉴权、输入校验相关代码 | `security` | T3 | c1 |
 | c4 隐私与合规（D） | 对照实际收集的数据检查法律文本和同意流程；按目标市场列资质和平台要求；扫开源依赖许可证 | `legal` | T3 | c1 |
 | c5 运维（E） | 读部署、CI、配置、监控和备份相关文件；核对运维手册 | `ops` | T2 | c1 |
@@ -47,7 +47,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 - c2–c6 并行；没有付费的产品不派 `business`，没有个人信息又不对外的工具可以缩小 c4。
 - 每项结果按 `template-checklist.md` 的规则填：**“通过”必须有证据**（命令和输出摘要、文件位置、截图），没证据的不算通过。
-- 只有在生产环境、外部账号或用户电脑上才能确认的项（备案、商店后台、云账单提醒、真实支付），写“待人工确认”，在“需要你确认”里写清去哪里看、看什么。
+- 只有在生产环境、外部账号、真机或用户电脑上才能确认的项（备案、商店后台、云账单提醒、真实支付），是能力缺口（`local`/`purchase`/`credential`），按 `<hq>/references/blockers.md` 处理：能连接用户电脑的连上去只读核对；否则生成本地会话交接提示词（`<hq>/references/handoff-template.md`，只读，不付费、不注册、不改配置）；都不行时写“待人工确认”，在“能力缺口与需要你授权的事项”和“需要你确认”里写清去哪里看、看什么、推荐怎么补救。不能用模拟、测试账号或“看起来能过”记成通过；这类项影响上线结论时，结论最多是“有条件上线”。需要购买账号、证书、测试设备的，只告诉用户买什么、为什么、价格和替代办法，不代买。
 - 跑命令只为验证：不部署、不推送、不改生产配置；扫描结果里出现的密钥只写位置和类型，不写值。
 
 ## 3. 结论规则
