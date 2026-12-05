@@ -14,12 +14,12 @@
 | spawn_worker | `subagent` 工具（后端为进程内 spawn），传 `provider`、`model`、`reasoning_effort`（`provider` 和 `model` 必须一起给；`reasoning_effort` 必须和这两个一起出现），可选 `name`、`agent_preset`。调用后立即返回 `started subagent <name>`，不等结果。**首次运行先调用 `list_subagent_models`**，把档位映射写进 PLAYBOOK“选档偏好”（注明宿主 dsh）。需开启 `modelSelection`：文档称 Web 和 Desktop 预设已为 spawn 开启，并提供 `list_subagent_models` | 路由未授权报 `MODEL_ROUTE_NOT_ALLOWED`：先调 `list_subagent_models`，只用返回的路由；设置关闭时只能用父代理当前的 provider/model，档位只靠思考深度区分，台账备注写明 |
 | monitor | 子代理完成时 dsh 会通知父代理；另用 `list_agents` 看子代理树（状态 running / inactive，**不代表任务是否完成**，以完成通知和交付内容为准） | 等完成通知，交付格式里写清结果 |
 | message_worker | `send_message`，给子代理树里的成员发消息（纠偏、回答 CHECKPOINT） | 停掉后带补充信息重新派 |
-| stop_worker | 待核实（文档里没有找到明确的中止工具） | 等它自然结束，不合并其结果 |
-| worker_usage | 待核实：子代理用量和成本的读取方式未在已读文档中找到。tokens 口径同 runtimes.md（input + output + cache_write，不含 cache_read） | 拿不到就 tokens、cost_usd 都填 null，不估算；以 DeepSeek 控制台账单为准，`flags` 记 `billing:deepseek` |
+| stop_worker | `interrupt_agent` 工具（祖先代理用，`agent` 填 `list_agents` 里的名称）：本地子代理只停当前一轮，排队的消息保留，之后还能用 `send_message` 继续。**随包配置默认关闭这个工具**（`tool-subagent-control` 的 `interrupt: false`，0.2.2-rc.5 `--dump-config` 核实，2026-12-04）；要用时由用户在 profile 的 `cordis.patch.yml` 里把它设为 `true` | 没开时等它自然结束，不合并其结果 |
+| worker_usage | 没有给模型用的用量工具。用量记在会话日志里（`$DSH_HOME/sessions/<工作目录>/<session-id>/`，zstd 压缩的 jsonl）；`dsh headless --json` 每步的 `status` 事件带 `usage`（`inputTokens`、`outputTokens`、`cacheReadTokens`、`cacheWriteTokens`），0.2.2-rc.5 实测（2026-12-04）。从主会话读子代理用量的方式仍待核实。tokens 口径同 runtimes.md（input + output + cache_write，不含 cache_read） | 拿不到就 tokens、cost_usd 都填 null，不估算；以 DeepSeek 控制台账单为准，`flags` 记 `billing:deepseek` |
 | schedule_checkin | dsh 的 Schedule（宿主级持久定时任务，时间类型 after、at、every、daily、weekly、cron、rrule；目标可复用已有 Session、新建 Session 或每次投递）。用“after/every + 复用当前 Session”做兜底巡检。面向模型的具体工具名：待核实 | 主会话在等待期间定期 `list_agents` |
 | remote_workers | 无云端子会话。外部后端（ACP、Codex、Claude Code）**不支持选择模型**（挂载会失败），只能做跨厂商的一次性任务，且需 PLAYBOOK `worker_clis` 授权 | 只用本地 `subagent` |
 | local_machine | 不适用：dsh 本来就在本地运行 | — |
-| concurrency_limit | 子代理树容量（`list_agents` 可看并发容量，嵌套深度受 maxDepth 限制；配置键待核实）。并发数取它与 `resources.sh` 算出的槽位的**较小值** | 读不到容量时按 resources.sh 槽位 |
+| concurrency_limit | 每棵子代理树同时在线的子代理上限是 `maxActiveSubagents`（默认 8，超了报 `ACTIVATION_LIMIT_REACHED`，不排队）；嵌套深度是 `subagent` 设置的 `maxDepth`（默认 1，只允许直接子代理），在桌面端“插件 → 子智能体”页面改（0.2.2-rc.5 随包文档，2026-12-04）。并发数取它与 `resources.sh` 算出的槽位的**较小值** | 读不到容量时按 resources.sh 槽位 |
 
 ## 3. 档位映射 T0–T4 →（模型, 思考深度）
 
@@ -52,11 +52,11 @@ DeepSeek 只有 pro 和 flash 两档，五档合成两档，靠思考深度区�
 
 1. **只读过文档、没有实机运行**（提交 4b399c3），以下各项都可能与实际版本不符。
 2. 待核实：桌面端子代理模型路由设置在界面的哪个位置。
-3. 待核实：子代理并发上限的配置键。
+3. 已核实（0.2.2-rc.5 随包文档，2026-12-04）：子代理并发上限是 `maxActiveSubagents`（默认 8），嵌套深度是 `maxDepth`（默认 1），见第 2 节 concurrency_limit。
 4. 待核实：dsh 的非交互 CLI 命令（能否作为 W 通道的 worker）。
 5. 待核实：`reasoning_effort` 的取值范围。
-6. 待核实：子代理用量和成本的读取方式（暂填 null）。
-7. 待核实：中止子代理的方式（stop_worker）；Schedule 面向模型的工具名；技能的调用方式。
+6. 部分核实：用量在会话日志和 `dsh headless --json` 的 `status` 事件里（见第 2 节 worker_usage）；主会话读取子代理用量的方式仍待核实（暂填 null）。
+7. 中止子代理用 `interrupt_agent`，但随包配置默认关闭（见第 2 节 stop_worker）。待核实：Schedule 面向模型的工具名；技能的调用方式。
 8. 外部后端（ACP、Codex、Claude Code）不能选择模型，档位在这些后端上不生效。
 9. flash 承担 T0–T2，复盘看这三档与 T3/T4 的一次通过率差异。
 
