@@ -20,7 +20,21 @@
 
 ---
 
-## 未发布
+## v0.13.0（2026-12-05）
+
+### 不再支持 Gemini CLI
+- **改动**：
+  - 删除：宿主文档 `skills/hq/references/hosts/gemini.md`、W 通道后端 `backends/gemini.sh` 与假 CLI、子代理模板 `adapters/gemini/`、扩展清单 `gemini-extension.json`、扩展命令 `commands/*.toml`。
+  - `install.sh`：去掉 `gemini` 宿主（登记表、技能目录、子代理目录、检测、帮助、卸载提示）；`--host gemini` 报错并说明已移除。`cli-worker.sh --cli gemini` 不再可用。
+  - `SKILL.md` 宿主识别、W 通道 CLI 名单、`worker_clis`；`runtimes.md`、`calibration.md`、`hosts/generic.md`、`metrics-schema.md`、`playbook-template.md`；9 个技能的 find 路径去掉 `~/.gemini/skills`、`~/.gemini/extensions/...`、`.gemini/skills`。
+  - `assist-config.py`、`metrics.py`：CLI 和宿主名单去掉 gemini（旧数据里的 `host: gemini` 导出时记为 `other`）。`gemini-` 开头的模型名照常识别（经 OpenCode 等仍可能用到 Gemini 模型）。
+  - README（中英）、CONTRIBUTING、SECURITY、`.claude-plugin/` 描述与关键词同步；`docs/design-*.md` 加说明，正文保留作设计记录。
+  - 同期曾短暂加入 Antigravity（`agy`）支持（71dfc2d..5c68b66），按用户决定整体撤回（f4943f0），未发布。
+- **原因/假设**：用户决定不再支持 Gemini CLI（已由 Antigravity 取代，用户本机已删除），也不支持 Antigravity。去掉没有实机验证、无人使用的宿主，减少维护面和文档噪音。
+- **验收指标**：`grep -rni gemini` 只剩模型名、历史记录和设计记录；全部测试通过。
+- **验收判定**：不适用：移除功能，人工核对
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
 
 ### 升档无效时换方案；`max` 例外收紧；dsh 后端显式 `--env-file` 优先
 - **改动**：
