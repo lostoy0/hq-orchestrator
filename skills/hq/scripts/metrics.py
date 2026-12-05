@@ -600,11 +600,13 @@ DOWNGRADE_RATIO = 0.7  # downgrade hint: run-normalized actual/est median of ris
 
 
 def make_add(out):
-    """add(scope, msg, n, prop=(k, n, thr, side), deps=[(field, coverage)]) appends a signal.
+    """add(scope, msg, n, prop=(k, n, thr, side), deps=[(field, coverage)], conf=None) appends a signal.
     prop adds confidence/ci (Wilson 95% vs thr); deps adds data='sparse' when a needed field covers < 50%,
-    and suppressed=True when that field is one of KEY_FIELDS."""
-    def add(scope, msg, n, prop=None, deps=()):
+    and suppressed=True when that field is one of KEY_FIELDS; conf sets `confidence` directly (rule violations)."""
+    def add(scope, msg, n, prop=None, deps=(), conf=None):
         sig = {"scope": scope, "message": msg, "n": n}
+        if conf:  # a rule violation is a fact, not an estimate: no interval, the caller states the confidence
+            sig["confidence"] = conf
         if prop:
             conf, ci = judge(*prop)
             if conf:
@@ -1177,6 +1179,82 @@ def quality_signals(add, score, ir, effs, cov):
                 % (e["wait_median"], e["wait_max"]), e["wait_n"], deps=[("review_wait_min", fields["review_wait_min"]["rate"])])
 
 
+# ---------- v0.12.0: capability gaps (run record field capability_gaps) ----------
+GAP_KINDS = ("network", "credential", "local", "purchase", "tool", "permission", "host", "other")
+GAP_REMEDIES = ("env_change", "credential", "attach_local", "handoff_local", "purchase", "install",
+                "permission_change", "degrade", "none", "other")
+GAP_RESOLVED = ("self", "user", "local_session", "degraded", "unresolved", "other")
+GAP_LIST_MAX = 8  # unapproved items spelled out in the signal message
+
+
+def gap_enum(v, allowed, missing="other"):
+    """Closed enum: a missing value -> `missing`, a value outside the set (or not a string) -> "other"."""
+    if v is None:
+        return missing
+    return v if isinstance(v, str) and v in allowed else "other"
+
+
+def capability_gaps(runs):
+    """Run-level capability_gaps: [{kind, task_id, remedy, resolved_by, degraded, user_accepted}].
+    {} when no run carries the field as a list (old data). A run that writes [] counts in `n` (it reported
+    "no gaps"); a non-list field and non-dict items are ignored. degraded / user_accepted count only when they
+    are the boolean true. unapproved = degraded and user_accepted is not true. resolved_by missing = unresolved."""
+    n = with_gaps = total = degraded = unapproved = unresolved = 0
+    by_kind, by_remedy, by_res = ({k: 0 for k in e} for e in (GAP_KINDS, GAP_REMEDIES, GAP_RESOLVED))
+    rows = {k: {"kind": k, "total": 0, "by_remedy": {x: 0 for x in GAP_REMEDIES},
+                "by_resolved_by": {x: 0 for x in GAP_RESOLVED}, "degraded": 0, "degraded_unapproved": 0}
+            for k in GAP_KINDS}
+    items = []
+    for rid, r in runs.items():
+        gaps = (r["run"] or {}).get("capability_gaps")
+        if not isinstance(gaps, list):
+            continue
+        n += 1
+        valid = [g for g in gaps if isinstance(g, dict)]
+        with_gaps += 1 if valid else 0
+        for g in valid:
+            k = gap_enum(g.get("kind"), GAP_KINDS)
+            rm = gap_enum(g.get("remedy"), GAP_REMEDIES)
+            rb = gap_enum(g.get("resolved_by"), GAP_RESOLVED, "unresolved")
+            dg = g.get("degraded") is True
+            bad = dg and g.get("user_accepted") is not True
+            total += 1
+            degraded += dg
+            unapproved += bad
+            unresolved += rb == "unresolved"
+            by_kind[k] += 1
+            by_remedy[rm] += 1
+            by_res[rb] += 1
+            row = rows[k]
+            row["total"] += 1
+            row["by_remedy"][rm] += 1
+            row["by_resolved_by"][rb] += 1
+            row["degraded"] += dg
+            row["degraded_unapproved"] += bad
+            if bad:
+                tid = g.get("task_id")
+                items.append({"run_id": rid, "task_id": tid if isinstance(tid, str) and tid else None, "kind": k})
+    if not n:
+        return {}
+    return {"n": n, "total": total, "runs_with_gaps": with_gaps, "by_kind": by_kind, "by_remedy": by_remedy,
+            "by_resolved_by": by_res, "degraded": degraded, "degraded_unapproved": unapproved,
+            "unresolved": unresolved, "unapproved_items": items,
+            "kinds": [rows[k] for k in GAP_KINDS if rows[k]["total"]]}
+
+
+def capability_signals(add, cap):
+    """An unapproved degraded delivery breaks the capability-gap protocol (tell the user and offer remedies
+    first): a rule violation, so one occurrence is enough and the confidence is stated as strong, not estimated."""
+    if not cap or not cap["degraded_unapproved"]:
+        return
+    its = cap["unapproved_items"]
+    listed = "、".join("%s/%s %s" % (x["run_id"], x["task_id"] or "-", x["kind"]) for x in its[:GAP_LIST_MAX])
+    if len(its) > GAP_LIST_MAX:
+        listed += " 等共 %d 项" % len(its)
+    add("capability_gaps", "出现未经用户同意的降级交付 %d 次（%s）：应按能力缺口协议先告诉用户并给补救选项"
+        % (cap["degraded_unapproved"], listed), cap["degraded_unapproved"], conf="strong")
+
+
 def build(runs, corrupt):
     ids = list(runs)
     tasks = [t for i in ids for t in runs[i]["tasks"]]
@@ -1211,6 +1289,8 @@ def build(runs, corrupt):
     extra_signals(add, flags, levels, rec)
     bs, ir = by_score(tasks), independent_review(tasks)
     quality_signals(add, bs, ir, effs, cov)
+    cap = capability_gaps(runs)
+    capability_signals(add, cap)
     suppressed = [s for s in sig if s.get("suppressed")]
     sig = [s for s in sig if not s.get("suppressed")]
     return {
@@ -1232,7 +1312,7 @@ def build(runs, corrupt):
                      "user_corrections": sum(cnt(t.get("user_corrections")) for t in tasks)},
         "plan": plan,
         "scale_out": sc,
-        "coverage": cov, "by_score": bs, "independent_review": ir,
+        "coverage": cov, "by_score": bs, "independent_review": ir, "capability_gaps": cap,
         "by_version": by_version(runs, extra, skip), "by_flag": flags, "by_verify_level": levels, "recommendations": rec,
         "signals": sig, "suppressed_signals": suppressed,
     }
@@ -1421,6 +1501,20 @@ def render_md(rep):
         L += table(["待修项总数", "未修", "已修"], [[fu["total"], fu["open"], fu["fixed"]]])
         if fu["open_items"]:
             L += [""] + ["- [%s/%s] %s" % (x["run_id"] or "-", x["task_id"] or "-", x["desc"] or "-") for x in fu["open_items"]]
+    cg = rep.get("capability_gaps")
+    if cg:
+        dist = lambda d: "、".join("%s×%d" % (k, v) for k, v in d.items() if v) or "-"
+        L += ["", "## 6f. 能力缺口（run 的 capability_gaps；%d 个 run 记录了该字段，其中 %d 个有缺口，共 %d 个缺口，未解决 %d 个）"
+              % (cg["n"], cg["runs_with_gaps"], cg["total"], cg["unresolved"]), ""]
+        if cg["kinds"]:
+            L += table(["kind", "缺口数", "补救方式分布", "解决方式分布", "降级交付", "其中未经同意"],
+                       [[x["kind"], x["total"], dist(x["by_remedy"]), dist(x["by_resolved_by"]), x["degraded"],
+                         x["degraded_unapproved"]] for x in cg["kinds"]])
+        else:
+            L += ["- 没有记录到能力缺口。"]
+        if cg["unapproved_items"]:
+            L += ["", "未经用户同意的降级交付（%d 项）：" % len(cg["unapproved_items"])]
+            L += ["- [%s/%s] %s" % (x["run_id"], x["task_id"] or "-", x["kind"]) for x in cg["unapproved_items"]]
     L += ["", "## 7. 信号", ""]
     L += ["- [%s] %s（n=%d）%s" % (s["scope"], s["message"], s["n"], sig_notes(s)) for s in rep["signals"]] or ["- 无"]
     sup = rep.get("suppressed_signals") or []
@@ -1561,7 +1655,8 @@ def anon_task(t, rid, idx, idmap=None):
     return o
 
 
-def anon_run(r, rid):
+def anon_run(r, rid, idmap=None):
+    """idmap: original task_id -> anonymized task_id of the same run (for capability_gaps.task_id)."""
     o = {"type": "run", "run_id": rid}
     if "host" in r:
         o["host"] = a_enum("host", r["host"])
@@ -1578,6 +1673,13 @@ def anon_run(r, rid):
         v = r.get(k)
         if v is not None:  # empty string stays empty-ish (null) so run_version still falls back like on raw data
             o[k] = None if isinstance(v, str) and not v.strip() else (vnorm(v) or "other")
+    if isinstance(r.get("capability_gaps"), list):  # closed enums + booleans; task_id becomes this run's sequence id
+        o["capability_gaps"] = [
+            {"kind": a_set(g.get("kind"), GAP_KINDS),
+             "task_id": (idmap or {}).get(g.get("task_id")) if isinstance(g.get("task_id"), str) else None,
+             "remedy": a_set(g.get("remedy"), GAP_REMEDIES), "resolved_by": a_set(g.get("resolved_by"), GAP_RESOLVED),
+             "degraded": a_bool(g.get("degraded")), "user_accepted": a_bool(g.get("user_accepted"))}
+            for g in r["capability_gaps"] if isinstance(g, dict)]
     return o
 
 
@@ -1601,7 +1703,7 @@ def anonymize(runs):
         for i, t in enumerate(r["tasks"]):
             if isinstance(t.get("task_id"), str) and t["task_id"]:
                 idmap.setdefault(t["task_id"], "t%d" % (i + 1))
-        out[h] = {"run": anon_run(r["run"], h) if r["run"] else None,
+        out[h] = {"run": anon_run(r["run"], h, idmap) if r["run"] else None,
                   "tasks": [anon_task(t, h, i + 1, idmap) for i, t in enumerate(r["tasks"])],
                   "merges": [anon_merge(m, h) for m in r.get("merges") or []]}
     return out
