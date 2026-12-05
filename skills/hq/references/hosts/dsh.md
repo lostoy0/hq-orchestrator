@@ -30,12 +30,12 @@ DeepSeek 只有 pro 和 flash 两档，五档合成两档，靠思考深度区�
 | 档位 | 模型 | reasoning_effort |
 |---|---|---|
 | T0 | flash | low |
-| T1 | flash | low |
+| T1 | flash | high |
 | T2 | flash | high |
 | T3 | pro | max |
 | T4 | pro | max |
 
-- 思考深度：0.2.2-rc.5 随包文档写 DeepSeek 适配器只有 `off`/`low`/`high`/`max`，**没有 `medium`**（第 5 节第 5 项）。所以 T2 用 `high`（宁可一次做对）。T3、T4 用 `max`：这是用户的决定（2026-12-04），本宿主不受“`max` 只在用户要求时用”的限制。T3 与 T4 的模型和深度因此相同。以 `list_subagent_models` 为准：不支持 `max` 时 T3、T4 用 `high`，不支持 `high` 时用支持的最高一级。W 通道的 dsh 后端遇到 `medium` 按 `high` 跑；T3、T4 派 W 时传 `--effort max`。
+- 思考深度：0.2.2-rc.5 随包文档写 DeepSeek 适配器只有 `off`/`low`/`high`/`max`，**没有 `medium`**（第 5 节第 5 项）。所以 T1、T2 用 `high`（宁可一次做对；T1 也用 `high` 是用户的决定，2026-12-04）。T3、T4 用 `max`：这是用户的决定（2026-12-04），本宿主不受“`max` 只在用户要求时用”的限制。T3 与 T4 的模型和深度因此相同。以 `list_subagent_models` 为准：不支持 `max` 时 T3、T4 用 `high`，不支持 `high` 时用支持的最高一级。W 通道的 dsh 后端遇到 `medium` 按 `high` 跑；T3、T4 派 W 时传 `--effort max`。
 - task 记录：`host` 记 `dsh`，`channel` 记 `A`，`model` 记 `list_subagent_models` 返回的 `<provider>/<model>`。
 
 ## 4. 安装与调用
