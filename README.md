@@ -411,10 +411,17 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 |---|---|
 | 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.14.0/install.sh \| bash -s -- --update --latest` |
 | 一行脚本（已 clone 仓库） | `./install.sh --update --latest`（或 `git pull` 后 `./install.sh --update`）；项目范围加 `--scope project --project-dir <路径>` |
-| Claude Code 插件 | `/plugin marketplace update hq-orchestrator-marketplace`，再在 `/plugin` 里更新 `hq-orchestrator`；本地路径添加的 marketplace 先在那个目录 `git pull` |
+| Claude Code 插件 | `/plugin marketplace update hq-orchestrator-marketplace`，再在 `/plugin` 里更新 `hq-orchestrator`；本地路径添加的 marketplace 先在那个目录 `git pull`（详细步骤见表格下方） |
 | `npx skills add` | 重新运行一次同样的命令覆盖 |
 | 手动复制 | 拉取新版本后重新执行 `cp -r` 命令（会覆盖旧文件） |
 | 项目内副本 | `./install.sh --update --latest --scope project --project-dir <路径>`，然后提交 |
+
+**Claude Code 插件的升级步骤**（`/hq --update` 不处理插件）：
+
+1. 刷新 marketplace，拿到最新版本信息：`/plugin marketplace update hq-orchestrator-marketplace`。marketplace 是用本地路径添加的，先在那个目录 `git pull`。
+2. 输入 `/plugin`，在已安装列表里选中 `hq-orchestrator`，选择更新。
+3. 重开会话，或运行 `/reload-skills`，才会加载新版本。
+4. 在 `/plugin` 里确认版本号。如果同时用 `install.sh` 装过副本（`~/.claude/skills/hq` 或项目里的 `.claude/skills/hq`），会同时有 `/hq` 和 `/hq-orchestrator:hq` 两套命令，版本也会越差越远，建议只留一份（见[避免重复安装](#避免重复安装)）。
 
 注意：
 

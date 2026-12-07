@@ -411,10 +411,17 @@ Outside a session, first check what you have: `./install.sh --list` shows each i
 |---|---|
 | One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.14.0/install.sh \| bash -s -- --update --latest` |
 | One-line script (cloned repository) | `./install.sh --update --latest` (or `git pull`, then `./install.sh --update`); for project scope add `--scope project --project-dir <path>` |
-| Claude Code plugin | `/plugin marketplace update hq-orchestrator-marketplace`, then update `hq-orchestrator` from `/plugin`; for a marketplace added from a local path, `git pull` in that directory first |
+| Claude Code plugin | `/plugin marketplace update hq-orchestrator-marketplace`, then update `hq-orchestrator` from `/plugin`; for a marketplace added from a local path, `git pull` in that directory first (steps below the table) |
 | `npx skills add` | Run the same command again to overwrite |
 | Manual copy | Get the new version and run the `cp -r` command again (it overwrites the old files) |
 | In-project copy | `./install.sh --update --latest --scope project --project-dir <path>`, then commit |
+
+**Upgrading the Claude Code plugin** (`/hq --update` does not handle plugins):
+
+1. Refresh the marketplace to fetch the latest version: `/plugin marketplace update hq-orchestrator-marketplace`. If you added the marketplace from a local path, `git pull` in that directory first.
+2. Type `/plugin`, select `hq-orchestrator` in the installed list, and choose update.
+3. Start a new session, or run `/reload-skills`, to load the new version.
+4. Check the version in `/plugin`. If you also installed a copy with `install.sh` (`~/.claude/skills/hq` or `.claude/skills/hq` in a project), you get both `/hq` and `/hq-orchestrator:hq` and the two versions drift apart; keep only one (see [Avoiding duplicate installs](#avoiding-duplicate-installs)).
 
 Notes:
 
