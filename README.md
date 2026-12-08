@@ -66,6 +66,30 @@ Other ways to install (in-project copies, cloud sessions, manual copying and mor
 
 Installed as a Claude Code plugin, the commands carry a prefix, such as `/hq-orchestrator:hq`.
 
+### Invoking it from sessions on different hosts
+
+The table above uses Claude Code syntax. Other hosts trigger skills differently, but the arguments (`--stay`, `--backlog`, `--assist`, and so on) and behavior are the same: put them after the skill name. On hosts without slash commands, name the skill in a sentence and include the arguments as written.
+
+| Host (model in the session) | How to invoke | Example | Status |
+|---|---|---|---|
+| Claude Code (Claude models; local CLI, desktop, IDE, cloud sessions) | Slash command; with the plugin install, prefix `hq-orchestrator:`. Saying "HQ mode" or "act as coordinator" also lets the model pick `/hq` | `/hq add CSV export to the api`<br>`/hq-orchestrator:hq --stay` | In real use |
+| Claude Code on DeepSeek or another backend (`ANTHROPIC_BASE_URL` pointing elsewhere) | Same as Claude Code; the backend doesn't change invocation | `/hq --backlog R1` | Same as Claude Code |
+| Codex CLI (GPT models) | Mention the skill with `$`, or type `/skills` and pick it; the model also picks it when the description matches | `$hq add CSV export to the api`<br>`$hq-retro` | Per official docs, not run on a machine |
+| Codex on DeepSeek | Same as Codex | `$hq --assist kimi <goal>` | Same as Codex |
+| DeepSeek Harness (dsh, DeepSeek models) | Name the skill in a sentence; whether `/hq`-style slash triggers work is unverified. Before the first run, enable subagent model selection per `hosts/dsh.md` | `Use the hq skill: add CSV export to the api` | Docs only |
+| OpenCode (models from any provider) | Name the skill in a sentence; the model loads it through the `skill` tool | `Use the hq skill, --stay: add CSV export to the api` | Docs only |
+| Cursor (Agent mode) | Name the skill in a sentence in Agent (basic support: W channel or fallback mode) | `Use the hq skill: add CSV export to the api` | Docs only |
+| Other tools that read SKILL.md | Use the tool's own skill trigger; if it has none, name the skill in a sentence | `Use the hq-retro skill for a retro` | See `hosts/generic.md` |
+
+**Kimi and Antigravity are not hosts**: you don't invoke hq inside their sessions. They are assist workers that any host above hands tasks to:
+
+```
+/hq --assist kimi add CSV export to the api          # Claude Code
+$hq --assist antigravity add CSV export to the api   # Codex
+```
+
+In Claude Code the stage skills (`/hq-research`, `/hq-prd`, and so on) can only be invoked by typing the command; the model won't pick them on its own. On other hosts, name them the same way as above, for example `$hq-plan` in Codex.
+
 ---
 
 ## Basic use

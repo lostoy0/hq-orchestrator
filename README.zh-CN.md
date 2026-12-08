@@ -66,6 +66,30 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.14.0/ins
 
 用插件方式装在 Claude Code 里时，命令带前缀，如 `/hq-orchestrator:hq`。
 
+### 在不同宿主的会话里怎么调用
+
+上表是 Claude Code 的写法。其他宿主触发技能的方式不同，但参数（`--stay`、`--backlog`、`--assist` 等）和用法一样，写在技能名后面即可；没有斜杠命令的宿主，用一句话点名技能，把参数原样写进去。
+
+| 宿主（会话里跑的模型） | 怎么调用 | 例子 | 状态 |
+|---|---|---|---|
+| Claude Code（Claude 模型，本地 CLI、桌面端、IDE、云端会话） | 斜杠命令；插件方式带前缀 `hq-orchestrator:`。也可以说“司令部模式”“总指挥”让模型自动选中 `/hq` | `/hq 给 api 加导出 CSV`<br>`/hq-orchestrator:hq --stay` | 实际使用 |
+| Claude Code 接 DeepSeek 等后端（`ANTHROPIC_BASE_URL` 指向别家） | 同 Claude Code，换后端不影响调用方式 | `/hq --backlog R1` | 同 Claude Code |
+| Codex CLI（GPT 系列模型） | 用 `$` 点名技能，或输入 `/skills` 从列表里选；描述匹配时模型也会自动选用 | `$hq 给 api 加导出 CSV`<br>`$hq-retro` | 按官方文档整理，未实机运行 |
+| Codex 接 DeepSeek | 同 Codex | `$hq --assist kimi <目标>` | 同 Codex |
+| DeepSeek Harness（dsh，DeepSeek 模型） | 用一句话点名技能；是否支持 `/hq` 这类斜杠触发待核实。首次运行前先按 `hosts/dsh.md` 开启子代理模型选择 | `用 hq 技能：给 api 加导出 CSV` | 只读过文档 |
+| OpenCode（任意 provider 的模型） | 用一句话点名技能，模型通过 `skill` 工具加载 | `用 hq 技能，--stay：给 api 加导出 CSV` | 只读过文档 |
+| Cursor（Agent 模式） | 在 Agent 里用一句话点名技能（基础支持，走 W 通道或降级模式） | `用 hq 技能：给 api 加导出 CSV` | 只读过文档 |
+| 其他支持 SKILL.md 的工具 | 按该工具的技能触发方式；没有时用一句话点名 | `用 hq-retro 技能复盘` | 见 `hosts/generic.md` |
+
+**Kimi、Antigravity 不是宿主**，不在它们的会话里调用 hq。它们作为辅助执行者，由上面任一宿主派活：
+
+```
+/hq --assist kimi 给 api 加导出 CSV          # Claude Code
+$hq --assist antigravity 给 api 加导出 CSV   # Codex
+```
+
+阶段技能（`/hq-research`、`/hq-prd` 等）在 Claude Code 里只能手动输入命令调用，模型不会自动选中；在其他宿主里同样用上面的方式点名，例如 Codex 里写 `$hq-plan`。
+
 ---
 
 ## 基本用法
