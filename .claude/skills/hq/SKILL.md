@@ -26,10 +26,10 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 ## 辅助执行者（可选，默认关闭）
 
 让主宿主只做难的、重要的任务，把需求明确的中低难度任务交给更便宜的辅助模型（如 Codex、Kimi），产出一律由主宿主审核后才归并。**主宿主就是运行本插件的宿主和模型**（Claude Code、Codex、dsh 等都可能），不要假定是 Claude；接手、审核、重新选档都按主宿主自己的映射。
-- **开启**：三层设置，后者逐项覆盖前者：用户级 `~/.hq/config.yaml`（所有项目共用，`$HQ_HOME` 可改目录）→ 项目 PLAYBOOK 授权区的 `assist` → 命令参数 `/hq --assist codex,kimi [--assist-max T0|T1|T2|T3] <目标>`（按顺序优先，只影响本次运行）。`--assist-max` 默认 T2；T3 要用户明确给出（`--assist-max T3` 或明说“T3 也交给辅助”），T4 不接受。`--assist off` 本次关闭；PLAYBOOK 里 `use: []` 表示沿用用户级，`use: off` 才是本项目关闭。`--stay` 可以和它连用。
-- **保存设置**：`--save` 把本次的辅助设置写进用户级配置（以后所有项目都生效），`--save-project` 只写进本项目 PLAYBOOK。可以同时带 `--assist-max <档>`、`--assist-models T0=<模型>,T1=<模型>,T2=<模型>[,T3=<模型>]`、`--assist-effort T0=low,T1=low,T2=medium[,T3=xhigh]`，它们作用于 `--assist` 名单里的第一个 profile；新 profile 还可带 `--assist-cli <cli>`、`--assist-env-file <路径>`（例如 kimi）。都用同目录的 `scripts/assist-config.py set` 写入（`--scope user|project --use <名单> [--max-tier <档>] [--profile <名> --cli … --env-file … --models … --effort …] --auto-models`），不要手改文件；`--auto-models` 只补没填的 codex 档位，不覆盖已填的。没给目标（如 `/hq --assist codex --save`）时只保存不运行：保存后运行 `assist-config.py show`，把它的输出（写到哪个文件、名单、每档模型和思考深度、来源）原样给用户，再说一句“要改某一档，用 `--assist-models T2=<模型>` 再保存一次”，然后结束。`set` 失败（退出码 1）时把它的错误原样告诉用户，不加 `--force` 重试。`/hq --assist-show` 只运行 `show` 和 `check` 并报告，不保存、不运行。用户用自然语言说同样的意思（“以后辅助都用 codex，T2 用 gpt-6.2-astra、思考 high”“只给这个项目配 kimi”），等同对应的参数。
-- **配置**：每个辅助执行者是 PLAYBOOK `assist.profiles` 里的一项：用哪个 CLI（W 通道）、T0–T2（`max_tier: T3` 时含 T3）各用什么模型、可选 `env_file`（接口地址和密钥，权限 600；只写路径，密钥绝不写进 PLAYBOOK、台账或说明）。Kimi 的接法见 `references/hosts/kimi.md`。没有同名 profile 时：名字正好是 W 通道支持的 CLI（codex、claude、opencode、cursor、dsh）就直接用这个 CLI；否则这个名字本次不可用。**某档没填模型时**：codex 用 `assist-config.py check --json` 的 `fills`（读本机 `codex debug models` 的模型目录、按模型说明推荐的模型和思考深度），本次照用，台账“决策”区记一行 `assist_auto_models:<profile>:<T0=…,…>`，第一次汇报里说明一次并给出保存命令（`/hq --assist codex --save`）；其他 CLI 按其宿主文档第 3 节的档位映射选（`max_tier: T3` 时 T3 必须填模型，`check` 否则报错）。
-- **路由、审核、回收、停用**：只按 `calibration.md` 规则 10 执行。辅助不可用、连续失败 2 次或累计失败达到 `assist.max_failures`（默认 2）就停用它；全部停用后本次剩余任务全部由主宿主自己做，不停下问用户。第 1 步把生效的设置写进台账头部 `assist:`，例如 `assist: codex,kimi ≤T2`（开了 T3 写 `≤T3`）。
+- **开启**：三层设置，后者逐项覆盖前者：用户级 `~/.hq/config.yaml`（所有项目共用，`$HQ_HOME` 可改目录）→ 项目 PLAYBOOK 授权区的 `assist` → 命令参数 `/hq --assist codex,kimi [--assist-max T0|T1|T2|T3|T4] <目标>`（按顺序优先，只影响本次运行）。`--assist-max` 默认 T2；T3、T4 要用户明确给出（`--assist-max T3|T4` 或明说“T4 也交给辅助”）。`--assist off` 本次关闭；PLAYBOOK 里 `use: []` 表示沿用用户级，`use: off` 才是本项目关闭。`--stay` 可以和它连用。
+- **保存设置**：`--save` 把本次的辅助设置写进用户级配置（以后所有项目都生效），`--save-project` 只写进本项目 PLAYBOOK。可以同时带 `--assist-max <档>`、`--assist-models T0=<模型>,T1=<模型>,T2=<模型>[,T3=<模型>,T4=<模型>]`、`--assist-effort T0=low,T1=low,T2=medium[,T3=xhigh,T4=xhigh]`，它们作用于 `--assist` 名单里的第一个 profile；新 profile 还可带 `--assist-cli <cli>`、`--assist-env-file <路径>`（例如 kimi）。都用同目录的 `scripts/assist-config.py set` 写入（`--scope user|project --use <名单> [--max-tier <档>] [--profile <名> --cli … --env-file … --models … --effort …] --auto-models`），不要手改文件；`--auto-models` 只补没填的 codex 档位，不覆盖已填的。没给目标（如 `/hq --assist codex --save`）时只保存不运行：保存后运行 `assist-config.py show`，把它的输出（写到哪个文件、名单、每档模型和思考深度、来源）原样给用户，再说一句“要改某一档，用 `--assist-models T2=<模型>` 再保存一次”，然后结束。`set` 失败（退出码 1）时把它的错误原样告诉用户，不加 `--force` 重试。`/hq --assist-show` 只运行 `show` 和 `check` 并报告，不保存、不运行。用户用自然语言说同样的意思（“以后辅助都用 codex，T2 用 gpt-6.2-astra、思考 high”“只给这个项目配 kimi”），等同对应的参数。
+- **配置**：每个辅助执行者是 PLAYBOOK `assist.profiles` 里的一项：用哪个 CLI（W 通道）、T0–T2（`max_tier` 为 T3/T4 时含到该档）各用什么模型、可选 `env_file`（接口地址和密钥，权限 600；只写路径，密钥绝不写进 PLAYBOOK、台账或说明）。Kimi 的接法见 `references/hosts/kimi.md`。没有同名 profile 时：名字正好是 W 通道支持的 CLI（codex、claude、opencode、cursor、dsh）就直接用这个 CLI；否则这个名字本次不可用。**某档没填模型时**：codex 用 `assist-config.py check --json` 的 `fills`（读本机 `codex debug models` 的模型目录、按模型说明推荐的模型和思考深度），本次照用，台账“决策”区记一行 `assist_auto_models:<profile>:<T0=…,…>`，第一次汇报里说明一次并给出保存命令（`/hq --assist codex --save`）；其他 CLI 按其宿主文档第 3 节的档位映射选（`max_tier` 为 T3/T4 时 T3 起到该档都必须填模型，`check` 否则报错）。
+- **路由、审核、回收、停用**：只按 `calibration.md` 规则 10 执行。辅助不可用、连续失败 2 次或累计失败达到 `assist.max_failures`（默认 2）就停用它；全部停用后本次剩余任务全部由主宿主自己做，不停下问用户。第 1 步把生效的设置写进台账头部 `assist:`，例如 `assist: codex,kimi ≤T2`（开了 T3、T4 写 `≤T3`、`≤T4`）。
 
 ## 升级（`/hq --update`）
 
@@ -146,7 +146,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 - **并发要求不改档位**（`calibration.md` 规则 11）：“尽量多开”、任务多、槽位或预算紧张、限流，都只调并发和排队，不降模型或思考深度；用户明确授权“为多开可以用低档”时才按规则 11 降，`flags` 记 `downgrade:user_allowed(-N)`。
 - 难度看不准（模糊度 2 分）时，先派短小的调研子会话消除不确定性，再按实际难度派实现任务。
 - 选档理由在台账备注里写一句，方便用户纠正。
-- **辅助执行者开启时**：打完分、选好档后，按 `calibration.md` 规则 10 决定这个任务给主宿主还是给辅助；给辅助的，模型取该 profile 对应档位的模型，台账“模型/深度”列写 `<profile>:<模型>`。T3 只在 `max_tier: T3` 时才可能给辅助，T4 永远不给；辅助的 T3 任务失败或卡住时由主宿主按自己的 T3/T4 映射接手，不在辅助里重试同一档。
+- **辅助执行者开启时**：打完分、选好档后，按 `calibration.md` 规则 10 决定这个任务给主宿主还是给辅助；给辅助的，模型取该 profile 对应档位的模型，台账“模型/深度”列写 `<profile>:<模型>`。T3、T4 只在 `max_tier` 达到该档时才可能给辅助；辅助的 T3、T4 任务失败或卡住时由主宿主按自己的映射接手（T3 用 T3/T4，T4 用 T4），不在辅助里重试同一档。
 - 档位表和修正规则只在 `calibration.md` 里维护，复盘只调那个文件，本文件不重复。
 
 ## 第 4 步：选运行位置
@@ -225,7 +225,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 步骤：
 1. **看报告**：必须按模板交付，缺验证证据的视为没完成。`STATUS: PARTIAL`/`NEEDS_INPUT`、有 `BLOCKERS`，或 `VERIFY` 显示依据不足（如事实只来自搜索摘要）的产物，不得作为下游任务的依据：先按 `references/blockers.md` 第 4 节补救后重做，或经用户明确同意降级并标注。完成判定看 `## 交付` 小节标题、其中的 `STATUS: DONE` 和有结果的 `VERIFY:`（或约定的完成文件），用 `scale.py delivered`；正文里出现“交付”两个字（如“交付段待补记”）不算。
 2. **查漂移**：`git fetch origin hq/<id>`，`git diff --stat`，确认没越出归属文件。只有 high 级任务才由主会话逐个复跑验收命令。
-3. **独立审核**（high 级，或 T3 及以上，或改动超过约 300 行；辅助执行者的产出超过约 150 行；**辅助执行者的 T3 产出必审**，不论行数，`trigger` 记 `tier`）：另派只读审核子代理，只给代码和验收标准，不给实现者的结论。审核发现的每个问题记进审核任务的 `found_issues`（标严重度和引入它的来源任务），汇总时计到来源任务头上（来源任务的 `issues.integration` 不再重复记）；只做了部分验证（如只核对文档、没实机运行）的，`verify_pass` 记 `"partial"`，不记 `true`。
+3. **独立审核**（high 级，或 T3 及以上，或改动超过约 300 行；辅助执行者的产出超过约 150 行；**辅助执行者的 T3、T4 产出必审**，不论行数，`trigger` 记 `tier`）：另派只读审核子代理，只给代码和验收标准，不给实现者的结论。审核发现的每个问题记进审核任务的 `found_issues`（标严重度和引入它的来源任务），汇总时计到来源任务头上（来源任务的 `issues.integration` 不再重复记）；只做了部分验证（如只核对文档、没实机运行）的，`verify_pass` 记 `"partial"`，不记 `true`。
 4. **归并**：普通任务也按组，按 DAG 拓扑顺序合进 `hq/integration`（分片任务用 `scale.py merge-group` 取这一组）：
    - doc 级与配置/数字类小改动（改枚举、改超时数字）：看 diff + 机械检查即合，不跑测试。
    - 普通代码：每次巡检把已交付的攒成一组合入，合完统一跑一次受影响部分的校验（分片任务：类型检查 + 各片改动并集的关联测试）。

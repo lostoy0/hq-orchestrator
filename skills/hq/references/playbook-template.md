@@ -34,7 +34,7 @@ share_hint: pending       # pending | shown：/hq-retro 是否已提示过“可
 assist:                   # 辅助执行者（calibration.md 规则 10），默认关闭。优先级：用户级 ~/.hq/config.yaml < 这里 < /hq --assist …
                           # 建议用命令写，不用手改：/hq --assist codex --save（所有项目）或 --save-project（本项目），或 scripts/assist-config.py set
   use: []                 # 按优先顺序，如 [codex, kimi]；[] = 沿用用户级配置（没有就是关闭）；off = 本项目关闭
-  max_tier: <T2>          # 辅助最多承接到哪一档：T0–T3（T4 始终由主宿主做）；<T2> = 沿用用户级，没有就是 T2。T3 要用户明确授权，产出必审，见 calibration.md 规则 10
+  max_tier: <T2>          # 辅助最多承接到哪一档：T0–T4；<T2> = 沿用用户级，没有就是 T2。T3、T4 要用户明确授权，产出必审，见 calibration.md 规则 10
   max_failures: 2         # 本次运行里某个辅助累计失败几次就停用它（连续失败 2 次、不可用时都会立即停用）；全部停用后剩余任务由主宿主做
   profiles:               # 每个辅助执行者一项；模型名填你账户里实际可用的。codex 可不填 models：按本机 `codex debug models` 自动推荐（assist-config.py suggest）；<占位符> 视为没填
     codex:

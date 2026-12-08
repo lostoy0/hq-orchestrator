@@ -181,9 +181,9 @@ cost_weight: …            # 各计费方的额度成本，影响拿不准难�
 
 ### 怎么工作
 
-- **怎么分**（`skills/hq/calibration.md` 规则 10）：只有档位 ≤ `max_tier`（默认 T2）、风险低、需求明确、一条命令就能验证对错、且不是共享接口这类前置任务的，才交给辅助；T4、high/e2e 级、架构、安全、数据、并发、迁移、根因不明的问题和所有审核都留给主宿主，T3 默认也留给主宿主（`max_tier` 设成 T3 时才交出去）。
-- **怎么审**：辅助的产出一律由主宿主审核，不按“审核降一档”的规则降档；改动超过约 150 行另派独立审核；辅助做的 T3 不论行数都另派独立审核。
-- **失败怎么办**：辅助失败一次，就由主宿主高一档从它的分支接手；T3 失败或卡住时由主宿主按自己的 T3/T4 映射接手，不在辅助里重试。辅助**不可用**（CLI 起不来、未登录、限流、缺密钥）立即停用；**连续失败 2 次**或累计失败达到 `max_failures`（默认 2）也停用。所有辅助都停用后，本次剩余任务**全部由主宿主自己做**，不会停下来问你，只在汇报里说明一次。
+- **怎么分**（`skills/hq/calibration.md` 规则 10）：只有档位 ≤ `max_tier`（默认 T2）、风险低、需求明确、一条命令就能验证对错、且不是共享接口这类前置任务的，才交给辅助；high/e2e 级、架构、安全、数据、并发、迁移、根因不明的问题和所有审核都留给主宿主，T3、T4 默认也留给主宿主（`max_tier` 设到 T3 或 T4 时才交出去）。
+- **怎么审**：辅助的产出一律由主宿主审核，不按“审核降一档”的规则降档；改动超过约 150 行另派独立审核；辅助做的 T3、T4 不论行数都另派独立审核。
+- **失败怎么办**：辅助失败一次，就由主宿主高一档从它的分支接手；T3、T4 失败或卡住时由主宿主按自己的映射接手，不在辅助里重试。辅助**不可用**（CLI 起不来、未登录、限流、缺密钥）立即停用；**连续失败 2 次**或累计失败达到 `max_failures`（默认 2）也停用。所有辅助都停用后，本次剩余任务**全部由主宿主自己做**，不会停下来问你，只在汇报里说明一次。
 - **效果看数据**：task 记录多了 `assist` 字段，`metrics.py` 报告的“3d 辅助执行者 vs 主宿主”按档位对比一次通过率和回收率，`/hq-retro` 据此建议调低 `max_tier` 或停用某个辅助。
 - **注意**：辅助走 W 通道，在本机（或云端容器）里运行，占本地 CPU 和内存；云端会话里要装好 CLI、放行接口主机、配好密钥，否则自动全部留给主宿主。外部模型失败重来会吃掉省下的额度，所以拿不准难度的任务不会交出去。
 
@@ -192,8 +192,8 @@ cost_weight: …            # 各计费方的额度成本，影响拿不准难�
 | 项 | 说明 |
 |---|---|
 | 平台（profile） | `codex`（装了 codex CLI 就能用，模型自动读取）；`kimi` 等第三方接口经 `claude` CLI 接入，要 `env_file`（见 `skills/hq/references/hosts/kimi.md`，**只按公开资料整理，未实机运行**）；也可以用 `opencode`、`cursor`、`dsh` CLI。多个按顺序优先，前一个停用后用下一个 |
-| 档位 | 默认只有 **T0–T2** 交给辅助（`max_tier` 默认 T2）；明确设 `max_tier: T3`（`--assist-max T3`）时 T3 也交出去，产出必审。T4 和所有审核**始终由主宿主做**，用主宿主自己的映射（Claude Code 为 haiku/sonnet/opus，见 `skills/hq/references/hosts/claude-code.md` 第 3 节） |
-| 每档模型、思考深度 | 每个 profile 的 `models`、`effort` 按 T0、T1、T2（开了 T3 再加 T3）分别填；codex 可以不填，按本机模型目录自动推荐（T3 推荐强模型）；其他 CLI 开了 T3 必须填 T3 的模型；思考深度没填时 codex 按档位默认（T0/T1 low、T2/T3 medium），其他 CLI 不传 |
+| 档位 | 默认只有 **T0–T2** 交给辅助（`max_tier` 默认 T2）；明确设 `max_tier: T3` 或 `T4`（`--assist-max T3|T4`）时到该档的任务也交出去，产出必审。所有审核**始终由主宿主做**，用主宿主自己的映射（Claude Code 为 haiku/sonnet/opus，见 `skills/hq/references/hosts/claude-code.md` 第 3 节） |
+| 每档模型、思考深度 | 每个 profile 的 `models`、`effort` 按 T0、T1、T2（开了 T3、T4 再加到该档）分别填；codex 可以不填，按本机模型目录自动推荐（T3、T4 推荐强模型）；其他 CLI 开了 T3/T4 必须填到该档的模型；思考深度没填时 codex 按档位默认（T0/T1 low、T2/T3 medium、T4 high），其他 CLI 不传 |
 | 和宿主的关系 | 配置不分宿主：在 Claude Code 里运行就用这份名单；在 Codex 里运行时 `codex` 和主宿主相同，自动跳过，用名单里的下一个（如 kimi） |
 | 生效顺序 | 用户级 `~/.hq/config.yaml`（所有项目）< 项目 `.hq/PLAYBOOK.md` 的 `assist`（只这个项目）< 本次 `/hq --assist …` 参数，**逐项**覆盖：项目里只改 T2 的模型，其余照用用户级 |
 
@@ -203,6 +203,7 @@ cost_weight: …            # 各计费方的额度成本，影响拿不准难�
 /hq --assist codex,kimi <目标>            # 本次运行，按顺序优先
 /hq --assist kimi --assist-max T1 <目标>  # 只把 T0–T1 交出去
 /hq --assist codex --assist-max T3 <目标> # T3 也交出去（产出必审）
+/hq --assist codex --assist-max T4 <目标> # T3、T4 都交出去（产出必审）
 /hq --assist off <目标>                   # 本次关闭
 ```
 
@@ -221,9 +222,10 @@ cost_weight: …            # 各计费方的额度成本，影响拿不准难�
 /hq --assist kimi --assist-cli claude --assist-env-file ~/.hq/env/kimi.env --assist-models T0=<模型>,T1=<模型>,T2=<模型> --save
 /hq --assist codex,kimi --save
 ```
-让辅助也承接 T3（默认只到 T2；T3 的产出一律另派独立审核，失败由主宿主接手）：
+让辅助也承接 T3 或 T4（默认只到 T2；T3、T4 的产出一律另派独立审核，失败由主宿主接手）：
 ```
 /hq --assist codex --assist-max T3 --assist-models T3=gpt-6.2-sol --assist-effort T3=xhigh --save
+/hq --assist codex --assist-max T4 --assist-models T3=gpt-6.2-sol,T4=gpt-6.2-astra --assist-effort T3=xhigh,T4=xhigh --save
 ```
 项目 PLAYBOOK 里自己写过 `max_tier` 的，项目值优先，`/hq --assist-show` 会提醒；v0.15.0 之前模板自带、没改过的那行 `max_tier: T2` 视为没写。
 
@@ -252,7 +254,7 @@ S=$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skill
 | `python3 "$S" set --scope user --use codex --auto-models` | 全局启用 codex，模型按推荐填 |
 | `python3 "$S" set --scope user --profile codex --models T2=gpt-6.2-astra --effort T2=high` | 全局改某一档 |
 | `python3 "$S" set --scope project --project ~/code/my-app --max-tier T1` | 只改指定项目 |
-| `python3 "$S" set --scope user --max-tier T3 --profile codex --models T3=gpt-6.2-sol --effort T3=xhigh` | 全局让辅助承接 T3（T4 不接受） |
+| `python3 "$S" set --scope user --max-tier T3 --profile codex --models T3=gpt-6.2-sol --effort T3=xhigh` | 全局让辅助承接 T3（`--max-tier T4` 则到 T4） |
 | `python3 "$S" show --project ~/code/my-app` | 该项目生效的设置和来源 |
 | `python3 "$S" check --project ~/code/my-app` | 校验模型、思考深度和 `env_file` |
 
@@ -489,7 +491,7 @@ PLAYBOOK 的 `runs_persist`：
 | **OpenCode（V2）** | `hosts/opencode.md` + `adapters/opencode/` | 原生宿主：`hq-t0…t4` 子代理各带 `provider/model#variant`，档位逐任务生效；**只读过官方文档，未实机运行** |
 | Cursor | `hosts/generic.md` | 基础支持：技能目录按官方文档登记，**未实机运行**；有 shell 用 W 通道，否则**降级模式**（主会话按同样的计划、台账和质量门槛串行亲自执行）。原生子代理适配见 `docs/design-more-hosts.md` |
 | 其他支持 SKILL.md 的工具 | `hosts/generic.md` | 同上；可用 `npx skills add` 安装 |
-| Kimi（辅助执行者，不是宿主） | `hosts/kimi.md` | 经 W 通道承接 T0–T2 任务（`max_tier: T3` 时含 T3）；**只按公开资料整理，未实机运行** |
+| Kimi（辅助执行者，不是宿主） | `hosts/kimi.md` | 经 W 通道承接 T0–T2 任务（`max_tier` 为 T3/T4 时含到该档）；**只按公开资料整理，未实机运行** |
 
 ## 设计要点
 

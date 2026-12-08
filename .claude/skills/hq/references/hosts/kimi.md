@@ -2,7 +2,7 @@
 
 ## 1. 概述与核实状态
 
-Kimi 在 hq 里**不是宿主**，而是**辅助执行者**：主宿主（运行 hq 的宿主，如 Claude Code、Codex）按 `calibration.md` 规则 10 把需求明确的 T0–T2 任务（用户把 `max_tier` 设成 T3 时含 T3）交给它，经 W 通道（`scripts/cli-worker.sh`）在独立 worktree 里执行，产出由主宿主审核。
+Kimi 在 hq 里**不是宿主**，而是**辅助执行者**：主宿主（运行 hq 的宿主，如 Claude Code、Codex）按 `calibration.md` 规则 10 把需求明确的 T0–T2 任务（用户把 `max_tier` 设成 T3、T4 时含到该档）交给它，经 W 通道（`scripts/cli-worker.sh`）在独立 worktree 里执行，产出由主宿主审核。
 
 核实状态（2026-11-25）：**只按公开资料整理，未实机运行。** 接口地址、模型名、计费口径都标“待核实”，首次使用后把实际值写进项目 `.hq/PLAYBOOK.md`，并在 CHANGELOG 里更新核实状态。
 
@@ -27,7 +27,7 @@ Kimi 在 hq 里**不是宿主**，而是**辅助执行者**：主宿主（运行
 
 ## 3. 档位映射（只到 T2）
 
-辅助执行者默认最多承接 T2，用户明确授权时可到 T3（规则 10；开了 T3 必须给 T3 填模型，`check` 否则报错）。具体模型名以 Moonshot 控制台当前列表为准（**待核实**），写进 PLAYBOOK `assist.profiles.kimi.models`：
+辅助执行者默认最多承接 T2，用户明确授权时可到 T3 或 T4（规则 10；开了 T3/T4 必须给到该档的每档填模型，`check` 否则报错）。具体模型名以 Moonshot 控制台当前列表为准（**待核实**），写进 PLAYBOOK `assist.profiles.kimi.models`：
 
 | 档位 | 建议 | 思考深度 |
 |---|---|---|
@@ -64,7 +64,7 @@ chmod 600 ~/.hq/env/kimi.env
 ```yaml
 assist:
   use: [kimi]
-  max_tier: T2            # 可选 T0–T3，默认 T2；T3 要明确授权（规则 10）
+  max_tier: T2            # 可选 T0–T4，默认 T2；T3、T4 要明确授权（规则 10）
   profiles:
     kimi:
       cli: claude
