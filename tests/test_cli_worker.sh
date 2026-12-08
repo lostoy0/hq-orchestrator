@@ -110,7 +110,7 @@ s=$(wait_state on done); u=$(W usage --id on); [ "$(jget "$u" tokens)" = null ] 
 W start --id gx --cli gemini --model m --brief "$T/brief.md" >/dev/null 2>&1; rc=$?
 [ $rc -eq 2 ] && [ ! -e .hq/worktrees/gx ] && [ ! -e .hq/workers/gx ] && ok "--cli gemini rejected (removed)" || bad "gemini rejected" "rc=$rc"
 # 后端目录里每个 CLI 都有假 CLI（测试覆盖约定）
-miss=""; for f in "$HERE"/skills/hq/scripts/backends/*.sh; do c=$(basename "$f" .sh); b=$c; [ $c = cursor ] && b=cursor-agent; [ -x "$HERE/tests/fixtures/fake-cli/$b" ] || miss="$miss $c"; done
+miss=""; for f in "$HERE"/skills/hq/scripts/backends/*.sh; do c=$(basename "$f" .sh); b=$c; [ $c = cursor ] && b=cursor-agent; [ $c = antigravity ] && b=agy; [ -x "$HERE/tests/fixtures/fake-cli/$b" ] || miss="$miss $c"; done
 [ -z "$miss" ] && ok "every backend has a fake CLI" || bad "fake CLI missing" "$miss"
 
 # 8b dsh 后端：headless --json，模型经 --patch + HQ_DSH_* 传入，medium 映射为 high，workspace-write 代提交
@@ -135,6 +135,24 @@ W start --id ds8 --cli dsh --model m --env-file "$T/ds.env" --sandbox read-only 
 s=$(wait_state ds8 done); grep -q -- 'backends/dsh-envfile.patch.yml' .hq/workers/ds8/out.jsonl && grep -q 'env 文件为准' .hq/workers/ds8/notes && ok "dsh --env-file -> no saved-credential patch" || bad "dsh envfile" "$s $(head -1 .hq/workers/ds8/out.jsonl)"
 FAKE_NO_USAGE=1 FAKE_EXIT=1 W start --id ds7 --cli dsh --model m --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state ds7 failed); u=$(W usage --id ds7); [ "$s" = failed ] && [ "$(jget "$u" tokens)" = null ] && ok "dsh failure -> failed, usage null" || bad "dsh fail" "$s $u"
+
+# 8c antigravity 后端（agy）：提示词是 -p 的值；workspace-write → --sandbox + 代提交；read-only → --mode plan
+FAKE_WRITE=out.txt W start --id ag1 --cli antigravity --model gemini-x --effort high --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ag1 done); [ "$s" = done ] && ok "antigravity worker done" || bad "antigravity done" "$s"
+grep -q -- '--output-format stream-json --model gemini-x --sandbox --effort high -p do the task' .hq/workers/ag1/out.jsonl && grep -q '"prompt","text":"do the task' .hq/workers/ag1/out.jsonl && grep -q '"stdin","text":""' .hq/workers/ag1/out.jsonl && ok "antigravity args, brief as -p value, no stdin" || bad "antigravity args" "$(head -3 .hq/workers/ag1/out.jsonl)"
+git show hq/ag1:out.txt >/dev/null 2>&1 && grep -q 'cli-worker' .hq/workers/ag1/notes && ok "antigravity workspace-write proxy commit" || bad "antigravity commit" "$(cat .hq/workers/ag1/notes 2>&1)"
+# result.usage：1200+120=1320，cache_read 不计
+u=$(W usage --id ag1); [ "$(jget "$u" tokens)" = 1320 ] && [ "$(jget "$u" cost_usd)" = null ] && [ "$(jget "$u" source)" = antigravity:result.usage ] && ok "usage antigravity from result (cache read excluded)" || bad "usage antigravity" "$u"
+W start --id ag2 --cli antigravity --model gemini-x-low --effort high --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ag2 done); grep -q -- '--mode plan' .hq/workers/ag2/out.jsonl && ! grep -q -- '--sandbox' .hq/workers/ag2/out.jsonl && ! grep -q -- '--effort' .hq/workers/ag2/out.jsonl && grep -q '忽略 --effort high' .hq/workers/ag2/notes && ! grep -q 'cli-worker' .hq/workers/ag2/notes && ok "antigravity read-only -> --mode plan; suffixed model drops --effort" || bad "antigravity ro" "$(head -1 .hq/workers/ag2/out.jsonl) $(cat .hq/workers/ag2/notes 2>&1)"
+FAKE_NO_RESULT=1 W start --id ag3 --cli antigravity --model m --effort low --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ag3 done); u=$(W usage --id ag3); [ "$(jget "$u" tokens)" = 1320 ] && [ "$(jget "$u" source)" = antigravity:step_update.usage ] && ok "usage antigravity summed over steps without result" || bad "usage antigravity steps" "$u"
+W start --id ag4 --cli antigravity --model m --brief "$T/brief.md" --sandbox danger-full-access >/dev/null 2>&1; rc=$?
+[ $rc -eq 2 ] && [ ! -e .hq/worktrees/ag4 ] && ok "antigravity danger without --allow-dangerous -> exit 2" || bad "antigravity danger gate" "rc=$rc"
+W start --id ag5 --cli antigravity --model m --brief "$T/brief.md" --sandbox danger-full-access --allow-dangerous >/dev/null 2>&1
+s=$(wait_state ag5 done); grep -q -- '--dangerously-skip-permissions' .hq/workers/ag5/out.jsonl && ! grep -q -- '--effort' .hq/workers/ag5/out.jsonl && ok "antigravity danger with --allow-dangerous, no effort when omitted" || bad "antigravity danger" "$s"
+FAKE_NO_USAGE=1 FAKE_EXIT=3 W start --id ag6 --cli antigravity --model m --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ag6 failed); u=$(W usage --id ag6); [ "$s" = failed ] && [ "$(jget "$u" tokens)" = null ] && ! git log --oneline hq/ag6 | grep -q 'cli-worker' && ok "antigravity failure -> failed, usage null, no proxy commit" || bad "antigravity fail" "$s $u"
 
 # 9 v0.5.0 --env-file / --label（辅助执行者，如 Kimi 经 claude CLI）
 printf 'ANTHROPIC_BASE_URL=https://kimi.example/anthropic\nANTHROPIC_AUTH_TOKEN=sekret-123\n' > "$T/kimi.env"; chmod 600 "$T/kimi.env"

@@ -169,7 +169,7 @@ budget_usd: 20            # 单次运行的花费上限，超出前停下来问
 remote_concurrency: 4     # 远程子会话并发上限（默认 4）；只调并发，不影响档位
 max_subtasks: 12          # 单批最多派多少个子任务（默认 12）
 autonomy: auto            # auto | confirm-plan：confirm-plan 时计划要等你确认再派发
-worker_clis: []           # 跨厂商 worker，可选 codex/claude/opencode/cursor/dsh；默认空即关闭
+worker_clis: []           # 跨厂商 worker，可选 codex/claude/opencode/cursor/dsh/antigravity；默认空即关闭
 runs_persist: off         # off | branch | commit：运行记录是否保存进仓库；云端没写时问一次
 assist: …                 # 辅助执行者，见下一节；建议用命令配置
 cost_weight: …            # 各计费方的额度成本，影响拿不准难度时往上选多少
@@ -191,7 +191,7 @@ cost_weight: …            # 各计费方的额度成本，影响拿不准难�
 
 | 项 | 说明 |
 |---|---|
-| 平台（profile） | `codex`（装了 codex CLI 就能用，模型自动读取）；`kimi` 等第三方接口经 `claude` CLI 接入，要 `env_file`（见 `skills/hq/references/hosts/kimi.md`，**只按公开资料整理，未实机运行**）；也可以用 `opencode`、`cursor`、`dsh` CLI。多个按顺序优先，前一个停用后用下一个 |
+| 平台（profile） | `codex`（装了 codex CLI 就能用，模型自动读取）；`kimi` 等第三方接口经 `claude` CLI 接入，要 `env_file`（见 `skills/hq/references/hosts/kimi.md`，**只按公开资料整理，未实机运行**）；也可以用 `opencode`、`cursor`、`dsh` CLI，或 `antigravity`（Antigravity CLI `agy`，已实机运行，见 `skills/hq/references/hosts/antigravity.md`）。多个按顺序优先，前一个停用后用下一个 |
 | 档位 | 默认只有 **T0–T2** 交给辅助（`max_tier` 默认 T2）；明确设 `max_tier: T3` 或 `T4`（`--assist-max T3|T4`）时到该档的任务也交出去，产出必审。所有审核**始终由主宿主做**，用主宿主自己的映射（Claude Code 为 haiku/sonnet/opus，见 `skills/hq/references/hosts/claude-code.md` 第 3 节） |
 | 每档模型、思考深度 | 每个 profile 的 `models`、`effort` 按 T0、T1、T2（开了 T3、T4 再加到该档）分别填；codex 可以不填，按本机模型目录自动推荐（T3、T4 推荐强模型）；其他 CLI 开了 T3/T4 必须填到该档的模型；思考深度没填时 codex 按档位默认（T0/T1 low、T2/T3 medium、T4 high），其他 CLI 不传 |
 | 和宿主的关系 | 配置不分宿主：在 Claude Code 里运行就用这份名单；在 Codex 里运行时 `codex` 和主宿主相同，自动跳过，用名单里的下一个（如 kimi） |
@@ -268,13 +268,13 @@ S=$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skill
 
 默认关闭。`skills/hq/scripts/cli-worker.sh` 在独立 git worktree（`.hq/worktrees/<id>`，分支 `hq/<id>`）里后台运行一个 CLI worker，任何有 shell 的宿主都能用：
 ```bash
-cli-worker.sh start --id t2 --cli codex|claude|opencode|cursor|dsh --model <m> [--effort <e>] --brief <说明文件> [--sandbox read-only|workspace-write]
+cli-worker.sh start --id t2 --cli codex|claude|opencode|cursor|dsh|antigravity --model <m> [--effort <e>] --brief <说明文件> [--sandbox read-only|workspace-write]
 cli-worker.sh status|stop|usage --id t2      # 输出 JSON
 cli-worker.sh list
 ```
 - **开启**：用和宿主不同厂商的 CLI 做 worker（跨厂商），需要在 `.hq/PLAYBOOK.md` 授权区写 `worker_clis`（如 `[codex, claude]`）。宿主自己的 CLI（如 Cursor 宿主用 `--cli cursor`）不需要授权，这也是 Cursor 宿主让档位生效的方式。
 - **沙箱**：默认 `workspace-write`。`danger-full-access` 会关闭全部防护，**必须同时传 `--allow-dangerous`**，否则拒绝并以退出码 2 退出。
-- **各 CLI**：命令和沙箱映射见 `skills/hq/references/runtimes.md` 的 W 节。opencode、cursor 两个后端只按文档和源码写成、用假 CLI 测过，**未实机运行**；opencode 和 cursor 没有“只限工作区”的沙箱，`workspace-write` 也会放开 shell。dsh 后端已实机运行，`workspace-write` 是真正的文件沙箱（不限网络）；桌面版不把 `dsh` 放进 PATH 时，后端自动找 app 自带的 CLI（也可用 `HQ_DSH_BIN` 指定）。
+- **各 CLI**：命令和沙箱映射见 `skills/hq/references/runtimes.md` 的 W 节。opencode、cursor 两个后端只按文档和源码写成、用假 CLI 测过，**未实机运行**；opencode 和 cursor 没有“只限工作区”的沙箱，`workspace-write` 也会放开 shell。dsh 后端已实机运行，`workspace-write` 是真正的文件沙箱（不限网络）；桌面版不把 `dsh` 放进 PATH 时，后端自动找 app 自带的 CLI（也可用 `HQ_DSH_BIN` 指定）。antigravity 后端已实机运行，`workspace-write` 用 `agy --sandbox`（能写文件，命令不能写 `.git`、不联网，由 cli-worker 代提交）。
 - **用量**：`usage` 按统一口径算 tokens（input + output + cache_write，不含 cache_read）。
 
 ---
@@ -492,6 +492,7 @@ PLAYBOOK 的 `runs_persist`：
 | Cursor | `hosts/generic.md` | 基础支持：技能目录按官方文档登记，**未实机运行**；有 shell 用 W 通道，否则**降级模式**（主会话按同样的计划、台账和质量门槛串行亲自执行）。原生子代理适配见 `docs/design-more-hosts.md` |
 | 其他支持 SKILL.md 的工具 | `hosts/generic.md` | 同上；可用 `npx skills add` 安装 |
 | Kimi（辅助执行者，不是宿主） | `hosts/kimi.md` | 经 W 通道承接 T0–T2 任务（`max_tier` 为 T3/T4 时含到该档）；**只按公开资料整理，未实机运行** |
+| Antigravity（辅助执行者，不是宿主） | `hosts/antigravity.md` | 经 W 通道（`--cli antigravity`，命令 `agy`）承接 T0–T2 任务（`max_tier` 为 T3/T4 时含到该档）；已实机运行（agy 1.5.26） |
 
 ## 设计要点
 
@@ -533,7 +534,7 @@ PLAYBOOK 的 `runs_persist`：
 参考文档（skills/hq/references/）
   runtimes.md                            抽象能力、派发通道（A/B/C/D/W）通用规则和宿主索引
   scale-out.md                           大批量任务：按工作量分片、共享工具与归属、掉队再拆、分层校验、批量合入；推迟的功能及触发条件
-  hosts/*.md                             各宿主的能力表、档位映射、安装调用、待核实项；kimi.md 为辅助执行者
+  hosts/*.md                             各宿主的能力表、档位映射、安装调用、待核实项；kimi.md、antigravity.md 为辅助执行者
   brief-template.md                      子会话任务说明模板（含验证级别、检查点）与交付格式（含 BLOCKERS）
   blockers.md                            能力缺口协议：分类、补救手段、处理原则、预检、告知格式
   handoff-template.md                    本地会话交接提示词模板（含购买与反爬红线）
@@ -579,7 +580,7 @@ PLAYBOOK 的 `runs_persist`：
 for t in tests/test_*.sh; do bash "$t" || echo "FAILED: $t"; done
 python3 -m unittest discover tests
 ```
-- `test_cli_worker.sh` 用 `tests/fixtures/fake-cli/` 下的假 `codex`、`claude`、`opencode`、`cursor-agent`、`dsh` 测参数拼接和用量解析，不调用真实 CLI。
+- `test_cli_worker.sh` 用 `tests/fixtures/fake-cli/` 下的假 `codex`、`claude`、`opencode`、`cursor-agent`、`dsh`、`agy` 测参数拼接和用量解析，不调用真实 CLI。
 - `resources.sh` 支持 `HQ_FAKE_CORES`、`HQ_FAKE_LOAD1`、`HQ_FAKE_MEM_TOTAL_MB` 等环境变量注入模拟读数，用来覆盖 GREEN/YELLOW/RED 各种情况；`HQ_FAKE_UNREADABLE=cores,mem_total,…` 模拟读不到的读数（UNKNOWN）。
 
 ## 待核实项与本机验证清单
