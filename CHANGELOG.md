@@ -20,6 +20,22 @@
 
 ---
 
+## v0.15.0（2026-12-07）
+
+### 辅助执行者可选承接 T3（`--assist-max T3`），默认仍到 T2
+- **改动**：
+  - `skills/hq/scripts/assist-config.py`：`max_tier` 允许 T0–T3，T4 仍拒绝（`set --max-tier T4` 退出码 2，手写进配置的 T4 由 `check` 报错）；`--models`、`--effort` 接受 `T3=…`；`check` 对 T3 的模型和思考深度按 codex 模型目录校验（不写死，`supported_reasoning_levels` 里有就通过）；`max_tier: T3` 而 T3 没填模型时，codex 按目录推荐强模型（`--auto-models` 写入，否则 `check` 的 `fills` 本次照用），其他 CLI 报错；`show` 列出 T3 一行并按实际 `max_tier` 打印说明（T3 时为“T4 和所有审核始终由主宿主做；辅助的 T3 产出一律另派只读独立审核”）。默认 `max_tier` 仍是 T2，不配置时行为不变。
+  - 项目级覆盖：`playbook-template.md` 的 `max_tier` 改成占位符 `<T2>`（沿用用户级）；v0.15.0 之前模板自带、没改过的 `max_tier: T2 # …只能是 T0、T1 或 T2` 那一行视为没写，否则用户级 `--save` 的 T3 会被每个项目的模板默认值盖掉；项目里有意写的 `max_tier` 仍优先，`show`/`check` 提醒“项目 PLAYBOOK 的 max_tier 覆盖了用户级”。
+  - `calibration.md` 规则 10（0.5.5）：辅助最多承接到 `assist.max_tier`（默认 T2，可选 T3）；T4、high/e2e 级、所有审核始终留给主宿主。T3 交给辅助时：产出一律另派只读独立审核（不论行数）；失败或卡住由主宿主按自己的 T3/T4 映射接手，不在辅助里重试同一档。变更记录注明用户偏好、待复盘验证。
+  - `SKILL.md`“辅助执行者”一节：`--assist-max` 取值 T0–T3、默认 T2、T4 不接受，`--save` 可带 `--assist-max`、`T3=` 的模型和深度；第 3 步写明 T3 只在 `max_tier: T3` 时给辅助、失败由主宿主接手；第 8 步独立审核触发条件加“辅助执行者的 T3 产出必审”（`trigger` 记 `tier`）。
+  - `hq-retro/SKILL.md` 复盘第 10 项：不主动建议开 T3；已开的单独看辅助 T3 组，差于主宿主同档 20 个百分点或接手率超过 30% 时建议调回 T2。
+  - README（中英）、`hosts/kimi.md` 同步；`tests/test_assist_config.py` 新增 7 项（默认仍 T2、set/check 接受 T3、T3 深度按目录校验、codex 自动推荐 T3、其他 CLI 缺 T3 模型报错、拒绝 T4、模板不再钉死 max_tier），原“拒绝 T3”的断言改为拒绝 T4。
+- **原因/假设**：用户想把 codex 辅助的最高档设成 T3（gpt-6.2-sol / xhigh），原来 `--max-tier` 只认 T0–T2。T3 难度高、出错代价大，所以只做成显式选项，并用“必审 + 失败直接收回”兜住质量。预期：开了 T3 的运行里，主宿主在 T3 上花的 tokens 下降，T3 一次通过率和返工率不比主宿主自己做差。
+- **验收指标**：开了 T3 的 run 中，辅助 T3 组（3d 按档位，`assist:<profile>/T3`）一次通过率不低于主宿主同档 20 个百分点以上、接手率 ≤ 30%（至少 5 个任务）；不开 T3 的 run 行为不变。
+- **验收判定**：不适用：3d 分组按 profile 和档位拼键，样本积累前人工核对
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ## v0.14.0（2026-12-05）
 
 ### `/hq --update` 一条命令升级；安装脚本 `--latest`；重复安装提醒
