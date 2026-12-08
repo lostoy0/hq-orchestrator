@@ -169,7 +169,7 @@ budget_usd: 20            # spending cap per run; stops to ask before exceeding 
 remote_concurrency: 4     # cap on concurrent remote sessions (default 4); changes concurrency only, never tiers
 max_subtasks: 12          # max subtasks per batch (default 12)
 autonomy: auto            # auto | confirm-plan: with confirm-plan, the plan waits for your confirmation before dispatch
-worker_clis: []           # cross-vendor workers: any of codex/claude/opencode/cursor/dsh; empty (off) by default
+worker_clis: []           # cross-vendor workers: any of codex/claude/opencode/cursor/dsh/antigravity; empty (off) by default
 runs_persist: off         # off | branch | commit: whether run records are saved into the repository; asked once in the cloud if unset
 assist: …                 # assist workers, see the next section; best set with commands
 cost_weight: …            # quota cost per billing party; decides how far to round up when difficulty is uncertain
@@ -191,7 +191,7 @@ Off by default. When a large goal splits into many subtasks, the host can keep t
 
 | Item | Notes |
 |---|---|
-| Platform (profile) | `codex` (works once the codex CLI is installed; models are read automatically); `kimi` and other third-party APIs go through the `claude` CLI and need an `env_file` (see `skills/hq/references/hosts/kimi.md`, **compiled from public docs, not run on a real machine**); `opencode`, `cursor` and `dsh` CLIs also work. Several profiles are tried in order; when one is disabled the next is used |
+| Platform (profile) | `codex` (works once the codex CLI is installed; models are read automatically); `kimi` and other third-party APIs go through the `claude` CLI and need an `env_file` (see `skills/hq/references/hosts/kimi.md`, **compiled from public docs, not run on a real machine**); `opencode`, `cursor` and `dsh` CLIs also work, as does `antigravity` (the Antigravity CLI `agy`, run on a real machine; see `skills/hq/references/hosts/antigravity.md`). Several profiles are tried in order; when one is disabled the next is used |
 | Tiers | By default only **T0–T2** go to an assist worker (`max_tier` defaults to T2); set `max_tier: T3` or `T4` (`--assist-max T3|T4`) explicitly to hand out tasks up to that tier as well, whose output is always independently reviewed. All reviews **always stay with the host**, using the host's own mapping (Claude Code: haiku/sonnet/opus, see section 3 of `skills/hq/references/hosts/claude-code.md`) |
 | Model and effort per tier | Each profile's `models` and `effort` are set per T0, T1, T2 (plus T3/T4 when enabled); codex may leave them empty and get a suggestion from the local model catalog (a strong model for T3/T4); other CLIs must set models up to the enabled tier; an unset effort means the tier default for codex (T0/T1 low, T2/T3 medium, T4 high) and no `--effort` for other CLIs |
 | Relation to the host | Settings are not per host: in Claude Code the list is used as is; inside Codex, `codex` is the host itself, is skipped, and the next profile (for example kimi) is used |
@@ -268,13 +268,13 @@ S=$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skill
 
 Off by default. `skills/hq/scripts/cli-worker.sh` runs a CLI worker in the background in a separate git worktree (`.hq/worktrees/<id>`, branch `hq/<id>`); any host with a shell can use it:
 ```bash
-cli-worker.sh start --id t2 --cli codex|claude|opencode|cursor|dsh --model <m> [--effort <e>] --brief <brief file> [--sandbox read-only|workspace-write]
+cli-worker.sh start --id t2 --cli codex|claude|opencode|cursor|dsh|antigravity --model <m> [--effort <e>] --brief <brief file> [--sandbox read-only|workspace-write]
 cli-worker.sh status|stop|usage --id t2      # JSON output
 cli-worker.sh list
 ```
 - **Turning it on**: using a CLI from a different vendor than the host as a worker (cross-vendor) requires `worker_clis` (e.g. `[codex, claude]`) in the Authorization section of `.hq/PLAYBOOK.md`. The host's own CLI (e.g. `--cli cursor` on a Cursor host) needs no authorization, and is how Cursor hosts get tiers to apply.
 - **Sandbox**: defaults to `workspace-write`. `danger-full-access` disables all protection and **requires `--allow-dangerous` as well**; otherwise it is refused with exit code 2.
-- **Per CLI**: commands and sandbox mapping are in the W section of `skills/hq/references/runtimes.md`. The opencode and cursor backends are written from docs and source and tested only with fake CLIs, **not run on a real machine**; opencode and cursor have no workspace-only sandbox, so `workspace-write` also allows shell. The dsh backend has been run on a real machine; its `workspace-write` is a real file sandbox (network is not restricted). When the desktop app has not put `dsh` on PATH, the backend finds the CLI bundled in the app (or set `HQ_DSH_BIN`).
+- **Per CLI**: commands and sandbox mapping are in the W section of `skills/hq/references/runtimes.md`. The opencode and cursor backends are written from docs and source and tested only with fake CLIs, **not run on a real machine**; opencode and cursor have no workspace-only sandbox, so `workspace-write` also allows shell. The dsh backend has been run on a real machine; its `workspace-write` is a real file sandbox (network is not restricted). When the desktop app has not put `dsh` on PATH, the backend finds the CLI bundled in the app (or set `HQ_DSH_BIN`). The antigravity backend has been run on a real machine; its `workspace-write` uses `agy --sandbox` (files can be written; commands cannot write `.git` and have no network, so cli-worker commits for it).
 - **Usage**: `usage` computes tokens with the common definition (input + output + cache_write, excluding cache_read).
 
 ---
@@ -492,6 +492,7 @@ Entirely voluntary, never uploaded automatically:
 | Cursor | `hosts/generic.md` | Basic support: skill directories registered from the official docs, **not run on a real machine**; with a shell, use the W channel, otherwise **degraded mode** (the main session executes serially itself with the same plan, ledger and quality gates). Native sub-agent adapters are planned in `docs/design-more-hosts.md` |
 | Other tools that support SKILL.md | `hosts/generic.md` | Same as above; installable with `npx skills add` |
 | Kimi (assist worker, not a host) | `hosts/kimi.md` | Takes T0–T2 tasks (up to T3/T4 when `max_tier` says so) over the W channel; **compiled from public docs, not run on a real machine** |
+| Antigravity (assist worker, not a host) | `hosts/antigravity.md` | Takes T0–T2 tasks (up to T3/T4 when `max_tier` says so) over the W channel (`--cli antigravity`, command `agy`); run on a real machine (agy 1.5.26) |
 
 ## Design highlights
 
@@ -533,7 +534,7 @@ Stage skills
 Reference docs (skills/hq/references/)
   runtimes.md                            abstract capabilities, general rules for dispatch channels (A/B/C/D/W) and host index
   scale-out.md                           large batches: shard by workload, shared tools and ownership, straggler re-split, layered verification, group merges; deferred features and their triggers
-  hosts/*.md                             per-host capability table, tier mapping, install/invocation, open items; kimi.md is an assist worker
+  hosts/*.md                             per-host capability table, tier mapping, install/invocation, open items; kimi.md and antigravity.md are assist workers
   brief-template.md                      task brief template for sub-sessions (with verification level and checkpoints) and delivery format (with BLOCKERS)
   blockers.md                            capability-gap protocol: kinds, remedies, principles, preflight, how to tell the user
   handoff-template.md                    local-session handoff prompt template (with purchase and anti-scraping rules)
@@ -579,7 +580,7 @@ Docs, tests and repository housekeeping
 for t in tests/test_*.sh; do bash "$t" || echo "FAILED: $t"; done
 python3 -m unittest discover tests
 ```
-- `test_cli_worker.sh` uses the fake `codex`, `claude`, `opencode`, `cursor-agent` and `dsh` under `tests/fixtures/fake-cli/` to test argument assembly and usage parsing; it never calls the real CLIs.
+- `test_cli_worker.sh` uses the fake `codex`, `claude`, `opencode`, `cursor-agent`, `dsh` and `agy` under `tests/fixtures/fake-cli/` to test argument assembly and usage parsing; it never calls the real CLIs.
 - `resources.sh` accepts `HQ_FAKE_CORES`, `HQ_FAKE_LOAD1`, `HQ_FAKE_MEM_TOTAL_MB` and similar environment variables to inject simulated readings, covering the GREEN/YELLOW/RED cases; `HQ_FAKE_UNREADABLE=cores,mem_total,…` simulates unreadable readings (UNKNOWN).
 
 ## Open items and on-machine verification checklist

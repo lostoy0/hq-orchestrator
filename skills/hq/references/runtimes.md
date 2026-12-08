@@ -10,6 +10,7 @@
 | Codex（含接 DeepSeek 后端） | `hosts/codex.md`（DeepSeek 部分另见 `hosts/deepseek.md`） | 能看到 `~/.codex/`，能用 codex 的子代理功能 |
 | OpenCode（V2） | `hosts/opencode.md` | 有 `subagent` 工具（参数含 agent ID、`sessionID`），或有 `.opencode/`、`~/.config/opencode/` |
 | 辅助执行者 Kimi（不是宿主，经 W 通道调用） | `hosts/kimi.md` | PLAYBOOK `assist.profiles` 里有 kimi，或 `/hq --assist kimi` |
+| 辅助执行者 Antigravity（不是宿主，经 W 通道调用） | `hosts/antigravity.md` | PLAYBOOK `assist.profiles` 里有 antigravity，或 `/hq --assist antigravity` |
 | Cursor 及其他支持 SKILL.md 的工具 | `hosts/generic.md` | 见该文档识别表；有 shell 用 W，否则降级模式 |
 
 ## 抽象能力
@@ -58,8 +59,8 @@
 - 先确认 CLI 支持再用。主会话很难自动监控，只能等分支推送后 `git fetch` 审核。需要强监控时，把整个编排放到云端会话做（B + C）。
 
 ### W：CLI 子进程 worker
-- 由 `scripts/cli-worker.sh` 在独立 git worktree 里后台运行一个 CLI（codex、claude、opencode、cursor、dsh；每个 CLI 的参数和用量解析在 `scripts/backends/<cli>.sh`）。任何有 shell 的宿主都能用。
-- 接口：`start --id <id> --cli codex|claude|opencode|cursor|dsh --model <m> [--effort <e>] --brief <说明文件> [--base <分支>] [--sandbox read-only|workspace-write|danger-full-access] [--allow-dangerous] [--env-file <文件>] [--label <profile>]`；`status --id <id>`、`stop --id <id>`、`usage --id <id>`（输出 JSON）、`list`。状态写在 `.hq/workers/<id>/`。
+- 由 `scripts/cli-worker.sh` 在独立 git worktree 里后台运行一个 CLI（codex、claude、opencode、cursor、dsh、antigravity；每个 CLI 的参数和用量解析在 `scripts/backends/<cli>.sh`）。任何有 shell 的宿主都能用。
+- 接口：`start --id <id> --cli codex|claude|opencode|cursor|dsh|antigravity --model <m> [--effort <e>] --brief <说明文件> [--base <分支>] [--sandbox read-only|workspace-write|danger-full-access] [--allow-dangerous] [--env-file <文件>] [--label <profile>]`；`status --id <id>`、`stop --id <id>`、`usage --id <id>`（输出 JSON）、`list`。状态写在 `.hq/workers/<id>/`。
 - 各 CLI 的映射：
 | `--cli` | 实际命令 | read-only | workspace-write（默认） | danger-full-access（需 `--allow-dangerous`） | `--effort` | 用量 | 核实状态 |
 |---|---|---|---|---|---|---|---|
@@ -68,8 +69,9 @@
 | opencode | `opencode run --model p/m#variant --format json`（stdin） | `--agent plan` | `--auto`（**比工作区宽**：批准全部未拒绝权限） | `--auto` | 追加为 `#variant` | tokens + cost（逐步相加） | V2 源码/帮助，未实机 |
 | cursor | `cursor-agent -p --output-format stream-json --model … "<简报>"` | 不加 `--force`（不落盘） | `--force`（**比工作区宽**） | `--force` | 不支持，记入 notes | 字段待核实 | 官方参数页摘要，未实机 |
 | dsh | `dsh headless --patch backends/dsh.patch.yml --json --approval-policy never -`（简报走 stdin；模型经 `--patch` 传入，`--model` 写 `<provider>/<model>` 或只写模型名） | `--permission-mode read-only` | `--permission-mode workspace-write`（真正的文件沙箱，但**不限网络**） | `--permission-mode danger-full-access` | `off`/`low`/`high`/`max`；`medium` 按 `high` 跑并记入 notes，其他值退出码 2 | tokens | 已实机核实（DeepSeek Harness 0.2.2-rc.5，2026-12-04）；沙箱不能写 `.git`，workspace-write 由 cli-worker 代提交 |
+| antigravity | `agy --output-format stream-json --model … -p "<简报>"`（`-p` 不读 stdin） | `--mode plan`（不改工作区、不能跑命令） | `--sandbox`（能写文件；命令在沙箱里，**不联网**） | `--dangerously-skip-permissions` | `--effort low…max`；模型名已带 `-low/-high` 等后缀时不传，记入 notes | tokens | 已实机核实（agy 1.5.26，2026-12-08；danger 档只核对 `--help`）；沙箱不能写 `.git`，workspace-write 由 cli-worker 代提交 |
 - `danger-full-access` 关闭全部防护，必须同时传 `--allow-dangerous`，否则拒绝并以退出码 2 退出；只有用户明确授权才这样用。opencode、cursor 没有“只限工作区”的沙箱，`workspace-write` 也会放开 shell 等权限，隔离只靠 worktree 和说明约束：派这两种 worker 前后检查主工作区 `git status` 不变。映射有出入的地方，`start` 的输出 `notes` 和 `.hq/workers/<id>/notes` 会写明。
-- **何时用**：宿主没有合适的子代理能力；需要真正的进程隔离；用户在 PLAYBOOK 授权区开启了跨厂商 worker（`worker_clis`，如 `[codex, claude, opencode, cursor, dsh]`，默认关闭）。**宿主自己的 CLI 不算跨厂商**（如 Cursor 宿主用 `--cli cursor`、OpenCode 宿主用 `--cli opencode`、dsh 宿主用 `--cli dsh`），不需要 `worker_clis` 授权。
+- **何时用**：宿主没有合适的子代理能力；需要真正的进程隔离；用户在 PLAYBOOK 授权区开启了跨厂商 worker（`worker_clis`，如 `[codex, claude, opencode, cursor, dsh, antigravity]`，默认关闭）。**宿主自己的 CLI 不算跨厂商**（如 Cursor 宿主用 `--cli cursor`、OpenCode 宿主用 `--cli opencode`、dsh 宿主用 `--cli dsh`），不需要 `worker_clis` 授权。
 - 占本地资源，派发前过 `resources.sh`，按 A 的规则计槽位。
 - 没有回信通道：说明里不写宿主专有回报方式，结果写在交付格式里，主会话用 `status` / `usage` 读取。
 - 用到非宿主自带的模型时，task 记录的 model 写成 `<cli>:<模型名>`。

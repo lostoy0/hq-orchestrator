@@ -300,5 +300,18 @@ class AssistConfigTest(unittest.TestCase):
                   "--models", "T0=k,T1=k,T2=k,T3=k2,T4=k3")
         self.assertTrue(self.js("check", "--project", self.proj)["ok"])
 
+    def test_antigravity_profile_by_name_and_exe_agy(self):
+        # profile 名正好是 CLI 名时不用 --cli；PATH 上找的是 agy，不是 antigravity
+        self.run_("set", "--scope", "user", "--use", "antigravity", "--profile", "antigravity",
+                  "--models", "T0=gemini-4-hydrogen-low,T1=gemini-4-hydrogen-low,T2=gemini-4-hydrogen-medium")
+        d = self.js("check", "--project", self.proj)
+        self.assertTrue(d["ok"], d)
+        self.assertIn("antigravity：PATH 上没有 agy", d["warnings"])
+        fake = os.path.join(ROOT, "tests", "fixtures", "fake-cli")
+        self.env["PATH"] = fake + os.pathsep + self.env["PATH"]
+        self.assertFalse([w for w in self.js("check", "--project", self.proj)["warnings"] if "PATH" in w])
+        r = self.run_("set", "--scope", "user", "--use", "antigravity", "--max-tier", "T3", rc=1)
+        self.assertIn("max_tier 是 T3，但 T3 没填模型", r.stderr)
+
 if __name__ == "__main__":
     unittest.main()

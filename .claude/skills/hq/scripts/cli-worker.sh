@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# HQ W 通道：在独立 git worktree 里后台启动 CLI worker 进程（codex exec / claude -p / opencode run / cursor-agent / dsh headless）。
+# HQ W 通道：在独立 git worktree 里后台启动 CLI worker 进程（codex exec / claude -p / opencode run / cursor-agent / dsh headless / agy -p）。
 # 每个 CLI 的参数拼装和用量解析在 backends/<cli>.sh（接口见 backends/README.md）。
 # 用法:
 #   cli-worker.sh start --id <id> --cli <cli> --model <m> [--effort <e>] --brief <文件> [--base <分支>]

@@ -39,7 +39,8 @@ DEFAULT_MAX_TIER = "T2"
 EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 # Default thinking depth per tier, same as adapters/tiers.tsv.
 TIER_EFFORT = {"T0": "low", "T1": "low", "T2": "medium", "T3": "medium", "T4": "high"}
-KNOWN_CLIS = ["codex", "claude", "opencode", "cursor", "dsh"]
+KNOWN_CLIS = ["codex", "claude", "opencode", "cursor", "dsh", "antigravity"]
+CLI_EXE = {"cursor": "cursor-agent", "antigravity": "agy"}
 CATALOG_CLIS = ["codex"]
 SMALL_WORDS = ("affordable", "easier", "simpler", "easy tasks", "lightweight", "mini", "small", "cheap")
 STRONG_WORDS = ("most capable", "complex", "frontier", "hardest")
@@ -466,7 +467,7 @@ def check(eff, catalog_file=None):
         if cli not in KNOWN_CLIS:
             errors.append("%s：cli 必须是 %s 之一：%s" % (name, "、".join(KNOWN_CLIS), cli))
             continue
-        exe = "cursor-agent" if cli == "cursor" else cli
+        exe = CLI_EXE.get(cli, cli)
         if not shutil.which(exe):
             warnings.append("%s：PATH 上没有 %s" % (name, exe))
         ef = p.get("env_file")

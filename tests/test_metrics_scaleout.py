@@ -347,7 +347,7 @@ class AnonPrivacy(Base):  # majors 7, 8; acceptance 2
             self.assertIn(task["assist"], {"other"}, model)  # none of these is a profile name
 
     def test_assist_profile_names_survive(self):
-        for name in ("codex", "kimi", "claude", "opencode", "cursor"):
+        for name in ("codex", "kimi", "claude", "opencode", "cursor", "dsh", "antigravity"):
             self.assertEqual(metrics.a_assist(name), name)
         self.assertEqual(metrics.a_assist("SECRET-profile"), "other")
         self.assertIsNone(metrics.a_assist(None))

@@ -20,6 +20,21 @@
 
 ---
 
+## v0.17.0（2026-12-08）
+
+### 辅助执行者支持 Antigravity（`--cli antigravity`，命令 `agy`）
+- **改动**：
+  - 新增 W 通道后端 `skills/hq/scripts/backends/antigravity.sh`：`agy --output-format stream-json --model … -p "<简报>"`（`-p` 不读 stdin，简报作为它的值）；read-only → `--mode plan`，workspace-write → `--sandbox`（沙箱不能写 `.git`、不联网，`BE_COMMIT=1` 由 cli-worker 代提交），danger-full-access → `--dangerously-skip-permissions`；`--effort` 只在模型名不带 `-low/-medium/-high/-xhigh/-max` 后缀时传（两者同给 agy 会报冲突），否则记入 notes；用量取 `result.usage` 的 input + output（input 不含 cache_read，output 已含 thinking），没有 result 行时按各步累加；`HQ_AGY_BIN` 可指定可执行文件。
+  - 新增宿主文档 `references/hosts/antigravity.md`（辅助执行者，不是宿主）：能力表、实测沙箱行为、档位映射（`gemini-4-hydrogen-low/low/medium/high/xhigh`）、配置命令、待核实项。
+  - `assist-config.py`：`KNOWN_CLIS` 加 `antigravity`，PATH 检查按 `CLI_EXE` 找 `agy`；`metrics.py` 脱敏导出的 `assist` 白名单加 `antigravity`（`metrics-schema.md` 同步）。
+  - `SKILL.md`（辅助执行者一节、W 通道、`worker_clis`）、`runtimes.md`（宿主文档表、W 节映射表）、`playbook-template.md`、`cli-worker.sh` 头注释、README（中英）同步。
+  - 测试：假 CLI `tests/fixtures/fake-cli/agy`；`test_cli_worker.sh` 新增 9 项（参数、`-p` 传简报、代提交、两种用量来源、read-only、带后缀模型忽略 effort、danger 闸门、失败）；`test_assist_config.py` 新增 1 项；`test_metrics_scaleout.py` 的 profile 名单补 dsh、antigravity。
+- **原因/假设**：用户本机已装 Antigravity CLI（agy 1.5.26），希望把它作为便宜的辅助模型承接 T0–T2 任务（v0.13.0 撤回 Antigravity 时是“不支持”，本次按用户要求只作为辅助执行者加回，不作为宿主）。后端参数、输出格式、用量字段、read-only 与 workspace-write 两档沙箱均已实机核实（2026-12-08）；danger 档只核对 `--help`。服务端容量不足时 agy 报 503（退出码 3），并发多时更常见。预期：antigravity 辅助的 T0–T2 一次通过率不低于其他辅助。
+- **验收指标**：`metrics.py` 3d 节中 `assist: antigravity` 的 T0–T2 任务一次通过率 ≥ 主宿主同档的 80%，回收率 ≤ 30%（至少 5 个任务后统计）；因 503 停用的次数单列核对。
+- **验收判定**：不适用：新增后端，按 3d 节人工核对
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ## v0.16.0（2026-12-07）
 
 ### 辅助执行者最高可设到 T4（`--assist-max T4`），默认仍到 T2
