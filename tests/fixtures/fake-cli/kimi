@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# 假 kimi（Kimi Code CLI）：打印参数、stdin 和 -p 的值，按 kimi 2.7.3 `--output-format stream-json` 实测格式输出，
+# 并在 ${KIMI_CODE_HOME:-~/.kimi-code}/sessions/ 下写会话的 wire.jsonl（主 agent 和一个子 agent 各一个）。
+# FAKE_EXIT 控制退出码，FAKE_NO_USAGE=1 不输出会话提示（也不写 wire），FAKE_SLEEP 控制时长，FAKE_WRITE=<文件> 写一个文件。
+prompt=""; prev=""
+for a in "$@"; do [ "$prev" = -p ] && prompt=$a; prev=$a; done
+echo "{\"type\":\"args\",\"argv\":\"$(echo "$*" | tr '\n"' '  ')\"}"
+echo "{\"type\":\"stdin\",\"text\":\"$(cat | tr '\n"' '  ')\"}"
+echo "{\"type\":\"prompt\",\"text\":\"$(echo "$prompt" | tr '\n"' '  ')\"}"
+echo '{"role":"meta","type":"system.version","version":"2.7.3"}'
+[ -n "${FAKE_WRITE:-}" ] && echo "fake" > "$FAKE_WRITE"
+echo '{"role":"assistant","content":"done"}'
+if [ "${FAKE_NO_USAGE:-0}" != 1 ]; then
+  sid="session_fake-$$"; h="${KIMI_CODE_HOME:-$HOME/.kimi-code}/sessions/wd_x_0/$sid/agents"
+  mkdir -p "$h/main" "$h/sub1"
+  echo '{"type":"usage.record","agentId":"main","usage":{"inputOther":1000,"output":50,"inputCacheRead":7000,"inputCacheCreation":20},"usageScope":"turn"}' > "$h/main/wire.jsonl"
+  echo '{"type":"token_counting.measured","agentId":"main","tokens":99999}' >> "$h/main/wire.jsonl"
+  echo '{"type":"usage.record","agentId":"main","usage":{"inputOther":300,"output":30,"inputCacheRead":500,"inputCacheCreation":0},"usageScope":"turn"}' >> "$h/main/wire.jsonl"
+  echo '{"type":"usage.record","agentId":"sub1","usage":{"inputOther":100,"output":10,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn"}' > "$h/sub1/wire.jsonl"
+  echo "{\"role\":\"meta\",\"type\":\"session.resume_hint\",\"session_id\":\"$sid\",\"command\":\"kimi -r $sid\"}"
+fi
+sleep "${FAKE_SLEEP:-1}"
+exit "${FAKE_EXIT:-0}"

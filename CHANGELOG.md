@@ -20,6 +20,31 @@
 
 ---
 
+## 未发布
+
+### 辅助执行者支持原生 Kimi Code CLI（`--cli kimi`）
+- **改动**：
+  - 新增 W 通道后端 `skills/hq/scripts/backends/kimi.sh`：`kimi --output-format stream-json -m <模型> -p "<简报>"`（`HQ_KIMI_BIN` 可指定可执行文件）。打印模式不能和 `--yolo`/`--auto`/`--plan` 同用、一律按 auto 放行，没有沙箱：`read-only` 返回 2 拒绝，`workspace-write` 记 notes 说明比工作区宽，退出码 0 时未提交的改动由 cli-worker 代提交；`--effort` 不支持、记入 notes；总是显式传 `-m`（否则用 config.toml 的 `default_model`，可能不是 Kimi）。用量从输出的 `session.resume_hint` 取会话 ID，读 `${KIMI_CODE_HOME:-~/.kimi-code}/sessions/*/<会话 ID>/agents/*/wire.jsonl` 的 `usage.record`（inputOther + output + inputCacheCreation，不含 inputCacheRead）。
+  - `assist-config.py` 的 `KNOWN_CLIS` 加 `kimi`：没有 kimi profile、或 profile 不写 `cli` 时用原生 CLI；已保存 `cli: claude` 的 kimi profile 照旧走 claude。
+  - `hosts/kimi.md` 重写：原生 CLI 为路径一（已核实 CLI 行为、限制、档位映射 `kimi-code/kimi-for-coding-highspeed`/`k3`/`k3.1-pro`、配置），经 claude CLI 改为路径二；`runtimes.md` W 节映射表、`SKILL.md`、`playbook-template.md`、`cli-worker.sh` 头注释、两份 README（平台说明、示例、宿主表、W 通道）同步。
+  - 测试：假 CLI `tests/fixtures/fake-cli/kimi`；`test_cli_worker.sh` 新增 7 项；`test_assist_config.py` 新增 1 项、原“未配置 kimi 报错”用例改用 `moonshot`。
+- **原因/假设**：kimi 原来只有经 claude CLI 接第三方接口一种接法，需要 Moonshot API Key、从未实机运行；用户本机装了 Kimi Code CLI 并已登录。实测（kimi 2.7.3，2026-12-08）：CLI 机制用其中配置的 DeepSeek 模型跑通；Kimi 自家模型因账号订阅不含 Kimi Code 返回 403，未跑通。预期：有 Kimi Code 订阅的用户不用建密钥文件，一条命令就能把 kimi 配成辅助。
+- **验收指标**：`assist: kimi`（原生 CLI）的 T0–T2 任务一次通过率 ≥ 主宿主同档的 80%，且没有因“无沙箱”改动主工作区或工作区以外文件的事故（人工核对台账，至少 5 个任务）。
+- **验收判定**：不适用：新增后端，按 metrics 3d 节和台账人工核对
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+### 文档：GitHub 默认显示英文 README，可切换简体中文；每个辅助模型补完整配置示例
+- **改动**：
+  - `README.en.md` 改名为 `README.md`（GitHub 默认显示英文），原中文 `README.md` 改名为 `README.zh-CN.md`；两份开头都加语言切换（`**English** | [简体中文](README.zh-CN.md)`）。`CONTRIBUTING.md`、PR 模板、`SKILL.md`、`references/update.md`、`install.sh` 注释里的 README 引用同步。
+  - 两份 README 的辅助执行者一节新增“各辅助模型的完整示例”：codex、claude、kimi、dsh、opencode、cursor、antigravity 各给前提、会话命令、终端命令和 YAML，最后给组合使用的完整 `~/.hq/config.yaml`。示例里的终端命令和组合 YAML 均用 `assist-config.py` 实测可保存、可解析。
+  - `hosts/antigravity.md`：更正“跨厂商使用时 `worker_clis` 要包含 antigravity”，辅助执行者不需要列在 `worker_clis` 里。
+- **原因/假设**：GitHub 访客多数读英文，默认显示中文不利于传播；用户反馈配置辅助模型要在几处文档之间拼命令。预期：新用户能直接复制对应例子改好模型名就完成配置。
+- **验收指标**：首次配置辅助时因参数写错导致 `assist-config.py set` 失败的反馈数 = 0（人工核对 issue）。
+- **验收判定**：不适用：文档改动，人工核对
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ## v0.17.0（2026-12-08）
 
 ### 辅助执行者支持 Antigravity（`--cli antigravity`，命令 `agy`）

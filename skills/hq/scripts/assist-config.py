@@ -39,7 +39,7 @@ DEFAULT_MAX_TIER = "T2"
 EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 # Default thinking depth per tier, same as adapters/tiers.tsv.
 TIER_EFFORT = {"T0": "low", "T1": "low", "T2": "medium", "T3": "medium", "T4": "high"}
-KNOWN_CLIS = ["codex", "claude", "opencode", "cursor", "dsh", "antigravity"]
+KNOWN_CLIS = ["codex", "claude", "opencode", "cursor", "dsh", "antigravity", "kimi"]
 CLI_EXE = {"cursor": "cursor-agent", "antigravity": "agy"}
 CATALOG_CLIS = ["codex"]
 SMALL_WORDS = ("affordable", "easier", "simpler", "easy tasks", "lightweight", "mini", "small", "cheap")

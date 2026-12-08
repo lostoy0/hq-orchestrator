@@ -58,7 +58,7 @@ assist:
 ```
 
 - 不需要 `env_file`：agy 用本机已登录的 Google 账号。
-- 跨厂商使用时（主宿主不是 Antigravity），PLAYBOOK 授权区的 `worker_clis` 要包含 `antigravity`。
+- 作为辅助执行者不需要在 `worker_clis` 里列出（`worker_clis` 只管辅助之外的跨厂商 worker）。
 - 云端会话：容器里通常没有 agy 和登录态，主会话把 antigravity 从本次名单去掉，任务留给主宿主。
 
 ## 5. 待核实

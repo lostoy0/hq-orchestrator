@@ -142,8 +142,8 @@ class AssistConfigTest(unittest.TestCase):
         self.assertIn("T3、T4", out)
 
     def test_unconfigured_profile_says_what_to_add(self):
-        r = self.run_("set", "--scope", "user", "--use", "kimi", rc=1)
-        self.assertIn("--profile kimi --cli claude --env-file", r.stderr)
+        r = self.run_("set", "--scope", "user", "--use", "moonshot", rc=1)
+        self.assertIn("--profile moonshot --cli claude --env-file", r.stderr)
         self.env["HQ_HOME"] = os.path.join(self.tmp, "empty")
         self.assertIn("没有配置", self.run_("show", "--project", self.proj).stdout)
 
@@ -299,6 +299,18 @@ class AssistConfigTest(unittest.TestCase):
         self.run_("set", "--scope", "user", "--use", "kimi", "--max-tier", "T4", "--profile", "kimi", "--cli", "claude",
                   "--models", "T0=k,T1=k,T2=k,T3=k2,T4=k3")
         self.assertTrue(self.js("check", "--project", self.proj)["ok"])
+
+    def test_kimi_without_profile_uses_native_cli(self):
+        # 没有 kimi profile 时按原生 Kimi Code CLI（--cli kimi）；写了 cli: claude 的 kimi profile 照旧走 claude
+        fake = os.path.join(ROOT, "tests", "fixtures", "fake-cli")
+        self.env["PATH"] = fake + os.pathsep + self.env["PATH"]
+        self.run_("set", "--scope", "user", "--use", "kimi", "--profile", "kimi",
+                  "--models", "T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3,T2=kimi-code/k3")
+        d = self.js("check", "--project", self.proj)
+        self.assertTrue(d["ok"], d)
+        self.assertFalse([w for w in d["warnings"] if "PATH" in w])
+        self.run_("set", "--scope", "user", "--profile", "kimi", "--cli", "claude")
+        self.assertIn("cli: claude", self.run_("show", "--project", self.proj).stdout)
 
     def test_antigravity_profile_by_name_and_exe_agy(self):
         # profile 名正好是 CLI 名时不用 --cli；PATH 上找的是 agy，不是 antigravity
