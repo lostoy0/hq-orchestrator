@@ -5,8 +5,8 @@
   assist-config.py suggest [--cli codex] [--catalog FILE] [--json | --model-map]
   assist-config.py show    [--project DIR] [--json]
   assist-config.py check   [--project DIR] [--catalog FILE] [--json]
-  assist-config.py set     --scope user|project [--project DIR] [--use codex,kimi|off] [--max-tier T0|T1|T2|T3]
-                           [--max-failures N] [--profile NAME [--cli CLI] [--models T0=m,T1=m,T2=m[,T3=m]]
+  assist-config.py set     --scope user|project [--project DIR] [--use codex,kimi|off] [--max-tier T0|T1|T2|T3|T4]
+                           [--max-failures N] [--profile NAME [--cli CLI] [--models T0=m,T1=m,T2=m[,T3=m,T4=m]]
                            [--effort T0=low,...] [--env-file PATH]] [--auto-models] [--catalog FILE]
 
 Where settings live (later wins, field by field):
@@ -15,7 +15,7 @@ Where settings live (later wins, field by field):
   /hq --assist ...                             this run only (handled by the /hq skill, not here)
 `use: []` and `<placeholder>` values count as "not set", so a PLAYBOOK made from the template does not hide
 the user-level settings; `use: off` turns assist off for the project.
-max_tier defaults to T2; T3 is opt-in (rule 10: T3 output always gets an independent review). T4 is never assisted.
+max_tier defaults to T2; T3 and T4 are opt-in (rule 10: their output always gets an independent review). Reviews never go to assist.
 
 Model catalog (only codex for now): `codex debug models`, falling back to ${CODEX_HOME:-~/.codex}/models_cache.json.
 `suggest` maps T0–T4 from the models' descriptions; it is a guess to confirm once, never a fact.
@@ -32,8 +32,9 @@ import subprocess
 import sys
 
 TIERS = ["T0", "T1", "T2", "T3", "T4"]
-ASSIST_TIERS = TIERS[:4]          # T0–T3; T4 always stays with the host
-BASE_TIERS = TIERS[:3]            # tiers listed / filled even when max_tier is lower (T3 only when opted in)
+ASSIST_TIERS = TIERS              # max_tier may be any of T0–T4
+BASE_TIERS = TIERS[:3]            # tiers listed / filled even when max_tier is lower
+HIGH_TIERS = TIERS[3:]            # T3, T4: only when max_tier reaches them (opt-in)
 DEFAULT_MAX_TIER = "T2"
 EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 # Default thinking depth per tier, same as adapters/tiers.tsv.
@@ -314,17 +315,25 @@ def max_tier_of(a):
     return t if t in ASSIST_TIERS else DEFAULT_MAX_TIER
 
 
+def opted_high(a):
+    """T3/T4 tiers the max_tier opts in to."""
+    return [t for t in HIGH_TIERS if TIERS.index(t) <= TIERS.index(max_tier_of(a))]
+
+
 def active_tiers(a, p=None):
-    """Tiers to list, validate and fill: T0–T2, plus T3 when max_tier is T3 or a T3 model/effort is configured."""
+    """Tiers to list, validate and fill: T0–T2, plus T3/T4 when max_tier reaches them or a model/effort is configured."""
     p = p or {}
-    t3 = max_tier_of(a) == "T3" or "T3" in p.get("models", {}) or "T3" in p.get("effort", {})
-    return BASE_TIERS + (["T3"] if t3 else [])
+    on = opted_high(a)
+    return BASE_TIERS + [t for t in HIGH_TIERS if t in on or t in p.get("models", {}) or t in p.get("effort", {})]
 
 
 def host_note(a):
-    if max_tier_of(a) == "T3":
-        return "T4 和所有审核始终由主宿主做；辅助的 T3 产出一律另派只读独立审核，T3 失败由主宿主接手（calibration.md 规则 10）。"
-    return "T3、T4 和所有审核始终由主宿主做（calibration.md 规则 10）。"
+    on = opted_high(a)
+    if not on:
+        return "T3、T4 和所有审核始终由主宿主做（calibration.md 规则 10）。"
+    hi = "、".join(on)
+    rest = "T4 和所有审核" if on == ["T3"] else "所有审核"
+    return "%s始终由主宿主做；辅助的 %s 产出一律另派只读独立审核，失败由主宿主接手（calibration.md 规则 10）。" % (rest, hi)
 
 
 def fit_effort(want, supported):
@@ -423,7 +432,7 @@ def cmd_show(args):
             else:
                 hint = "运行时按模型目录推荐" if cli in CATALOG_CLIS else "运行时按 hosts/%s.md 第 3 节" % cli
                 print("  %s    —（%s）" % (t, hint))
-    print("\n思考深度“未设”：codex 按档位默认（T0/T1 low，T2/T3 medium），其他 CLI 不传 --effort。")
+    print("\n思考深度“未设”：codex 按档位默认（T0/T1 low，T2/T3 medium，T4 high），其他 CLI 不传 --effort。")
     print("\n" + host_note(eff))
     for w in override_warnings(args.project):
         print("提醒：" + w)
@@ -444,7 +453,7 @@ def check(eff, catalog_file=None):
     errors, warnings, fills = [], [], {}
     use = eff.get("use")
     if eff.get("max_tier") is not None and eff["max_tier"] not in ASSIST_TIERS:
-        errors.append("max_tier 只能是 T0、T1、T2、T3（T4 始终由主宿主做）：%s" % eff["max_tier"])
+        errors.append("max_tier 只能是 T0、T1、T2、T3、T4：%s" % eff["max_tier"])
     if not use or use == "off":
         return errors, warnings, fills
     cats = {}
@@ -468,8 +477,10 @@ def check(eff, catalog_file=None):
             elif os.stat(fp).st_mode & 0o077:
                 errors.append("%s：env_file 权限必须是 600：%s" % (name, ef))
         if cli not in CATALOG_CLIS:
-            if max_tier_of(eff) == "T3" and "T3" not in p.get("models", {}):
-                errors.append("%s：max_tier 是 T3，但 T3 没填模型；%s 没有可读的模型目录，用 --profile %s --models T3=<模型> 指定" % (name, cli, name))
+            need = [t for t in opted_high(eff) if t not in p.get("models", {})]
+            if need:
+                errors.append("%s：max_tier 是 %s，但 %s 没填模型；%s 没有可读的模型目录，用 --profile %s --models %s 指定" % (
+                    name, max_tier_of(eff), "、".join(need), cli, name, ",".join("%s=<模型>" % t for t in need)))
             missing = [t for t in BASE_TIERS if t not in p.get("models", {})]
             if missing:
                 warnings.append("%s：%s 没填模型，按 hosts/%s 第 3 节映射选" % (name, ",".join(missing), cli))
@@ -486,7 +497,7 @@ def check(eff, catalog_file=None):
             model = p.get("models", {}).get(t)
             effort = p.get("effort", {}).get(t) or TIER_EFFORT[t]
             if not model:
-                if t in sug and (t in BASE_TIERS or max_tier_of(eff) == "T3"):
+                if t in sug and (t in BASE_TIERS or t in opted_high(eff)):
                     fills.setdefault(name, {})[t] = sug[t]
                     warnings.append("%s：%s 没填模型，本次用推荐的 %s/%s" % (name, t, sug[t]["model"], sug[t]["effort"]))
                 continue
@@ -566,7 +577,7 @@ def cmd_set(args):
             new.pop("use", None)
     if args.max_tier is not None:
         if args.max_tier not in ASSIST_TIERS:
-            die("--max-tier 只能是 T0、T1、T2、T3（T4 始终由主宿主做）")
+            die("--max-tier 只能是 T0、T1、T2、T3、T4")
         new["max_tier"] = args.max_tier
     if args.max_failures is not None:
         if args.max_failures < 1:
@@ -602,7 +613,7 @@ def cmd_set(args):
             p = profs.get(name, {})
             cli = p.get("cli") or (name if name in KNOWN_CLIS else None)
             if cli not in CATALOG_CLIS:
-                print("提醒：%s 没有可读的模型目录（目前只支持 codex），--auto-models 跳过；用 --profile %s --models T0=…,T1=…,T2=…%s 手填" % (name, name, ",T3=…" if max_tier_of(new) == "T3" else ""), file=sys.stderr)
+                print("提醒：%s 没有可读的模型目录（目前只支持 codex），--auto-models 跳过；用 --profile %s --models T0=…,T1=…,T2=…%s 手填" % (name, name, "".join(",%s=…" % t for t in opted_high(new))), file=sys.stderr)
                 continue
             cat, err = load_catalog(cli, args.catalog)
             if not cat:
@@ -675,7 +686,7 @@ def main(argv=None):
     s.add_argument("--models")
     s.add_argument("--effort")
     s.add_argument("--env-file")
-    s.add_argument("--auto-models", action="store_true", help="没填的 T0–T2（max_tier 为 T3 时含 T3）按模型目录推荐填上")
+    s.add_argument("--auto-models", action="store_true", help="没填的 T0–T2（max_tier 为 T3/T4 时含到该档）按模型目录推荐填上")
     s.add_argument("--catalog")
     s.add_argument("--force", action="store_true", help="校验有错误也保存")
     args = ap.parse_args(argv)

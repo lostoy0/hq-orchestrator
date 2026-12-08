@@ -125,10 +125,10 @@ class AssistConfigTest(unittest.TestCase):
         self.assertTrue(self.js("check", "--project", self.proj)["ok"])
 
     def test_bad_args(self):
-        self.run_("set", "--scope", "user", "--max-tier", "T4", rc=2)
+        self.run_("set", "--scope", "user", "--max-tier", "T5", rc=2)
         self.run_("set", "--scope", "user", "--models", "T0=a", rc=2)
-        self.run_("set", "--scope", "user", "--profile", "codex", "--models", "T4=a", rc=2)
-        self.run_("set", "--scope", "user", "--profile", "codex", "--effort", "T4=high", rc=2)
+        self.run_("set", "--scope", "user", "--profile", "codex", "--models", "T5=a", rc=2)
+        self.run_("set", "--scope", "user", "--profile", "codex", "--effort", "T5=high", rc=2)
         self.run_("set", "--scope", "user", "--profile", "codex", "--effort", "T0=huge", rc=2)
         self.run_("set", "--scope", "user", "--profile", "codex", "--models", "T0=a b", rc=2)
 
@@ -226,12 +226,12 @@ class AssistConfigTest(unittest.TestCase):
         self.run_("set", "--scope", "user", "--max-tier", "T2")
         self.assertNotIn("T3", " ".join(self.js("check", "--project", self.proj)["errors"]))
 
-    def test_check_rejects_t4_written_by_hand(self):
+    def test_check_rejects_t5_written_by_hand(self):
         os.makedirs(self.home)
         with open(os.path.join(self.home, "config.yaml"), "w", encoding="utf-8") as f:
-            f.write("assist:\n  use: [codex]\n  max_tier: T4\n")
+            f.write("assist:\n  use: [codex]\n  max_tier: T5\n")
         d = self.js("check", "--project", self.proj, "--catalog", CATALOG, rc=1)
-        self.assertIn("max_tier 只能是 T0、T1、T2、T3", " ".join(d["errors"]))
+        self.assertIn("max_tier 只能是 T0、T1、T2、T3、T4", " ".join(d["errors"]))
 
     def test_project_t3_in_playbook(self):
         self.run_("set", "--scope", "project", "--project", self.proj, "--use", "codex", "--max-tier", "T3",
@@ -262,6 +262,43 @@ class AssistConfigTest(unittest.TestCase):
         self.assertEqual(d["effective"]["max_tier"], "T1")
         self.assertTrue(any("max_tier: T1 覆盖了用户级的 T3" in w for w in d["warnings"]))
         self.assertIn("覆盖了用户级", self.run_("show", "--project", self.proj).stdout)
+
+    # ---------- T4 opt-in (v0.16.0) ----------
+
+    def test_set_and_check_accept_t4(self):
+        self.run_("set", "--scope", "user", "--use", "codex", "--max-tier", "T4", "--auto-models", "--catalog", CATALOG)
+        eff = self.js("show", "--project", self.proj)["effective"]
+        self.assertEqual(eff["max_tier"], "T4")
+        p = eff["profiles"]["codex"]
+        self.assertEqual((p["models"]["T3"], p["models"]["T4"]), ("m-big", "m-big"))
+        self.assertEqual((p["effort"]["T3"], p["effort"]["T4"]), ("medium", "high"))
+        self.assertIn("≤T4", self.run_("check", "--project", self.proj, "--catalog", CATALOG).stdout)
+        out = self.run_("show", "--project", self.proj).stdout
+        self.assertIn("最多承接到 T4", out)
+        self.assertRegex(out, r"T4\s+m-big\s+high\s+用户级")
+        self.assertIn("所有审核始终由主宿主做；辅助的 T3、T4 产出一律另派只读独立审核", out)
+        self.assertNotIn("T4 和所有审核", out)
+        # Explicit T4 model and effort, validated against the catalog.
+        self.run_("set", "--scope", "user", "--profile", "codex", "--models", "T4=m-main", "--effort", "T4=xhigh", "--catalog", CATALOG)
+        self.assertTrue(self.js("check", "--project", self.proj, "--catalog", CATALOG)["ok"])
+        r = self.run_("set", "--scope", "user", "--profile", "codex", "--models", "T4=m-small", "--effort", "T4=xhigh",
+                      "--catalog", CATALOG, rc=1)
+        self.assertIn("T4 的模型 m-small 不支持思考深度 xhigh", r.stderr)
+
+    def test_t4_check_fills_t3_and_t4_for_codex(self):
+        self.run_("set", "--scope", "user", "--use", "codex", "--max-tier", "T4")
+        d = self.js("check", "--project", self.proj, "--catalog", CATALOG)
+        self.assertTrue(d["ok"])
+        self.assertEqual(d["fills"]["codex"]["T4"], {"model": "m-big", "effort": "high", "basis": d["fills"]["codex"]["T4"]["basis"]})
+        self.assertIn("T3", d["fills"]["codex"])
+
+    def test_t4_other_cli_requires_t3_and_t4_models(self):
+        r = self.run_("set", "--scope", "user", "--use", "kimi", "--max-tier", "T4", "--profile", "kimi", "--cli", "claude",
+                      "--models", "T0=k,T1=k,T2=k,T3=k2", rc=1)
+        self.assertIn("max_tier 是 T4，但 T4 没填模型", r.stderr)
+        self.run_("set", "--scope", "user", "--use", "kimi", "--max-tier", "T4", "--profile", "kimi", "--cli", "claude",
+                  "--models", "T0=k,T1=k,T2=k,T3=k2,T4=k3")
+        self.assertTrue(self.js("check", "--project", self.proj)["ok"])
 
 if __name__ == "__main__":
     unittest.main()
