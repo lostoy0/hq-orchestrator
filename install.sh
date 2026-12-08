@@ -281,7 +281,7 @@ scan_installed() {
   done
 }
 
-# 重复安装检查：同一类目录个人和项目各有一份、或装了 Claude Code 插件又有副本时提醒（见 README“避免重复安装”）
+# 重复安装检查：同一类目录个人和项目各有一份、或装了 Claude Code 插件又有副本时提醒（见 README.zh-CN.md“避免重复安装”）
 dup_notes() {
   local dp=${pdir:-$PWD} i u p uv pv any=0 plug
   for i in "${!D_KEY[@]}"; do

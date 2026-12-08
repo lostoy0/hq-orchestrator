@@ -58,6 +58,6 @@ bash "$T/install.sh" --update --latest --scope user
 1. **版本**：每份副本“旧版本 → 新版本”和路径。
 2. **改了什么**：读下载缓存里的 `CHANGELOG.md`（默认 `~/.hq-orchestrator/v<新版本>/CHANGELOG.md`，`$HQ_CACHE_DIR` 可改），列出旧版本之后各版本的标题；标了“不兼容”“不再支持”“移除”的改动单独写出来。
 3. **子代理模板**：`--update` 不更新 `hq-t0…t4` 模板。这几个版本的 CHANGELOG 提到改了模板（`adapters/`）时，给出重装命令 `install.sh --host <宿主> --with-agents [--model-map …] --force`，并提醒会覆盖手动改过的模板。
-4. **重复安装**：脚本输出的 `注意:` 提醒原样转述，并给出建议（见 README“避免重复安装”）。
+4. **重复安装**：脚本输出的 `注意:` 提醒原样转述，并给出建议（见 README.zh-CN.md“避免重复安装”）。
 5. **生效**：Claude Code 下运行 `/reload-skills` 或重开会话；其他宿主重开会话。本次会话后面的步骤仍按旧版说明执行。
 6. **提交**：项目副本有改动时，运行 `git status --short -- <升级过的项目目录>` 列出来，问用户要不要提交（云端会话只读得到提交了的项目副本）。不要自己提交或推送。

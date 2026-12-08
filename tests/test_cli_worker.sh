@@ -154,6 +154,22 @@ s=$(wait_state ag5 done); grep -q -- '--dangerously-skip-permissions' .hq/worker
 FAKE_NO_USAGE=1 FAKE_EXIT=3 W start --id ag6 --cli antigravity --model m --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state ag6 failed); u=$(W usage --id ag6); [ "$s" = failed ] && [ "$(jget "$u" tokens)" = null ] && ! git log --oneline hq/ag6 | grep -q 'cli-worker' && ok "antigravity failure -> failed, usage null, no proxy commit" || bad "antigravity fail" "$s $u"
 
+# 8d kimi 后端（Kimi Code CLI）：提示词是 -p 的值；没有沙箱，read-only 拒绝；用量读会话 wire.jsonl
+export KIMI_CODE_HOME="$T/kimihome"
+FAKE_WRITE=out.txt W start --id ki1 --cli kimi --model kimi-code/k3 --effort high --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ki1 done); [ "$s" = done ] && ok "kimi worker done" || bad "kimi done" "$s"
+grep -q -- '--output-format stream-json -m kimi-code/k3 -p do the task' .hq/workers/ki1/out.jsonl && grep -q '"prompt","text":"do the task' .hq/workers/ki1/out.jsonl && grep -q '"stdin","text":""' .hq/workers/ki1/out.jsonl && ! grep -q -- '--effort\|--yolo\|--auto' .hq/workers/ki1/out.jsonl && ok "kimi args, brief as -p value, no effort/mode flags" || bad "kimi args" "$(head -3 .hq/workers/ki1/out.jsonl)"
+grep -q '没有沙箱' .hq/workers/ki1/notes && grep -q '忽略 --effort high' .hq/workers/ki1/notes && git show hq/ki1:out.txt >/dev/null 2>&1 && ok "kimi notes: no sandbox, effort ignored; leftover changes proxy-committed" || bad "kimi notes" "$(cat .hq/workers/ki1/notes 2>&1)"
+# (1000+50+20)+(300+30)+(100+10)=1510，inputCacheRead 不计，token_counting 不计，子 agent 计入
+u=$(W usage --id ki1); [ "$(jget "$u" tokens)" = 1510 ] && [ "$(jget "$u" source)" = kimi:wire.usage.record ] && ok "usage kimi from session wire (all agents, cache read excluded)" || bad "usage kimi" "$u"
+W start --id ki2 --cli kimi --model m --sandbox read-only --brief "$T/brief.md" >"$T/ki2.out" 2>&1; rc=$?
+[ $rc -eq 2 ] && [ ! -e .hq/worktrees/ki2 ] && [ ! -e .hq/workers/ki2 ] && grep -q '无法保证只读' "$T/ki2.out" && ok "kimi read-only -> exit 2, nothing created" || bad "kimi ro" "rc=$rc $(cat "$T/ki2.out")"
+W start --id ki3 --cli kimi --model m --brief "$T/brief.md" --sandbox danger-full-access >/dev/null 2>&1; rc=$?
+[ $rc -eq 2 ] && [ ! -e .hq/worktrees/ki3 ] && ok "kimi danger without --allow-dangerous -> exit 2" || bad "kimi danger gate" "rc=$rc"
+FAKE_NO_USAGE=1 FAKE_EXIT=1 W start --id ki4 --cli kimi --model m --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ki4 failed); u=$(W usage --id ki4); [ "$s" = failed ] && [ "$(jget "$u" tokens)" = null ] && ok "kimi failure -> failed, usage null without session" || bad "kimi fail" "$s $u"
+unset KIMI_CODE_HOME
+
 # 9 v0.5.0 --env-file / --label（辅助执行者，如 Kimi 经 claude CLI）
 printf 'ANTHROPIC_BASE_URL=https://kimi.example/anthropic\nANTHROPIC_AUTH_TOKEN=sekret-123\n' > "$T/kimi.env"; chmod 600 "$T/kimi.env"
 out=$(W start --id km --cli claude --model kimi-x --env-file "$T/kimi.env" --label kimi --brief "$T/brief.md" 2>&1)
