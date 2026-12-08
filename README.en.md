@@ -181,9 +181,9 @@ Off by default. When a large goal splits into many subtasks, the host can keep t
 
 ### How it works
 
-- **Routing** (`skills/hq/calibration.md` rule 10): a task goes to an assist worker only if its tier is ≤ `max_tier` (default T2), its risk is low, its requirements are clear, one command can tell whether it is right, and it is not a prerequisite such as a shared interface. T3/T4, architecture, security, data, concurrency, migrations, unknown root causes and all reviews stay with the host.
-- **Review**: assist output is always reviewed by the host, with no "one tier lower" discount; changes over about 150 lines also get an independent review.
-- **Failure**: after one failure the host takes over from the worker's branch one tier higher. An assist worker that is **unavailable** (CLI will not start, not logged in, rate-limited, missing key) is disabled at once; one that fails **twice in a row** or reaches `max_failures` (default 2) is disabled too. Once every assist worker is disabled, **the host does all remaining tasks itself** without stopping to ask, and says so once in its report.
+- **Routing** (`skills/hq/calibration.md` rule 10): a task goes to an assist worker only if its tier is ≤ `max_tier` (default T2), its risk is low, its requirements are clear, one command can tell whether it is right, and it is not a prerequisite such as a shared interface. T4, high/e2e-level work, architecture, security, data, concurrency, migrations, unknown root causes and all reviews stay with the host; T3 stays with the host too unless `max_tier` is set to T3.
+- **Review**: assist output is always reviewed by the host, with no "one tier lower" discount; changes over about 150 lines also get an independent review, and so does every T3 task an assist worker did, whatever its size.
+- **Failure**: after one failure the host takes over from the worker's branch one tier higher; a T3 task that fails or gets stuck is taken over by the host with its own T3/T4 mapping, never retried on the assist worker. An assist worker that is **unavailable** (CLI will not start, not logged in, rate-limited, missing key) is disabled at once; one that fails **twice in a row** or reaches `max_failures` (default 2) is disabled too. Once every assist worker is disabled, **the host does all remaining tasks itself** without stopping to ask, and says so once in its report.
 - **Measuring it**: task records gain an `assist` field; section "3d" of the `metrics.py` report compares first-pass and take-over rates per tier, and `/hq-retro` uses it to suggest lowering `max_tier` or dropping a worker.
 - **Caveats**: assist workers run on the W channel on this machine (or the cloud container) and use local CPU and memory; in a cloud session the CLI must be installed, the API host allowed and the key configured, otherwise everything stays with the host. Retries on an external model eat into the savings, so tasks of uncertain difficulty are not handed out.
 
@@ -192,8 +192,8 @@ Off by default. When a large goal splits into many subtasks, the host can keep t
 | Item | Notes |
 |---|---|
 | Platform (profile) | `codex` (works once the codex CLI is installed; models are read automatically); `kimi` and other third-party APIs go through the `claude` CLI and need an `env_file` (see `skills/hq/references/hosts/kimi.md`, **compiled from public docs, not run on a real machine**); `opencode`, `cursor` and `dsh` CLIs also work. Several profiles are tried in order; when one is disabled the next is used |
-| Tiers | Only **T0–T2** can go to an assist worker (`max_tier` is at most T2); T3, T4 and all reviews **always stay with the host**, using the host's own mapping (Claude Code: haiku/sonnet/opus, see section 3 of `skills/hq/references/hosts/claude-code.md`) |
-| Model and effort per tier | Each profile's `models` and `effort` are set per T0, T1, T2; codex may leave them empty and get a suggestion from the local model catalog; an unset effort means the tier default for codex (T0/T1 low, T2 medium) and no `--effort` for other CLIs |
+| Tiers | By default only **T0–T2** go to an assist worker (`max_tier` defaults to T2); set `max_tier: T3` (`--assist-max T3`) explicitly to hand out T3 as well, whose output is always independently reviewed. T4 and all reviews **always stay with the host**, using the host's own mapping (Claude Code: haiku/sonnet/opus, see section 3 of `skills/hq/references/hosts/claude-code.md`) |
+| Model and effort per tier | Each profile's `models` and `effort` are set per T0, T1, T2 (plus T3 when enabled); codex may leave them empty and get a suggestion from the local model catalog (a strong model for T3); other CLIs must set a T3 model when T3 is enabled; an unset effort means the tier default for codex (T0/T1 low, T2/T3 medium) and no `--effort` for other CLIs |
 | Relation to the host | Settings are not per host: in Claude Code the list is used as is; inside Codex, `codex` is the host itself, is skipped, and the next profile (for example kimi) is used |
 | Precedence | user-level `~/.hq/config.yaml` (every project) < `assist` in the project's `.hq/PLAYBOOK.md` (that project only) < this run's `/hq --assist …` flags, **field by field**: a project that only changes the T2 model keeps everything else from the user level |
 
@@ -202,6 +202,7 @@ Off by default. When a large goal splits into many subtasks, the host can keep t
 ```
 /hq --assist codex,kimi <goal>            # this run, in order of preference
 /hq --assist kimi --assist-max T1 <goal>  # hand out only T0–T1
+/hq --assist codex --assist-max T3 <goal> # hand out T3 too (always reviewed)
 /hq --assist off <goal>                   # off for this run
 ```
 
@@ -220,6 +221,12 @@ To add Kimi as a second worker (first create `~/.hq/env/kimi.env` with mode 600,
 /hq --assist kimi --assist-cli claude --assist-env-file ~/.hq/env/kimi.env --assist-models T0=<model>,T1=<model>,T2=<model> --save
 /hq --assist codex,kimi --save
 ```
+Let assist workers take T3 as well (the default stops at T2; T3 output always gets an independent review and failures go back to the host):
+```
+/hq --assist codex --assist-max T3 --assist-models T3=gpt-6.2-sol --assist-effort T3=xhigh --save
+```
+If a project's PLAYBOOK sets `max_tier` itself, the project value wins and `/hq --assist-show` warns about it; the untouched `max_tier: T2` line that templates before v0.15.0 shipped counts as unset.
+
 Plain language works too, e.g. "from now on use codex as the assist worker, T2 on gpt-6.2-astra with high effort, save globally".
 
 **Case 2: one project only**. Open a session in that project and use `--save-project` instead of `--save`; it writes that project's `.hq/PLAYBOOK.md` and overrides only what you set:
@@ -245,6 +252,7 @@ S=$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skill
 | `python3 "$S" set --scope user --use codex --auto-models` | Turn on codex globally, models filled from the suggestion |
 | `python3 "$S" set --scope user --profile codex --models T2=gpt-6.2-astra --effort T2=high` | Change one tier globally |
 | `python3 "$S" set --scope project --project ~/code/my-app --max-tier T1` | Change one project only |
+| `python3 "$S" set --scope user --max-tier T3 --profile codex --models T3=gpt-6.2-sol --effort T3=xhigh` | Let assist workers take T3 everywhere (T4 is refused) |
 | `python3 "$S" show --project ~/code/my-app` | Effective settings for that project and where each comes from |
 | `python3 "$S" check --project ~/code/my-app` | Validate models, efforts and `env_file` |
 
@@ -481,7 +489,7 @@ Entirely voluntary, never uploaded automatically:
 | **OpenCode (V2)** | `hosts/opencode.md` + `adapters/opencode/` | Native host: `hq-t0…t4` sub-agents each carry `provider/model#variant`, so tiers apply per task; **only the official docs were read, not run on a real machine** |
 | Cursor | `hosts/generic.md` | Basic support: skill directories registered from the official docs, **not run on a real machine**; with a shell, use the W channel, otherwise **degraded mode** (the main session executes serially itself with the same plan, ledger and quality gates). Native sub-agent adapters are planned in `docs/design-more-hosts.md` |
 | Other tools that support SKILL.md | `hosts/generic.md` | Same as above; installable with `npx skills add` |
-| Kimi (assist worker, not a host) | `hosts/kimi.md` | Takes T0–T2 tasks over the W channel; **compiled from public docs, not run on a real machine** |
+| Kimi (assist worker, not a host) | `hosts/kimi.md` | Takes T0–T2 tasks (T3 too when `max_tier: T3`) over the W channel; **compiled from public docs, not run on a real machine** |
 
 ## Design highlights
 
