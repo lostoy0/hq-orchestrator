@@ -10,7 +10,8 @@
 | Codex（含接 DeepSeek 后端） | `hosts/codex.md`（DeepSeek 部分另见 `hosts/deepseek.md`） | 能看到 `~/.codex/`，能用 codex 的子代理功能 |
 | OpenCode（V2） | `hosts/opencode.md` | 有 `subagent` 工具（参数含 agent ID、`sessionID`），或有 `.opencode/`、`~/.config/opencode/` |
 | 辅助执行者 Kimi（不是宿主，经 W 通道调用） | `hosts/kimi.md` | PLAYBOOK `assist.profiles` 里有 kimi，或 `/hq --assist kimi` |
-| 辅助执行者 Antigravity（不是宿主，经 W 通道调用） | `hosts/antigravity.md` | PLAYBOOK `assist.profiles` 里有 antigravity，或 `/hq --assist antigravity` |
+| Antigravity（agy，v0.19.0 起可作宿主） | `hosts/antigravity.md` 第 2–6 节 | 有 `invoke_subagent`、`define_subagent`、`manage_subagents` 工具，或存在 `~/.gemini/antigravity-cli/` |
+| 辅助执行者 Antigravity（在别的宿主上经 W 通道调用） | `hosts/antigravity.md` 第 7 节 | PLAYBOOK `assist.profiles` 里有 antigravity，或 `/hq --assist antigravity` |
 | Cursor 及其他支持 SKILL.md 的工具 | `hosts/generic.md` | 见该文档识别表；有 shell 用 W，否则降级模式 |
 
 ## 抽象能力
@@ -72,7 +73,7 @@
 | antigravity | `agy --output-format stream-json --model … -p "<简报>"`（`-p` 不读 stdin） | `--mode plan`（不改工作区、不能跑命令） | `--sandbox`（能写文件；命令在沙箱里，**不联网**） | `--dangerously-skip-permissions` | `--effort low…max`；模型名已带 `-low/-high` 等后缀时不传，记入 notes | tokens | 已实机核实（agy 1.5.26，2026-12-08；danger 档只核对 `--help`）；沙箱不能写 `.git`，workspace-write 由 cli-worker 代提交 |
 | kimi | `kimi --output-format stream-json -m … -p "<简报>"`（Kimi Code CLI；`-p` 不读 stdin） | 不支持，退出码 2（`-p` 下一律自动放行，不能和 `--plan` 同用） | 无沙箱（打印模式按 `auto` 放行全部文件、命令和网络，**比工作区宽**；未提交的改动由 cli-worker 代提交） | 同左 | 不支持，记入 notes（在 `~/.kimi-code/config.toml` 的 `[thinking]` 设） | tokens（读会话目录 `wire.jsonl` 的 `usage.record`） | 已实机核实 CLI 行为（kimi 2.7.3，2026-12-08，用 CLI 里配置的 DeepSeek 模型）；Kimi 自家模型因账号订阅不含 Kimi Code 返回 403，未跑通 |
 - `danger-full-access` 关闭全部防护，必须同时传 `--allow-dangerous`，否则拒绝并以退出码 2 退出；只有用户明确授权才这样用。opencode、cursor、kimi 没有“只限工作区”的沙箱，`workspace-write` 也会放开 shell 等权限（kimi 连工作区以外的文件和网络都不限），隔离只靠 worktree 和说明约束：派这几种 worker 前后检查主工作区 `git status` 不变。映射有出入的地方，`start` 的输出 `notes` 和 `.hq/workers/<id>/notes` 会写明。
-- **何时用**：宿主没有合适的子代理能力；需要真正的进程隔离；用户在 PLAYBOOK 授权区开启了跨厂商 worker（`worker_clis`，如 `[codex, claude, opencode, cursor, dsh, antigravity, kimi]`，默认关闭）。**宿主自己的 CLI 不算跨厂商**（如 Cursor 宿主用 `--cli cursor`、OpenCode 宿主用 `--cli opencode`、dsh 宿主用 `--cli dsh`），不需要 `worker_clis` 授权。
+- **何时用**：宿主没有合适的子代理能力；需要真正的进程隔离；用户在 PLAYBOOK 授权区开启了跨厂商 worker（`worker_clis`，如 `[codex, claude, opencode, cursor, dsh, antigravity, kimi]`，默认关闭）。**宿主自己的 CLI 不算跨厂商**（如 Cursor 宿主用 `--cli cursor`、OpenCode 宿主用 `--cli opencode`、dsh 宿主用 `--cli dsh`、Antigravity 宿主用 `--cli antigravity`），不需要 `worker_clis` 授权。
 - 占本地资源，派发前过 `resources.sh`，按 A 的规则计槽位。
 - 没有回信通道：说明里不写宿主专有回报方式，结果写在交付格式里，主会话用 `status` / `usage` 读取。
 - 用到非宿主自带的模型时，task 记录的 model 写成 `<cli>:<模型名>`。
