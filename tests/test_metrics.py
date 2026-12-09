@@ -279,6 +279,21 @@ class MetricsTest(unittest.TestCase):
                 self.assertNotIn(k, task)
                 self.assertNotIn(k, run_rec)
 
+    def test_export_anon_keeps_antigravity_host(self):
+        # v0.19.0：antigravity 可作宿主，导出时 host 保留原值，未知宿主仍写 other
+        recs_in = [{"type": "run", "run_id": "20260105-a", "host": "antigravity", "tasks": 1},
+                   {"type": "task", "run_id": "20260105-a", "task_id": "t1", "host": "antigravity", "tier": "T1",
+                    "channel": "A", "model": "flash"},
+                   {"type": "run", "run_id": "20260105-b", "host": "made-up-host", "tasks": 0}]
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "s.jsonl"), "w") as fh:
+                fh.write("".join(json.dumps(x) + "\n" for x in recs_in))
+            p = run(d, "--export-anon", "--raw")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            recs = json.loads(p.stdout)["records"]
+            hosts = sorted(x["host"] for x in recs if "host" in x)
+            self.assertEqual(hosts, ["antigravity", "antigravity", "other"])
+
     def test_raw_requires_export(self):
         self.assertNotEqual(run(FIX, "--raw").returncode, 0)
 

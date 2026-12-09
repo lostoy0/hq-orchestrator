@@ -32,7 +32,7 @@ hq-orchestrator 安装脚本 v${HQ_VERSION}
 ━━ 装给谁 ━━
   --host <宿主>          要装给哪些工具，可逗号分隔多个
                            auto    自动检测本机已装的工具
-                           all     全部：claude、codex、dsh、opencode、cursor
+                           all     全部：claude、codex、dsh、opencode、antigravity、cursor
                            both    旧写法，等同 claude,codex
                          例：--host auto
                              --host claude,codex
@@ -47,7 +47,7 @@ hq-orchestrator 安装脚本 v${HQ_VERSION}
                          per-host 每个工具装到自己的专属目录
                          例：--host claude,codex --layout per-host
   目录对照：~/.claude/skills 被 claude、opencode、cursor 读取；
-           ~/.agents/skills 被 codex、dsh、opencode 读取（详见 adapters/skill-dirs.tsv）
+           ~/.agents/skills 被 codex、dsh、opencode、antigravity 读取（详见 adapters/skill-dirs.tsv）
            dsh 也会读取 ~/.agents/skills，所以装过 codex 的不必再装 dsh
 
 ━━ 子代理档位模板（让 T0–T4 用不同模型，codex、opencode 有模板）━━

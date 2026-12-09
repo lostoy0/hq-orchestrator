@@ -20,6 +20,21 @@
 
 ---
 
+## 未发布
+
+### Antigravity 可作宿主（`host: antigravity`）
+- **改动**：
+  - `hosts/antigravity.md` 重写为“宿主适配与辅助执行者”：第 2–6 节是宿主用法（能力表、档位映射、安装与调用、已知限制、能力缺口补救），原辅助执行者内容移到第 7 节。A 通道用原生 `define_subagent` + `invoke_subagent`：档位 T0 `flash_lite`、T1/T2 `flash`、T3/T4 `pro`；改代码的任务 `Workspace="branch"`（git worktree 在 `~/.gemini/antigravity-cli/worktrees/` 下），交付后主会话把子代理分支挂到 `hq/<id>` 再审核归并；monitor 靠完成消息，message_worker 用 `send_message`，stop_worker 用 `manage_subagents kill`（会删工作区，先挂分支），schedule_checkin 用 `schedule`；不用预览版 `swarm`。A 不能逐任务指定思考深度，T3 升档改走 W 通道的 `gemini-4-hydrogen-xhigh`（宿主自己的 CLI，不需要 `worker_clis`）。
+  - `SKILL.md` 第 1 步宿主识别加 `antigravity`（`invoke_subagent`、`define_subagent`、`manage_subagents` 或 `~/.gemini/antigravity-cli/`），脚本查找路径加 `~/.gemini/config/skills`（`hq-retro` 同步）；`runtimes.md` 宿主表拆成“宿主”和“辅助执行者”两行，“宿主自己的 CLI”补 Antigravity。
+  - `adapters/hosts.tsv` 登记 `antigravity`（native，读 `agents` 目录，检测命令 `agy`、检测目录 `~/.gemini/antigravity-cli`，只有 `~/.gemini` 不算）；`install.sh` 帮助文字同步。`metrics.py` 脱敏导出的 `host` 白名单加 `antigravity`，`metrics-schema.md` 同步。
+  - 两份 README：调用方式表加 Antigravity 行、安装参数与目录表、支持的宿主表、仓库结构说明同步。
+  - 测试：`test_install.sh` 新增 5 项（个人/项目范围、与 codex 共用目录、auto 检测、只有 `~/.gemini` 不误判）；`test_metrics.py` 新增 1 项（导出保留 `host: antigravity`）。
+- **原因/假设**：用户希望在 Antigravity 会话里直接用 hq。实测（agy 1.5.26，2026-12-08）：agy 读项目 `.agents/skills`（向上找到仓库根）、个人 `~/.agents/skills` 和 `~/.gemini/config/skills`；`/hq <参数>` 斜杠调用可用，带 `disable-model-invocation` 的阶段技能也能斜杠调用；`invoke_subagent(Model="flash_lite", Workspace="branch")` 的子代理在独立 worktree 里提交，完成消息自动回到主会话，提交在主仓库可见；主会话 `result.usage` 不含子代理用量。`flash_lite`/`flash`/`pro` 对应的具体模型、`share` 工作区、`kill`、`schedule` 未实跑。预期：Antigravity 宿主上 T0–T2 任务的一次通过率与其他原生宿主相当。
+- **验收指标**：`host: antigravity` 的运行中，T0–T2 任务一次通过率 ≥ 0.8、返工率 ≤ 0.2（至少 10 个任务）；T3 任务因“升档无效”转主会话接手的比例单列人工核对。
+- **验收判定**：不适用：新宿主，`metrics.py` 目前不按 host 分组判定，按运行记录人工核对
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ## v0.18.0（2026-12-08）
 
 ### 辅助执行者支持原生 Kimi Code CLI（`--cli kimi`）
