@@ -120,6 +120,19 @@ fresh; inst --host all; grep -q "注意: opencode 会从 2 个目录" "$T/out" &
 fresh; mkdir -p "$T/h/.cursor" "$T/h/.dsh"
 HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host auto >"$T/out" 2>&1; rc=$?
 [ $rc = 0 ] && [ -f "$T/h/.cursor/skills/hq/SKILL.md" ] && [ -f "$T/h/.dsh/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.claude" ] && ok "auto 检测到 cursor、dsh 并安装" || bad "auto" "rc=$rc"
+# 14b. antigravity（v0.19.0 起作宿主）：读 ~/.agents/skills，与 codex 共用；auto 按 ~/.gemini/antigravity-cli 检测；Gemini CLI 的 ~/.gemini 不算
+fresh; inst --host antigravity; rc=$?
+[ $rc = 0 ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && [ -f "$T/h/.agents/skills/hq-plan/SKILL.md" ] && [ ! -e "$T/h/.gemini" ] && ok "antigravity/user 装到 ~/.agents/skills" || bad "antigravity/user" "rc=$rc"
+fresh; inst --host antigravity --scope project --project-dir "$T/p"; rc=$?
+[ $rc = 0 ] && [ -f "$T/p/.agents/skills/hq/SKILL.md" ] && ok "antigravity/project 装到 <项目>/.agents/skills" || bad "antigravity/project" "rc=$rc"
+fresh; inst --host codex,antigravity; rc=$?
+[ $rc = 0 ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.gemini" ] && [ ! -e "$T/h/.codex/skills" ] && grep -q "供 codex antigravity 读取" "$T/out" && ok "codex,antigravity 共用 ~/.agents/skills" || bad "min codex,antigravity" "rc=$rc"
+fresh; mkdir -p "$T/h/.gemini/antigravity-cli"
+HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host auto >"$T/out" 2>&1; rc=$?
+[ $rc = 0 ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && ok "auto 按 ~/.gemini/antigravity-cli 检测到 antigravity" || bad "auto antigravity" "rc=$rc"
+fresh; mkdir -p "$T/h/.gemini"
+HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host auto >"$T/out" 2>&1; rc=$?
+[ $rc = 4 ] && ok "只有 ~/.gemini（Gemini CLI）不算 antigravity" || bad "auto gemini dir" "rc=$rc"
 fresh; HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host auto >"$T/out" 2>&1; rc=$?
 [ $rc = 4 ] && [ -z "$(ls -A "$T/h")" ] && ok "auto 什么都没检测到 => 4 且不写入" || bad "auto none" "rc=$rc"
 

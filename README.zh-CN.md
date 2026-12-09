@@ -35,7 +35,7 @@
 /plugin install hq-orchestrator@hq-orchestrator-marketplace
 ```
 
-**Codex、OpenCode、Cursor、dsh**（一行脚本，自动检测本机装了哪些工具）：
+**Codex、OpenCode、Cursor、dsh、Antigravity**（一行脚本，自动检测本机装了哪些工具）：
 ```bash
 curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.14.0/install.sh | bash -s -- --host auto
 ```
@@ -78,17 +78,18 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.14.0/ins
 | Codex 接 DeepSeek | 同 Codex | `$hq --assist kimi <目标>` | 同 Codex |
 | DeepSeek Harness（dsh，DeepSeek 模型） | 用一句话点名技能；是否支持 `/hq` 这类斜杠触发待核实。首次运行前先按 `hosts/dsh.md` 开启子代理模型选择 | `用 hq 技能：给 api 加导出 CSV` | 只读过文档 |
 | OpenCode（任意 provider 的模型） | 用一句话点名技能，模型通过 `skill` 工具加载 | `用 hq 技能，--stay：给 api 加导出 CSV` | 只读过文档 |
+| Antigravity（`agy` CLI 或桌面端，Gemini 模型） | 斜杠命令，和 Claude Code 写法相同；也可以说“司令部模式”。非交互运行用 `agy -p "/hq <目标>"` | `/hq 给 api 加导出 CSV`<br>`/hq-plan` | 斜杠调用和子代理派发已实机运行（agy 1.5.26） |
 | Cursor（Agent 模式） | 在 Agent 里用一句话点名技能（基础支持，走 W 通道或降级模式） | `用 hq 技能：给 api 加导出 CSV` | 只读过文档 |
 | 其他支持 SKILL.md 的工具 | 按该工具的技能触发方式；没有时用一句话点名 | `用 hq-retro 技能复盘` | 见 `hosts/generic.md` |
 
-**Kimi、Antigravity 不是宿主**，不在它们的会话里调用 hq。它们作为辅助执行者，由上面任一宿主派活：
+**Kimi 不是宿主**，不在它的会话里调用 hq。它和 Antigravity 都可以当辅助执行者，由上面任一宿主派活（Antigravity 自己当宿主时不会再把自己当辅助）：
 
 ```
 /hq --assist kimi 给 api 加导出 CSV          # Claude Code
 $hq --assist antigravity 给 api 加导出 CSV   # Codex
 ```
 
-阶段技能（`/hq-research`、`/hq-prd` 等）在 Claude Code 里只能手动输入命令调用，模型不会自动选中；在其他宿主里同样用上面的方式点名，例如 Codex 里写 `$hq-plan`。
+阶段技能（`/hq-research`、`/hq-prd` 等）在 Claude Code 里只能手动输入命令调用，模型不会自动选中；在其他宿主里同样用上面的方式点名，例如 Codex 里写 `$hq-plan`、Antigravity 里写 `/hq-plan`。
 
 ---
 
@@ -510,7 +511,7 @@ cli-worker.sh list
 | 你的情况 | 推荐方式 |
 |---|---|
 | 只用 Claude Code，本地 | [Claude Code 插件](#claude-code-插件)，或[一行脚本](#一行脚本推荐所有宿主通用) `--host claude` |
-| 用 Codex、OpenCode、Cursor、dsh，或几个工具一起用 | [一行脚本](#一行脚本推荐所有宿主通用) `--host auto` |
+| 用 Codex、OpenCode、Cursor、dsh、Antigravity，或几个工具一起用 | [一行脚本](#一行脚本推荐所有宿主通用) `--host auto` |
 | 要在 Claude Code 云端会话里用，或要锁定项目里的版本 | [装进项目仓库](#云端会话与项目内副本) |
 | 不想运行脚本 | [手动复制](#手动复制) 或 [`npx skills add`](#社区通用安装器) |
 
@@ -537,7 +538,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.14.0/ins
 
 | 参数 | 作用 | 例子 |
 |---|---|---|
-| `--host <宿主>` | 装给哪些工具，逗号分隔。`auto` 自动检测；`all` 全部；可选 `claude`、`codex`、`dsh`、`opencode`、`cursor`；`both` 是旧写法，等同 `claude,codex` | `--host auto`<br>`--host claude,codex` |
+| `--host <宿主>` | 装给哪些工具，逗号分隔。`auto` 自动检测；`all` 全部；可选 `claude`、`codex`、`dsh`、`opencode`、`antigravity`、`cursor`；`both` 是旧写法，等同 `claude,codex` | `--host auto`<br>`--host claude,codex` |
 | `--scope user\|project` | `user`（默认）装到个人目录，所有项目都能用；`project` 只装进一个项目 | `--scope project` |
 | `--project-dir <路径>` | 配合 `--scope project` 指定项目，默认当前目录 | `--scope project --project-dir ~/code/my-app` |
 | `--layout minimal\|per-host` | `minimal`（默认）只装到能覆盖所选工具的最少目录；`per-host` 每个工具装到自己的专属目录 | `--host claude,codex --layout per-host` |
@@ -565,7 +566,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.14.0/ins
 
 | 目录（个人 / 项目范围） | 读取它的工具 |
 |---|---|
-| `~/.agents/skills` / `<项目>/.agents/skills` | codex、dsh、opencode |
+| `~/.agents/skills` / `<项目>/.agents/skills` | codex、dsh、opencode、antigravity |
 | `~/.claude/skills` / `<项目>/.claude/skills` | claude、opencode、cursor |
 | 各工具专属目录（只装一个工具时使用） | `${DSH_HOME:-~/.dsh}/skills`、`~/.config/opencode/skills`、`~/.cursor/skills`（项目范围为 `.dsh/`、`.opencode/`、`.cursor/` 下的 `skills/`） |
 
@@ -579,7 +580,7 @@ OpenCode 同时读前两个目录，Claude Code 和 Codex 都装时它会看到�
 
 **安装记录与退出码**：只复制文件，不改任何配置；会先检查所有目标，不会装一半。每个副本里写 `.hq-install.json`（版本、来源、宿主），个人范围另写 `~/.hq/skill-path` 供技能找到自己的脚本。退出码：0 成功；2 参数错误；3 目标已存在（加 `--force` 覆盖，或用 `--update`）；4 没有可操作的对象（未检测到工具、没有可更新或卸载的副本）；5 下载失败。
 
-**装好后**：Codex 的调用方式见 `hosts/codex.md`；dsh 的首次运行步骤见 `hosts/dsh.md`；OpenCode 见 `hosts/opencode.md`；Cursor 见 `hosts/generic.md`。
+**装好后**：Codex 的调用方式见 `hosts/codex.md`；dsh 的首次运行步骤见 `hosts/dsh.md`；OpenCode 见 `hosts/opencode.md`；Antigravity 见 `hosts/antigravity.md` 第 4 节；Cursor 见 `hosts/generic.md`。
 
 ### Claude Code 插件
 
@@ -716,7 +717,8 @@ PLAYBOOK 的 `runs_persist`：
 | Cursor | `hosts/generic.md` | 基础支持：技能目录按官方文档登记，**未实机运行**；有 shell 用 W 通道，否则**降级模式**（主会话按同样的计划、台账和质量门槛串行亲自执行）。原生子代理适配见 `docs/design-more-hosts.md` |
 | 其他支持 SKILL.md 的工具 | `hosts/generic.md` | 同上；可用 `npx skills add` 安装 |
 | Kimi（辅助执行者，不是宿主） | `hosts/kimi.md` | 经 W 通道承接 T0–T2 任务（`max_tier` 为 T3/T4 时含到该档）；原生 Kimi Code CLI（`--cli kimi`）的 CLI 行为已实机核实（kimi 2.7.3），Kimi 模型待有订阅的账号确认；经 claude CLI 的接法只按公开资料整理，未实机运行 |
-| Antigravity（辅助执行者，不是宿主） | `hosts/antigravity.md` | 经 W 通道（`--cli antigravity`，命令 `agy`）承接 T0–T2 任务（`max_tier` 为 T3/T4 时含到该档）；已实机运行（agy 1.5.26） |
+| **Antigravity（`agy` CLI、桌面端）** | `hosts/antigravity.md` 第 2–6 节 | 原生宿主（v0.19.0 起）：`invoke_subagent` 按档位选 `flash_lite`/`flash`/`pro`，改代码的任务在独立 git worktree 里做；不能逐任务指定思考深度（T3、T4 相同，需要更强时改走 W 通道的 `xhigh`）；技能发现、斜杠调用、子代理派发已实机运行（agy 1.5.26），子代理用量暂时取不到 |
+| Antigravity 作辅助执行者 | `hosts/antigravity.md` 第 7 节 | 在别的宿主上经 W 通道（`--cli antigravity`，命令 `agy`）承接 T0–T2 任务（`max_tier` 为 T3/T4 时含到该档）；已实机运行（agy 1.5.26） |
 
 ## 设计要点
 
@@ -758,7 +760,7 @@ PLAYBOOK 的 `runs_persist`：
 参考文档（skills/hq/references/）
   runtimes.md                            抽象能力、派发通道（A/B/C/D/W）通用规则和宿主索引
   scale-out.md                           大批量任务：按工作量分片、共享工具与归属、掉队再拆、分层校验、批量合入；推迟的功能及触发条件
-  hosts/*.md                             各宿主的能力表、档位映射、安装调用、待核实项；kimi.md、antigravity.md 为辅助执行者
+  hosts/*.md                             各宿主的能力表、档位映射、安装调用、待核实项；kimi.md 为辅助执行者；antigravity.md 兼作宿主和辅助执行者
   brief-template.md                      子会话任务说明模板（含验证级别、检查点）与交付格式（含 BLOCKERS）
   blockers.md                            能力缺口协议：分类、补救手段、处理原则、预检、告知格式
   handoff-template.md                    本地会话交接提示词模板（含购买与反爬红线）

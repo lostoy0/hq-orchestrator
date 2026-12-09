@@ -35,7 +35,7 @@ Handing a big goal to a single session tends to drift, run serially and fill the
 /plugin install hq-orchestrator@hq-orchestrator-marketplace
 ```
 
-**Codex, OpenCode, Cursor, dsh** (one-line script that detects which tools you have):
+**Codex, OpenCode, Cursor, dsh, Antigravity** (one-line script that detects which tools you have):
 ```bash
 curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.14.0/install.sh | bash -s -- --host auto
 ```
@@ -78,17 +78,18 @@ The table above uses Claude Code syntax. Other hosts trigger skills differently,
 | Codex on DeepSeek | Same as Codex | `$hq --assist kimi <goal>` | Same as Codex |
 | DeepSeek Harness (dsh, DeepSeek models) | Name the skill in a sentence; whether `/hq`-style slash triggers work is unverified. Before the first run, enable subagent model selection per `hosts/dsh.md` | `Use the hq skill: add CSV export to the api` | Docs only |
 | OpenCode (models from any provider) | Name the skill in a sentence; the model loads it through the `skill` tool | `Use the hq skill, --stay: add CSV export to the api` | Docs only |
+| Antigravity (`agy` CLI or desktop, Gemini models) | Slash command, same as Claude Code; saying "HQ mode" also works. Non-interactive: `agy -p "/hq <goal>"` | `/hq add CSV export to the api`<br>`/hq-plan` | Slash invocation and subagent dispatch run on a real machine (agy 1.5.26) |
 | Cursor (Agent mode) | Name the skill in a sentence in Agent (basic support: W channel or fallback mode) | `Use the hq skill: add CSV export to the api` | Docs only |
 | Other tools that read SKILL.md | Use the tool's own skill trigger; if it has none, name the skill in a sentence | `Use the hq-retro skill for a retro` | See `hosts/generic.md` |
 
-**Kimi and Antigravity are not hosts**: you don't invoke hq inside their sessions. They are assist workers that any host above hands tasks to:
+**Kimi is not a host**: you don't invoke hq inside its sessions. Kimi and Antigravity can both be assist workers that any host above hands tasks to (when Antigravity is the host, it doesn't use itself as an assist):
 
 ```
 /hq --assist kimi add CSV export to the api          # Claude Code
 $hq --assist antigravity add CSV export to the api   # Codex
 ```
 
-In Claude Code the stage skills (`/hq-research`, `/hq-prd`, and so on) can only be invoked by typing the command; the model won't pick them on its own. On other hosts, name them the same way as above, for example `$hq-plan` in Codex.
+In Claude Code the stage skills (`/hq-research`, `/hq-prd`, and so on) can only be invoked by typing the command; the model won't pick them on its own. On other hosts, name them the same way as above, for example `$hq-plan` in Codex or `/hq-plan` in Antigravity.
 
 ---
 
@@ -510,7 +511,7 @@ cli-worker.sh list
 | Your situation | Recommended |
 |---|---|
 | Only Claude Code, locally | [Claude Code plugin](#claude-code-plugin), or the [one-line script](#one-line-script-recommended-works-for-every-host) with `--host claude` |
-| Codex, OpenCode, Cursor, dsh, or several tools together | [One-line script](#one-line-script-recommended-works-for-every-host) with `--host auto` |
+| Codex, OpenCode, Cursor, dsh, Antigravity, or several tools together | [One-line script](#one-line-script-recommended-works-for-every-host) with `--host auto` |
 | Claude Code cloud sessions, or pinning the version inside a project | [Install into the project repository](#cloud-sessions-and-in-project-copies) |
 | No scripts | [Manual copy](#manual-copy) or [`npx skills add`](#community-installer) |
 
@@ -537,7 +538,7 @@ When not run from inside the repository, the script first uses git to download t
 
 | Option | What it does | Example |
 |---|---|---|
-| `--host <hosts>` | Which tools to install for, comma-separated. `auto` detects; `all` means every one; choose from `claude`, `codex`, `dsh`, `opencode`, `cursor`; `both` is the old spelling for `claude,codex` | `--host auto`<br>`--host claude,codex` |
+| `--host <hosts>` | Which tools to install for, comma-separated. `auto` detects; `all` means every one; choose from `claude`, `codex`, `dsh`, `opencode`, `antigravity`, `cursor`; `both` is the old spelling for `claude,codex` | `--host auto`<br>`--host claude,codex` |
 | `--scope user\|project` | `user` (default) installs to the personal directory, usable in every project; `project` installs into one project | `--scope project` |
 | `--project-dir <path>` | With `--scope project`, the project to install into; defaults to the current directory | `--scope project --project-dir ~/code/my-app` |
 | `--layout minimal\|per-host` | `minimal` (default) installs only into the fewest directories that cover the chosen tools; `per-host` uses each tool's own directory | `--host claude,codex --layout per-host` |
@@ -565,7 +566,7 @@ When not run from inside the repository, the script first uses git to download t
 
 | Directory (personal / project) | Read by |
 |---|---|
-| `~/.agents/skills` / `<project>/.agents/skills` | codex, dsh, opencode |
+| `~/.agents/skills` / `<project>/.agents/skills` | codex, dsh, opencode, antigravity |
 | `~/.claude/skills` / `<project>/.claude/skills` | claude, opencode, cursor |
 | Tool-specific directory (used when installing for one tool) | `${DSH_HOME:-~/.dsh}/skills`, `~/.config/opencode/skills`, `~/.cursor/skills` (project scope: `skills/` under `.dsh/`, `.opencode/`, `.cursor/`) |
 
@@ -579,7 +580,7 @@ OpenCode reads both of the first two, so with Claude Code and Codex both install
 
 **Install records and exit codes**: it only copies files and changes no config; all targets are checked first, so it never installs halfway. Each copy gets a `.hq-install.json` (version, source, hosts); personal scope also writes `~/.hq/skill-path` so the skill can find its scripts. Exit codes: 0 success; 2 invalid arguments; 3 target exists (add `--force`, or use `--update`); 4 nothing to act on (no tool detected, nothing to update or remove); 5 download failed.
 
-**After installing**: Codex usage in `hosts/codex.md`; dsh first-run steps in `hosts/dsh.md`; OpenCode in `hosts/opencode.md`; Cursor in `hosts/generic.md`.
+**After installing**: Codex usage in `hosts/codex.md`; dsh first-run steps in `hosts/dsh.md`; OpenCode in `hosts/opencode.md`; Antigravity in section 4 of `hosts/antigravity.md`; Cursor in `hosts/generic.md`.
 
 ### Claude Code plugin
 
@@ -716,7 +717,8 @@ Entirely voluntary, never uploaded automatically:
 | Cursor | `hosts/generic.md` | Basic support: skill directories registered from the official docs, **not run on a real machine**; with a shell, use the W channel, otherwise **degraded mode** (the main session executes serially itself with the same plan, ledger and quality gates). Native sub-agent adapters are planned in `docs/design-more-hosts.md` |
 | Other tools that support SKILL.md | `hosts/generic.md` | Same as above; installable with `npx skills add` |
 | Kimi (assist worker, not a host) | `hosts/kimi.md` | Takes T0–T2 tasks (up to T3/T4 when `max_tier` says so) over the W channel; the native Kimi Code CLI (`--cli kimi`) behavior is verified on a real machine (kimi 2.7.3), Kimi models still need an account with a subscription to confirm; the claude CLI route is compiled from public docs, not run on a real machine |
-| Antigravity (assist worker, not a host) | `hosts/antigravity.md` | Takes T0–T2 tasks (up to T3/T4 when `max_tier` says so) over the W channel (`--cli antigravity`, command `agy`); run on a real machine (agy 1.5.26) |
+| **Antigravity (`agy` CLI, desktop)** | `hosts/antigravity.md` sections 2–6 | Native host (from v0.19.0): `invoke_subagent` picks `flash_lite`/`flash`/`pro` by tier, and code tasks run in their own git worktree; effort can't be set per task (T3 and T4 are the same; when more is needed, use `xhigh` over the W channel); skill discovery, slash invocation and subagent dispatch run on a real machine (agy 1.5.26); subagent usage isn't available yet |
+| Antigravity as an assist worker | `hosts/antigravity.md` section 7 | On another host, takes T0–T2 tasks (up to T3/T4 when `max_tier` says so) over the W channel (`--cli antigravity`, command `agy`); run on a real machine (agy 1.5.26) |
 
 ## Design highlights
 
@@ -758,7 +760,7 @@ Stage skills
 Reference docs (skills/hq/references/)
   runtimes.md                            abstract capabilities, general rules for dispatch channels (A/B/C/D/W) and host index
   scale-out.md                           large batches: shard by workload, shared tools and ownership, straggler re-split, layered verification, group merges; deferred features and their triggers
-  hosts/*.md                             per-host capability table, tier mapping, install/invocation, open items; kimi.md and antigravity.md are assist workers
+  hosts/*.md                             per-host capability table, tier mapping, install/invocation, open items; kimi.md is an assist worker; antigravity.md covers both host and assist worker
   brief-template.md                      task brief template for sub-sessions (with verification level and checkpoints) and delivery format (with BLOCKERS)
   blockers.md                            capability-gap protocol: kinds, remedies, principles, preflight, how to tell the user
   handoff-template.md                    local-session handoff prompt template (with purchase and anti-scraping rules)
