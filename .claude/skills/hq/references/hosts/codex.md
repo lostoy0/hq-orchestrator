@@ -41,6 +41,7 @@
 ## 4. 安装与调用
 
 - 技能：复制 `skills/hq/` 到 `~/.agents/skills/hq`（个人）或仓库 `.agents/skills/hq`。
+- 调用：在 Codex 会话里用 `$` 点名技能（如 `$hq <目标>`、`$hq --stay`、`$hq-retro`），或输入 `/skills` 从列表里选；描述匹配时模型也会自动选用（按官方文档整理，未实机运行）。
 - agent 模板：复制 `adapters/codex/agents/hq-t*.toml` 到 `~/.codex/agents/`（个人）或 `<项目>/.codex/agents/`（项目），或用 `./install.sh --host codex --with-agents`（按 `--scope` 自动选目录；旧写法 `--with-codex-agents` 仍可用）；然后替换模型占位符，见 `adapters/codex/README.md`。也可以安装时直接填模型：`--with-agents --model-map 'T0=<模型>,…,T4=<模型>'`（思考深度按档位写入），本机装了 codex 时写 `--model-map auto` 按模型目录自动推荐。
 - 辅助执行者：在别的宿主（如 Claude Code）上用 Codex 当辅助，一条命令配好并对所有项目生效：`python3 <hq 技能目录>/scripts/assist-config.py set --scope user --use codex --auto-models`（或在会话里 `/hq --assist codex --save`）；`assist-config.py check` 校验模型和思考深度。
 - W 通道：`bash skills/hq/scripts/cli-worker.sh start --id t2 --cli codex --model <m> --brief <文件>`；简报经 stdin 传入。sandbox 默认 `workspace-write`；`danger-full-access` 必须另加 `--allow-dangerous`，否则拒绝（退出码 2）。
