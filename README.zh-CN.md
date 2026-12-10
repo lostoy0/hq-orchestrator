@@ -37,7 +37,7 @@
 
 **Codex、OpenCode、Cursor、dsh、Antigravity**（一行脚本，自动检测本机装了哪些工具）：
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.1/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.20.0/install.sh | bash -s -- --host auto
 ```
 
 装好后重开会话，给它一个目标：
@@ -522,9 +522,9 @@ cli-worker.sh list
 ### 一行脚本（推荐，所有宿主通用）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.1/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.20.0/install.sh | bash -s -- --host auto
 ```
-不在仓库里运行时，脚本先用 git 把 `v0.19.1` 标签下载到 `~/.hq-orchestrator/v0.19.1`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
+不在仓库里运行时，脚本先用 git 把 `v0.20.0` 标签下载到 `~/.hq-orchestrator/v0.20.0`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
 
 **常用命令**
 
@@ -560,7 +560,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.1/ins
 
 | 变量 | 作用 | 例子 |
 |---|---|---|
-| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.19.1` | `HQ_REF=main` |
+| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.20.0` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | 下载缓存目录，默认 `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | 从哪个 git 仓库下载，默认本仓库 | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh 的主目录，默认 `~/.dsh` | `DSH_HOME=~/tools/dsh` |
@@ -648,7 +648,7 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 
 | 安装方式 | 升级方法 |
 |---|---|
-| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.1/install.sh \| bash -s -- --update --latest` |
+| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.20.0/install.sh \| bash -s -- --update --latest` |
 | 一行脚本（已 clone 仓库） | `./install.sh --update --latest`（或 `git pull` 后 `./install.sh --update`）；项目范围加 `--scope project --project-dir <路径>` |
 | Claude Code 插件 | `/plugin marketplace update hq-orchestrator-marketplace`，再在 `/plugin` 里更新 `hq-orchestrator`；本地路径添加的 marketplace 先在那个目录 `git pull`（详细步骤见表格下方） |
 | `npx skills add` | 重新运行一次同样的命令覆盖 |
@@ -744,7 +744,7 @@ PLAYBOOK 的 `runs_persist`：
 
 ```
 插件与扩展清单
-  .claude-plugin/plugin.json             Claude Code 插件清单（v0.19.1）
+  .claude-plugin/plugin.json             Claude Code 插件清单（v0.20.0）
   .claude-plugin/marketplace.json        方便用 /plugin marketplace add 安装
 
 核心技能 /hq 与 /hq-retro
