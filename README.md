@@ -37,7 +37,7 @@ Handing a big goal to a single session tends to drift, run serially and fill the
 
 **Codex, OpenCode, Cursor, dsh, Antigravity** (one-line script that detects which tools you have):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.20.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.21.0/install.sh | bash -s -- --host auto
 ```
 
 Start a new session and give it a goal:
@@ -58,6 +58,8 @@ Other ways to install (in-project copies, cloud sessions, manual copying and mor
 | `/hq --pack [N]` | DAG & write-lock analysis only; emits `N` disjoint external-session startup packs + single/combined check-in cards |
 | `/hq --lock` / `/hq --sync` / `/hq --unlock <id>` | Register write-locks (`【HQ 开工报备】`), audit & auto-relay on completion (`【HQ 同步汇报卡片】`), or release aborted locks (`【HQ 释放锁报备】`) |
 | `/hq --handoff` | Update handoff doc and emit a zero-loss takeover prompt carrying active external locks & federated rules for a new HQ session |
+| `/hq --report [final]` | Read-only status / completion / termination report generator (never edits code or interrupts running work); external sessions emit copy-ready `【HQ 同步汇报卡片】` or `【HQ 释放锁报备】` |
+| `/hq --stop [--push\|--no-push\|--now]` | 6-step graceful drain & land: stop at nearest safe checkpoint, verify & commit/push per policy (unverified WIP never pushed straight to `main`, goes to `hq/wip-*`), update progress / clean worktrees, and emit the termination or sync card |
 | `/hq --backlog R1` | Execute one release from the backlog `/hq-plan` produced |
 | `/hq --update` | Upgrade hq in this project and your personal directory to the latest release and check for duplicate installs (for a plugin install it tells you how to update in `/plugin`) |
 | `/hq --assist codex <goal>` | Hand low- and mid-difficulty tasks to an assist worker for this run |
@@ -122,7 +124,7 @@ By default `/hq <goal>` handles one batch. To keep going batch after batch in th
 - **No goal**: with just `/hq --stay`, it first explores the project (ledger, roadmap, TODOs, open issues, recent commits, test status and so on; for a large project it sends a read-only sub-task to look) and gives numbered recommendations with their sources, then waits for you: reply "do 1 and 3" to run only those, "go with the recommendation" to run all of them, or state your own goal. On entry it always waits for your choice and never starts on its own. If it finds no clear pending work, it lists what it checked and asks you for a goal.
 - **Next batch**: just state the next goal, such as "next batch: add permission checks to the export". Each batch ends with a report whose last line says it is standing by for the next goal; asking questions in between does not exit.
 - **Recommendations**: after each batch report it recommends the next batch (up to 5 items, each with its source, estimated tier and time), drawn from the ledger's backlog, unfinished items from the earlier conversation, the roadmap, TODOs, open issues and failing tests. When nothing actionable is left and the overall goal is met, it says plainly that all project tasks are done and lists the sources it checked. It does not invent work to fill the list; things that need keys, a deploy or your own action are listed separately. To have it keep going without waiting, say "continue automatically with the recommendations" (budget and stop conditions still apply).
-- **Exit**: say "exit standing mode" or `/hq --stop`.
+- **Exit / safe stop**: say "exit standing mode", "stop safely", or run `/hq --stop` (optional `--push` / `--no-push` / `--now`): halts at the nearest safe checkpoint, updates progress and the ledger (`mode: off`, preserving state so `/hq --stay` can resume anytime), runs tiered verification and safe commit/push, and emits a termination or sync report card. For a read-only status or termination report without interrupting execution, run `/hq --report` (or `/hq --report final`).
 
 **Taking over a session that is already open**: a skill installed after a session started usually only shows up in `/hq` after you reopen the session. To avoid that, type this in the session (replace the path with your skill directory; `find ~/.claude ~/.agents -path '*hq/SKILL.md'` finds it):
 ```
@@ -522,9 +524,9 @@ cli-worker.sh list
 ### One-line script (recommended, works for every host)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.20.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.21.0/install.sh | bash -s -- --host auto
 ```
-When not run from inside the repository, the script first uses git to download the `v0.20.0` tag to `~/.hq-orchestrator/v0.20.0`, then installs. With a clone of this repository, run `./install.sh` directly. Full help: `./install.sh --help`.
+When not run from inside the repository, the script first uses git to download the `v0.21.0` tag to `~/.hq-orchestrator/v0.21.0`, then installs. With a clone of this repository, run `./install.sh` directly. Full help: `./install.sh --help`.
 
 **Common commands**
 
@@ -560,7 +562,7 @@ When not run from inside the repository, the script first uses git to download t
 
 | Variable | What it does | Example |
 |---|---|---|
-| `HQ_REF` | Which tag or branch the one-line install downloads; defaults to `v0.20.0` | `HQ_REF=main` |
+| `HQ_REF` | Which tag or branch the one-line install downloads; defaults to `v0.21.0` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | Download cache directory; defaults to `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | Which git repository to download from; defaults to this one | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh's home directory; defaults to `~/.dsh` | `DSH_HOME=~/tools/dsh` |
@@ -648,7 +650,7 @@ Outside a session, first check what you have: `./install.sh --list` shows each i
 
 | Install method | How to upgrade |
 |---|---|
-| One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.20.0/install.sh \| bash -s -- --update --latest` |
+| One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.21.0/install.sh \| bash -s -- --update --latest` |
 | One-line script (cloned repository) | `./install.sh --update --latest` (or `git pull`, then `./install.sh --update`); for project scope add `--scope project --project-dir <path>` |
 | Claude Code plugin | `/plugin marketplace update hq-orchestrator-marketplace`, then update `hq-orchestrator` from `/plugin`; for a marketplace added from a local path, `git pull` in that directory first (steps below the table) |
 | `npx skills add` | Run the same command again to overwrite |
@@ -744,7 +746,7 @@ Entirely voluntary, never uploaded automatically:
 
 ```
 Plugin and extension manifests
-  .claude-plugin/plugin.json             Claude Code plugin manifest (v0.20.0)
+  .claude-plugin/plugin.json             Claude Code plugin manifest (v0.21.0)
   .claude-plugin/marketplace.json        for installing with /plugin marketplace add
 
 Core skills /hq and /hq-retro

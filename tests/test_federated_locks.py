@@ -196,6 +196,86 @@ class FederatedLocksTest(unittest.TestCase):
         ], "bad.json")
         self.run_json("render-cards", "--file", self.lockfile, "--plan", bad, rc=1)
 
+    def test_render_report_sync_and_release_cards(self):
+        repo = os.path.join(self.tmp, "report_repo")
+        os.makedirs(os.path.join(repo, "apps", "api"), exist_ok=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+        subprocess.run(["git", "-C", repo, "config", "user.email", "t@t"], check=True)
+        subprocess.run(["git", "-C", repo, "config", "user.name", "t"], check=True)
+        with open(os.path.join(repo, "README.md"), "w", encoding="utf-8") as fh:
+            fh.write("init\n")
+        subprocess.run(["git", "-C", repo, "add", "."], check=True)
+        subprocess.run(["git", "-C", repo, "commit", "-qm", "init"], check=True)
+        base_short = subprocess.run(
+            ["git", "-C", repo, "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+
+        with open(os.path.join(repo, "apps", "api", "service.py"), "w", encoding="utf-8") as fh:
+            fh.write("def ok():\n    return True\n")
+        subprocess.run(["git", "-C", repo, "add", "."], check=True)
+        subprocess.run(["git", "-C", repo, "commit", "-qm", "add service"], check=True)
+        head_short = subprocess.run(
+            ["git", "-C", repo, "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+
+        # 1) DONE sync card auto-extracted from real git repo
+        d_done = self.run_json(
+            "render-report", "--kind", "sync", "--id", "S1",
+            "--tasks", "T1,T2", "--repo", repo, "--base", "HEAD~1",
+            "--ci", "pytest 12 passed",
+        )
+        self.assertTrue(d_done["ok"])
+        self.assertEqual(d_done["kind"], "sync")
+        self.assertEqual(d_done["status"], "DONE")
+        card = d_done["card"]
+        self.assertIn("【HQ 同步汇报卡片】", card)
+        self.assertIn("会话ID: S1", card)
+        self.assertIn("收口状态: DONE", card)
+        self.assertIn("完成任务: T1, T2", card)
+        self.assertIn("未完成任务: none", card)
+        self.assertIn(f"目标分支与提交: main @ {base_short}..{head_short}", card)
+        self.assertIn("1 file changed", card)
+        self.assertIn("独立只读审查: VERDICT: PASS", card)
+        self.assertIn("本地CI验证: pytest 12 passed", card)
+        self.assertIn("清理状态: worktree 与临时分支已清理", card)
+
+        # 2) PARTIAL sync card with --remaining and --markdown
+        md_partial = self.run_cli(
+            "render-report", "--kind", "sync", "--id", "S1",
+            "--status", "PARTIAL", "--tasks", "T1", "--remaining", "T2",
+            "--repo", repo, "--base", "HEAD~1", "--markdown",
+        ).stdout
+        self.assertTrue(md_partial.startswith("```text\n"))
+        self.assertIn("收口状态: PARTIAL", md_partial)
+        self.assertIn("未完成任务: T2", md_partial)
+        self.assertIn("未运行独立审查（PARTIAL 收口）", md_partial)
+
+        # 3) Release lock card (JSON + markdown)
+        d_rel = self.run_json(
+            "render-report", "--kind", "release", "--id", "S2",
+            "--reason", "paused", "--remote-status", "已推 hq/wip-S2",
+            "--note", "用户叫停",
+        )
+        self.assertTrue(d_rel["ok"])
+        self.assertEqual(d_rel["kind"], "release")
+        self.assertEqual(d_rel["reason"], "paused")
+        self.assertIn("【HQ 释放锁报备】", d_rel["card"])
+        self.assertIn("原因: paused", d_rel["card"])
+        self.assertIn("远端分支状态: 已推 hq/wip-S2", d_rel["card"])
+        self.assertIn("说明: 用户叫停", d_rel["card"])
+        md_rel = self.run_cli(
+            "render-report", "--kind", "release", "--id", "S2",
+            "--reason", "paused", "--note", "用户叫停", "--markdown",
+        ).stdout
+        self.assertTrue(md_rel.startswith("```text\n"))
+        self.assertIn("【HQ 释放锁报备】", md_rel)
+
+        # 4) Invalid id and invalid base ref exit 2
+        self.run_cli("render-report", "--kind", "sync", "--id", "bad id", rc=2)
+        self.run_cli("render-report", "--kind", "sync", "--id", "S1", "--repo", repo, "--base", "nonexistent-ref-xyz", rc=2)
+
     def test_invalid_inputs_exit_2_and_missing_unlock_exit_1(self):
         self.run_cli("lock", "--file", self.lockfile, "--id", "S1", "--writes", "../outside", rc=2)
         self.run_cli("lock", "--file", self.lockfile, "--id", "bad id", "--writes", "a/**", rc=2)

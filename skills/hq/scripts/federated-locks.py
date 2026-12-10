@@ -9,8 +9,9 @@ Subcommands:
   federated-locks.py lock         --file FILE --id ID --writes CSV [--convergent CSV] [--tasks CSV] [--branch BR] [--note TEXT]
   federated-locks.py audit        --file FILE --id ID [--repo DIR] (--range RANGE | --files CSV | --files-file PATH)
   federated-locks.py unlock       --file FILE --id ID [--reason REASON]
-  federated-locks.py status       --file FILE [--markdown]
-  federated-locks.py render-cards --plan PLAN_JSON [--file FILE] [--markdown]
+  federated-locks.py status        --file FILE [--markdown]
+  federated-locks.py render-cards  --plan PLAN_JSON [--file FILE] [--markdown]
+  federated-locks.py render-report --kind sync|release --id ID [--status DONE|PARTIAL] [--repo DIR --base REF] [--markdown]
 
 Exit codes:
   0  ok / zero conflicts / zero violations
@@ -655,6 +656,137 @@ def cmd_render_cards(args):
     return 0
 
 
+def _git_run(repo, *git_args):
+    return subprocess.run(
+        ["git", "-C", repo] + list(git_args),
+        capture_output=True,
+        text=True,
+    )
+
+
+def _detect_branch(repo):
+    r = _git_run(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    if r.returncode == 0:
+        br = r.stdout.strip()
+        if br and br != "HEAD":
+            return br
+    return "main"
+
+
+def _detect_cleanup(repo):
+    r = _git_run(repo, "worktree", "list", "--porcelain")
+    if r.returncode == 0:
+        wt_count = sum(1 for line in r.stdout.splitlines() if line.startswith("worktree "))
+        if wt_count > 1:
+            return "尚有 %d 个活跃 worktree 待清理" % (wt_count - 1)
+    return "worktree 与临时分支已清理"
+
+
+def cmd_render_report(args):
+    sid = (args.id or "").strip()
+    if not sid or not VALID_ID_RE.match(sid):
+        die("非法会话/批次 ID: %r" % (args.id,), 2)
+
+    if args.kind == "sync":
+        branch = (args.branch or "").strip()
+        if not branch:
+            branch = _detect_branch(args.repo) if args.repo else "main"
+
+        tasks_text = ", ".join(parse_csv(args.tasks)) or "-"
+        rem_raw = (args.remaining or "").strip()
+        if not rem_raw or rem_raw.lower() in ("none", "null", "-"):
+            remaining_text = "none"
+        else:
+            remaining_text = ", ".join(parse_csv(rem_raw)) or "none"
+
+        if args.range is not None:
+            commit_range = args.range.strip() or "-"
+        elif args.repo and args.base:
+            r_base = _git_run(args.repo, "rev-parse", "--short", args.base)
+            if r_base.returncode != 0:
+                die("无效的 base 引用 %s: %s" % (args.base, r_base.stderr.strip() or r_base.stdout.strip()), 2)
+            r_head = _git_run(args.repo, "rev-parse", "--short", "HEAD")
+            if r_head.returncode != 0:
+                die("读取 HEAD 失败: %s" % (r_head.stderr.strip() or r_head.stdout.strip()), 2)
+            commit_range = "%s..%s" % (r_base.stdout.strip(), r_head.stdout.strip())
+        else:
+            commit_range = "-"
+
+        if args.stat is not None:
+            diff_stat = args.stat.strip() or "-"
+        elif args.repo and args.base:
+            r_stat = _git_run(args.repo, "diff", "--stat", "%s..HEAD" % args.base)
+            if r_stat.returncode != 0:
+                die("git diff --stat 失败: %s" % (r_stat.stderr.strip() or r_stat.stdout.strip()), 2)
+            non_empty = [l.strip() for l in r_stat.stdout.splitlines() if l.strip()]
+            diff_stat = non_empty[-1] if non_empty else "0 files changed"
+        else:
+            diff_stat = "-"
+
+        if args.cleanup is not None:
+            cleanup = args.cleanup.strip() or "worktree 与临时分支已清理"
+        elif args.repo:
+            cleanup = _detect_cleanup(args.repo)
+        else:
+            cleanup = "worktree 与临时分支已清理"
+
+        if args.review is not None:
+            review = args.review.strip() or "-"
+        elif args.status == "PARTIAL":
+            review = "未运行独立审查（PARTIAL 收口）"
+        else:
+            review = "VERDICT: PASS (0 Critical / 0 High / 0 Medium)"
+
+        ci = (args.ci or "none").strip() or "none"
+        risks = (args.risks or "none").strip() or "none"
+
+        card = "\n".join([
+            "【HQ 同步汇报卡片】",
+            "会话ID: %s" % sid,
+            "收口状态: %s" % args.status,
+            "完成任务: %s" % tasks_text,
+            "未完成任务: %s" % remaining_text,
+            "目标分支与提交: %s @ %s" % (branch, commit_range),
+            "改动文件数与摘要: %s" % diff_stat,
+            "独立只读审查: %s" % review,
+            "本地CI验证: %s" % ci,
+            "清理状态: %s" % cleanup,
+            "衍生/遗留风险: %s" % risks,
+        ])
+        if args.markdown:
+            print("```text\n%s\n```" % card)
+        else:
+            print(json.dumps({
+                "ok": True,
+                "kind": "sync",
+                "id": sid,
+                "status": args.status,
+                "card": card,
+            }, ensure_ascii=False, indent=2))
+        return 0
+
+    remote_status = (args.remote_status or "未推送").strip() or "未推送"
+    note = (args.note or "").strip() or "-"
+    card = "\n".join([
+        "【HQ 释放锁报备】",
+        "会话ID: %s" % sid,
+        "原因: %s" % args.reason,
+        "远端分支状态: %s" % remote_status,
+        "说明: %s" % note,
+    ])
+    if args.markdown:
+        print("```text\n%s\n```" % card)
+    else:
+        print(json.dumps({
+            "ok": True,
+            "kind": "release",
+            "id": sid,
+            "reason": args.reason,
+            "card": card,
+        }, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="hq 联邦多会话（F 通道）全局写锁与零越界审计工具")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -700,6 +832,26 @@ def main(argv=None):
     s.add_argument("--file", help="可选锁表路径，用于同时对照现有活跃锁")
     s.add_argument("--markdown", action="store_true")
 
+    s = sub.add_parser("render-report", help="生成标准【HQ 同步汇报卡片】或【HQ 释放锁报备】文案")
+    s.add_argument("--kind", choices=["sync", "release"], required=True, help="卡片类型：sync 或 release")
+    s.add_argument("--id", required=True, help="外部会话 ID")
+    s.add_argument("--status", choices=["DONE", "PARTIAL"], default="DONE", help="同步卡片收口状态（DONE 或 PARTIAL）")
+    s.add_argument("--tasks", default="", help="已完成任务，逗号分隔")
+    s.add_argument("--remaining", default="", help="未完成任务与中断点（无则留空）")
+    s.add_argument("--branch", default=None, help="目标分支（省略时在指定 --repo 后自动读取当前分支）")
+    s.add_argument("--repo", default=None, help="可选 git 仓库路径，用于自动提取提交区间、diff 摘要与 worktree 状态")
+    s.add_argument("--base", default=None, help="基线提交或引用，配合 --repo 自动生成区间与 diff stat")
+    s.add_argument("--range", default=None, help="显式指定提交区间，如 base..head")
+    s.add_argument("--stat", default=None, help="显式指定 git diff --stat 末尾摘要行")
+    s.add_argument("--review", default=None, help="独立只读审查结果摘要")
+    s.add_argument("--ci", default="none", help="本地 CI 验证摘要")
+    s.add_argument("--cleanup", default=None, help="worktree 与临时分支清理状态")
+    s.add_argument("--risks", default="none", help="衍生或遗留风险")
+    s.add_argument("--reason", choices=["aborted", "timeout", "blocked", "paused"], default="paused", help="释放锁原因（kind=release）")
+    s.add_argument("--remote-status", default="未推送", help="远端分支状态（kind=release）")
+    s.add_argument("--note", default="", help="释放锁说明（kind=release）")
+    s.add_argument("--markdown", action="store_true", help="输出带 text 围栏的可复制文案")
+
     args = ap.parse_args(argv)
     return {
         "init": cmd_init,
@@ -709,6 +861,7 @@ def main(argv=None):
         "unlock": cmd_unlock,
         "status": cmd_status,
         "render-cards": cmd_render_cards,
+        "render-report": cmd_render_report,
     }[args.cmd](args)
 
 

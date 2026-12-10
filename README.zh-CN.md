@@ -37,7 +37,7 @@
 
 **Codex、OpenCode、Cursor、dsh、Antigravity**（一行脚本，自动检测本机装了哪些工具）：
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.20.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.21.0/install.sh | bash -s -- --host auto
 ```
 
 装好后重开会话，给它一个目标：
@@ -58,6 +58,8 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.20.0/ins
 | `/hq --pack [N]` | 只做 DAG 依赖与写锁校验，输出 `N` 组零冲突外部会话成对启动包（含单项/多批组合开工报备） |
 | `/hq --lock` / `/hq --sync` / `/hq --unlock <id>` | 登记外部写锁（自动识别 `【HQ 开工报备】`）、拉取零越界审计并自动接力（`【HQ 同步汇报卡片】`）、异常释锁（`【HQ 释放锁报备】`） |
 | `/hq --handoff` | 更新交接手册并输出含最新活跃外部锁与完整规约的新 HQ 一键接班提示词 |
+| `/hq --report [final]` | 只读生成当前状态/完工/终止汇报文案（不改代码、不中断在跑任务）；外部会话直接输出可复制的 `【HQ 同步汇报卡片】`/`【HQ 释放锁报备】` |
+| `/hq --stop [--push\|--no-push\|--now]` | 6 步安全刹车收口：在最近安全边界停下 → 校验并分级提交推送（半成品严禁直推 `main`，改推 `hq/wip-*`）→ 更新进度/清理 worktree → 输出终止或同步汇报文案 |
 | `/hq --backlog R1` | 按 `/hq-plan` 产出的计划清单执行一个版本 |
 | `/hq --update` | 把本项目和个人目录里的 hq 升级到最新发布版本，并检查有没有重复安装（插件安装的会告诉你在 `/plugin` 里怎么更新） |
 | `/hq --assist codex <目标>` | 本次把中低难度任务交给辅助执行者 |
@@ -122,7 +124,7 @@ $hq --assist antigravity 给 api 加导出 CSV   # Codex
 - **不给目标**：只输入 `/hq --stay` 时，它先探索项目（台账、路线图、TODO、open issue、最近提交、测试状态等；项目大时派只读子任务去看），给出带编号和来源的推荐任务，然后等你选：回复“做 1、3”只做选中的，回复“按推荐”全部做，或者直接说你自己的目标。进入时一定等你选，不会自动开始。没找到明确的待办时，它会说明查过哪些地方，请你给目标。
 - **继续下一批**：直接说下一个目标，例如“下一批：给导出加权限校验”。每批做完会汇报，末尾写“常驻中，等待下一个目标”；中间提问不会退出。
 - **自动推荐**：每批汇报后推荐下一批（最多 5 条，每条附来源、预计档位和用时），来源是台账待办、之前对话里没做完的事、路线图、TODO、open issue 和失败的测试。一条可执行的都没有、总目标也已达成时，它会明确说“项目当前所有任务都已执行完毕，没有更多可执行任务了”，并列出检查过哪些来源。它不会为凑数编任务；要密钥、部署或需要你操作的事单独列出。想让它不等回复一直做下去，就说“按推荐自动继续”（仍受预算和停止条件约束）。
-- **退出**：说“退出常驻”或 `/hq --stop`。
+- **退出 / 安全收口**：说“退出常驻”“安全停下”“收口并推送”或输入 `/hq --stop`（可带 `--push` / `--no-push` / `--now`）：在最近安全边界停下、更新进度与台账（改 `mode: off` 保留恢复能力）、分级校验并安全提交推送，并输出标准终止/同步汇报文案。只想要一份状态/完工汇报文案而不中断执行时用 `/hq --report`（或 `/hq --report final`）。
 
 **接管一个已经开着的会话**：会话启动后才装的技能，通常要重开会话才会出现在 `/hq` 里。不想重开时，在那个会话里输入下面这句（路径换成你的技能目录，可用 `find ~/.claude ~/.agents -path '*hq/SKILL.md'` 查找）：
 ```
@@ -522,9 +524,9 @@ cli-worker.sh list
 ### 一行脚本（推荐，所有宿主通用）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.20.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.21.0/install.sh | bash -s -- --host auto
 ```
-不在仓库里运行时，脚本先用 git 把 `v0.20.0` 标签下载到 `~/.hq-orchestrator/v0.20.0`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
+不在仓库里运行时，脚本先用 git 把 `v0.21.0` 标签下载到 `~/.hq-orchestrator/v0.21.0`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
 
 **常用命令**
 
@@ -560,7 +562,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.20.0/ins
 
 | 变量 | 作用 | 例子 |
 |---|---|---|
-| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.20.0` | `HQ_REF=main` |
+| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.21.0` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | 下载缓存目录，默认 `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | 从哪个 git 仓库下载，默认本仓库 | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh 的主目录，默认 `~/.dsh` | `DSH_HOME=~/tools/dsh` |
@@ -648,7 +650,7 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 
 | 安装方式 | 升级方法 |
 |---|---|
-| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.20.0/install.sh \| bash -s -- --update --latest` |
+| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.21.0/install.sh \| bash -s -- --update --latest` |
 | 一行脚本（已 clone 仓库） | `./install.sh --update --latest`（或 `git pull` 后 `./install.sh --update`）；项目范围加 `--scope project --project-dir <路径>` |
 | Claude Code 插件 | `/plugin marketplace update hq-orchestrator-marketplace`，再在 `/plugin` 里更新 `hq-orchestrator`；本地路径添加的 marketplace 先在那个目录 `git pull`（详细步骤见表格下方） |
 | `npx skills add` | 重新运行一次同样的命令覆盖 |
@@ -744,7 +746,7 @@ PLAYBOOK 的 `runs_persist`：
 
 ```
 插件与扩展清单
-  .claude-plugin/plugin.json             Claude Code 插件清单（v0.20.0）
+  .claude-plugin/plugin.json             Claude Code 插件清单（v0.21.0）
   .claude-plugin/marketplace.json        方便用 /plugin marketplace add 安装
 
 核心技能 /hq 与 /hq-retro

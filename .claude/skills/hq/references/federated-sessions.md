@@ -43,7 +43,9 @@
 5. **全量本地 CI**：跑本批次所需的类型检查、单测、lint 与集成测试。若涉及 Docker 集成测试，强制用 `flock`（如 `flock /tmp/hq-docker-it.lock <测试命令>`）串行容器防 OOM；**严禁执行 `docker volume prune`**。
 6. **变基推送**：`git fetch origin <目标分支> && git rebase origin/<目标分支>`，按 PLAYBOOK `federated.push_policy` 推送（默认 `direct` 直推目标分支；设为 `branch` 时推送 `hq/<会话id>` 由 HQ 审后合入）。禁止强推他人提交。
 7. **清理工作区**：删除本会话创建的全部临时 worktree 与临时分支，执行 `git worktree prune`。
-8. **输出收口卡片**：最后一条消息严格输出标准 `【HQ 同步汇报卡片】`，方便用户 1 秒复制回 HQ。
+8. **输出收口卡片**：最后一条消息严格输出标准 `【HQ 同步汇报卡片】`（可运行 `scripts/federated-locks.py render-report --kind sync ... --markdown` 生成），方便用户 1 秒复制回 HQ。
+
+> **中途快捷汇报与安全刹车**：外部会话运行中或完工后，用户随时可发 `/hq --report`（只读即时生成 `【HQ 同步汇报卡片】`/`【HQ 释放锁报备】`，不中断执行）或 `/hq --stop [--push|--no-push|--now]`（在最近安全边界停下 → 校验并推送已验证提交或将半成品推到 `hq/wip-<会话id>` 备份 → 清理 worktree 且不碰 HQ 独占文件 → 自动输出 `DONE`/`PARTIAL` 同步卡片或释放锁卡片，详见 `SKILL.md`「状态汇报与安全停机」）。
 
 ---
 
@@ -53,7 +55,7 @@
 
 HQ 每次通过 `/hq --pack [N]`、`/hq --fed` 或收口自动接力输出外部会话批次（`S1..Sk`）时：
 1. 先用 `python3 <scripts>/federated-locks.py check-plan --file <锁表> --plan <计划JSON>` 核验零冲突；
-2. 对每个外部会话输出**完整自包含的启动提示词**（外部会话看不到 HQ 上下文，必须写清仓库/分支、独占写界、禁止修改列表、公共收敛文件归属、验收标准、自闭环 8 步 SOP 与汇报卡片模板）；
+2. 对每个外部会话输出**完整自包含的启动提示词**（外部会话看不到 HQ 上下文，必须写清仓库/分支、独占写界、禁止修改列表、公共收敛文件归属、验收标准、自闭环 8 步 SOP、汇报卡片模板，并附一句“运行中随时可用 `/hq --report` 出卡片、`/hq --stop` 安全刹车收口”）；
 3. **在每条启动提示词下方同步配好可直接 1 秒复制的 `【HQ 开工报备】` 文案（单项版），多于 1 批时在末尾再附一份「多批组合版」**（可用 `federated-locks.py render-cards --markdown` 生成）。
 
 ---
@@ -94,7 +96,9 @@ HQ 每次通过 `/hq --pack [N]`、`/hq --fed` 或收口自动接力输出外部
 ```text
 【HQ 同步汇报卡片】
 会话ID: S1
+收口状态: DONE | PARTIAL
 完成任务: T-101, T-102
+未完成任务: none | <未完成任务ID与中断点>
 目标分支与提交: main @ <base_sha>..<head_sha>
 改动文件数与摘要: <git diff --stat 末尾行>
 独立只读审查: VERDICT: PASS (0 Critical / 0 High / 0 Medium)
@@ -103,12 +107,15 @@ HQ 每次通过 `/hq --pack [N]`、`/hq --fed` 或收口自动接力输出外部
 衍生/遗留风险: none
 ```
 
+> 兼容说明：省略 `收口状态` 与 `未完成任务` 两行的旧卡片默认按 `收口状态: DONE`、`未完成任务: none` 处理。外部会话可用 `scripts/federated-locks.py render-report --kind sync ... --markdown` 一键生成。
+
 **HQ 自动响应（对应 `/hq --sync`）**：
-1. `git fetch origin && git pull --ff-only`（或拉取对应 `hq/<id>` 分支）；
+1. `git fetch origin && git pull --ff-only`（或拉取对应 `hq/<id>` / `hq/wip-<id>` 分支）；
 2. 运行 `federated-locks.py audit --file <锁表> --id <id> --repo . --range <base_sha>..HEAD` 执行 **`git diff --name-only` 零越界审计**：
    - 若存在 `hq_exclusive` 或 `outside_scope` 越界：暂停自动释锁，列出越界文件并决定回退/剥离或补审；
-   - 零越界且审查/CI 证据齐全：运行 `federated-locks.py unlock --file <锁表> --id <id> --reason done`，更新台账、看板与 `.hq/runs/<run_id>.jsonl`（`channel: "F"`）；
-3. **自动接力（`federated.auto_relay: true` 时默认开启）**：**不等用户追问**，立即重算 DAG 新解锁任务，调 `federated-locks.py check-plan` 与 `render-cards`，直接输出下一批可顶替该空位的**成对启动包（启动提示词 + 单项/组合 `【HQ 开工报备】`）**；若 DAG 已全部排空或仅剩本机专属线，明确说明。
+   - 零越界且审查/CI 证据齐全（`DONE`）：运行 `federated-locks.py unlock --file <锁表> --id <id> --reason done`，更新台账、看板与 `.hq/runs/<run_id>.jsonl`（`channel: "F"`）；
+   - 若 `收口状态: PARTIAL` 且零越界：运行 `federated-locks.py unlock --file <锁表> --id <id> --reason partial`，将 `完成任务` 标 `DONE`，把 `未完成任务` 及其中断点回流 `READY` 队列以便重派；
+3. **自动接力（`federated.auto_relay: true` 时默认开启）**：**不等用户追问**，立即重算 DAG 新解锁任务（含 `PARTIAL` 回流任务），调 `federated-locks.py check-plan` 与 `render-cards`，直接输出下一批可顶替该空位的**成对启动包（启动提示词 + 单项/组合 `【HQ 开工报备】`）**；若 DAG 已全部排空或仅剩本机专属线，明确说明。
 
 ---
 
@@ -119,13 +126,13 @@ HQ 每次通过 `/hq --pack [N]`、`/hq --fed` 或收口自动接力输出外部
 ```text
 【HQ 释放锁报备】
 会话ID: S2
-原因: aborted | timeout | blocked
+原因: aborted | timeout | blocked | paused
 远端分支状态: 未推送 / 已推送至 hq/S2（未合入）
 说明: <一句话说明中断点或阻塞原因>
 ```
 
 **HQ 自动响应（对应 `/hq --unlock <id>`）**：
-1. 运行 `federated-locks.py unlock --file <锁表> --id <id> --reason <aborted|timeout|blocked>` 立即释放其写锁与公共收敛文件；
+1. 运行 `federated-locks.py unlock --file <锁表> --id <id> --reason <aborted|timeout|blocked|paused>` 立即释放其写锁与公共收敛文件；
 2. 将对应任务状态从 `RUNNING` 回流为 `READY`（或 `BLOCKED`），更新台账并告知当前可重派的新批次。
 
 ---
@@ -153,3 +160,4 @@ HQ 每次通过 `/hq --pack [N]`、`/hq --fed` 或收口自动接力输出外部
 | `unlock --file <锁表> --id <S1> [--reason done\|aborted\|timeout\|manual]` | 释放活跃锁并记入 `history` |
 | `status --file <锁表> [--markdown]` | 输出当前活跃锁与公共收敛文件归属（JSON 或 Markdown 表） |
 | `render-cards --plan <plan.json \| -> [--file <锁表>] [--markdown]` | 校验计划无冲突后生成单项版 + 多批组合版 `【HQ 开工报备】` 文案 |
+| `render-report --kind sync\|release --id <S1> [--status DONE\|PARTIAL] [--repo <dir> --base <ref>] [--markdown]` | 自动从 git 提取提交区间、`diff --stat` 摘要与 worktree 状态，生成标准 `【HQ 同步汇报卡片】`（`DONE`/`PARTIAL`）或 `【HQ 释放锁报备】` |

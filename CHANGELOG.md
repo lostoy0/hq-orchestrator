@@ -20,6 +20,21 @@
 
 ---
 
+## v0.21.0（2026-12-10）
+
+### 新增 `/hq --report` 即时汇报命令、升级 `/hq --stop` 6 步安全刹车收口与 `render-report` 卡片生成
+- **改动**：
+  - 控制命令与安全收口协议：`skills/hq/SKILL.md` 新增「状态汇报与安全停机（`/hq --report`、`/hq --stop`）」独立控制小节（绝不重新触发第 0–10 步派发），并同步更新 frontmatter 触发描述：
+    - 新增 `/hq --report [final]`（及“出汇报”“出同步卡片”“出终止汇报”等中文短句）：只读不中断、不改代码，按 HQ 主会话 / F 通道外部会话 / 普通会话自适应输出全局战报或可直接 1 秒复制的 `【HQ 同步汇报卡片】` / `【HQ 释放锁报备】`；
+    - 升级 `/hq --stop [--push] [--no-push] [--now]`（及“安全停下”“做到这就停”“收口并推送”等短句）：固化 6 步 Graceful Drain & Land 协议（立即停派与关停自动接力 → 停在最近安全边界 → 分级校验与提交推送矩阵：干净且已验证改动按 PLAYBOOK 或 `--push` 推目标分支，半成品/未过校验严禁直推 `main` 改推 `hq/wip-*` 备份，`--no-push` 仅本地提交 → HQ 更新台账/看板/进度并保留活跃外部锁，外部会话严禁碰 HQ 独占文件并清理 worktree → 保留零损耗 `/hq --stay` 续跑能力 → 自动输出最终终止战报或同步/释锁卡片）。
+  - 联邦协议扩展：`skills/hq/references/federated-sessions.md`、`brief-template.md` 与 `hosts/antigravity.md` 同步补充外部会话内随时触发 `/hq --report` 与 `/hq --stop`；`【HQ 同步汇报卡片】` 新增可选字段 `收口状态: DONE | PARTIAL` 与 `未完成任务`（向后兼容旧卡片），`/hq --sync` 支持 `PARTIAL` 卡片审计释锁（`unlock --reason partial`）与未完成任务自动回流接力；`【HQ 释放锁报备】` 新增 `paused` 原因。
+  - 机械卡片生成与单测：`skills/hq/scripts/federated-locks.py` 新增零外部依赖 `render-report` 子命令（`--kind sync|release`，支持 `--repo`/`--base` 自动读取分支、短 SHA 区间、`git diff --stat` 摘要与 worktree 清理状态并输出 JSON 或 `--markdown` 可复制围栏）；`tests/test_federated_locks.py` 新增 `test_render_report_sync_and_release_cards`；`README.md`、`README.zh-CN.md` 与 `.claude/skills/hq/` 同步。
+- **原因/假设**：高频使用中用户常需一键获取当前阶段/完工/终止汇报文案，或在上下文/配额/节奏边界让会话安全停下、落盘进度并安全提交推送而不留脏 worktree 或误推半成品到 `main`。收敛为「只读 `--report` + 安全收口 `--stop`」2 个入口并配合 `render-report` 机械渲染，既避免命令膨胀，又补齐 F 通道外部会话侧闭环并降低模型漏步骤风险。
+- **验收指标**：`/hq --stop` 安全收口后未验证半成品误推默认主分支次数 = 0；外部会话 `render-report` 生成的同步/释锁卡片一次通过 `/hq --sync` 与 `/hq --unlock` 解析率 = 100%。
+- **验收判定**：不适用：新增控制命令与卡片渲染工具，按单测与真实会话收口记录核对
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ## v0.20.0（2026-12-10）
 
 ### 联邦多会话（F 通道）、Antigravity 云端/本地双形态适配与写锁校验工具
