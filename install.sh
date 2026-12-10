@@ -3,7 +3,7 @@
 # 兼容 bash 3.2（macOS 自带），不使用关联数组。
 # 一行安装：curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v<版本>/install.sh | bash -s -- --host auto
 set -u
-HQ_VERSION=0.19.0
+HQ_VERSION=0.19.1
 SKILLS=(hq hq-retro hq-plan hq-prd hq-research hq-arch hq-design hq-blueprint hq-launch)  # 安装的技能目录（skills/<名>）；新增技能加在这里
 HQ_REPO_URL_DEFAULT=https://github.com/lostoy0/hq-orchestrator.git
 
@@ -200,7 +200,11 @@ detect() {  # 本机装了哪些工具：检测命令（HQ_NO_CMD_DETECT=1 时�
   for i in "${!H_ID[@]}"; do
     local c=${H_CMD[$i]} d=${H_DIR[$i]} hit=0
     if [ "${HQ_NO_CMD_DETECT:-0}" != 1 ] && [ "$c" != - ] && command -v "$c" >/dev/null 2>&1; then hit=1; fi
-    if [ "$d" != - ] && [ -d "$(expand "$d")" ]; then hit=1; fi
+    if [ "$d" != - ]; then
+      local dd old_ifs=$IFS; IFS=,
+      for dd in $d; do [ -d "$(expand "$dd")" ] && hit=1; done
+      IFS=$old_ifs
+    fi
     if [ "${H_ID[$i]}" = dsh ] && [ -n "${DSH_HOME:-}" ]; then hit=1; fi
     [ $hit = 1 ] && out+=("${H_ID[$i]}")
   done

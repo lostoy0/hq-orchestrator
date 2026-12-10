@@ -280,10 +280,21 @@ class MetricsTest(unittest.TestCase):
                 self.assertNotIn(k, run_rec)
 
     def test_export_anon_keeps_antigravity_host(self):
-        # v0.19.0：antigravity 可作宿主，导出时 host 保留原值，未知宿主仍写 other
-        recs_in = [{"type": "run", "run_id": "20260105-a", "host": "antigravity", "tasks": 1},
-                   {"type": "task", "run_id": "20260105-a", "task_id": "t1", "host": "antigravity", "tier": "T1",
+        # v0.19.0：antigravity 可作宿主，导出时 host 保留原值，未知宿主仍写 other；
+        # A 通道档位别名 flash_lite/flash/pro 与带前缀的模型名保留，形似凭据的自由串仍写 other
+        recs_in = [{"type": "run", "run_id": "20260105-a", "host": "antigravity", "tasks": 6},
+                   {"type": "task", "run_id": "20260105-a", "task_id": "t1", "host": "antigravity", "tier": "T0",
+                    "channel": "A", "model": "flash_lite"},
+                   {"type": "task", "run_id": "20260105-a", "task_id": "t2", "host": "antigravity", "tier": "T1",
                     "channel": "A", "model": "flash"},
+                   {"type": "task", "run_id": "20260105-a", "task_id": "t3", "host": "antigravity", "tier": "T3",
+                    "channel": "A", "model": "pro"},
+                   {"type": "task", "run_id": "20260105-a", "task_id": "t4", "host": "claude-code", "tier": "T2",
+                    "channel": "W", "assist": "antigravity", "model": "antigravity:gemini-4-neon-low"},
+                   {"type": "task", "run_id": "20260105-a", "task_id": "t5", "host": "antigravity", "tier": "T1",
+                    "channel": "A", "model": "production-secret"},
+                   {"type": "task", "run_id": "20260105-a", "task_id": "t6", "host": "antigravity", "tier": "T1",
+                    "channel": "A", "model": "pro_internal_token"},
                    {"type": "run", "run_id": "20260105-b", "host": "made-up-host", "tasks": 0}]
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "s.jsonl"), "w") as fh:
@@ -291,8 +302,12 @@ class MetricsTest(unittest.TestCase):
             p = run(d, "--export-anon", "--raw")
             self.assertEqual(p.returncode, 0, p.stderr)
             recs = json.loads(p.stdout)["records"]
-            hosts = sorted(x["host"] for x in recs if "host" in x)
-            self.assertEqual(hosts, ["antigravity", "antigravity", "other"])
+            run_hosts = sorted(x["host"] for x in recs if x["type"] == "run")
+            self.assertEqual(run_hosts, ["antigravity", "other"])
+            task_models = [x["model"] for x in recs if x["type"] == "task"]
+            self.assertEqual(task_models, [
+                "flash_lite", "flash", "pro", "antigravity:gemini-4-neon-low", "other", "other"
+            ])
 
     def test_raw_requires_export(self):
         self.assertNotEqual(run(FIX, "--raw").returncode, 0)

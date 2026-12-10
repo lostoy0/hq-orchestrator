@@ -130,6 +130,9 @@ fresh; inst --host codex,antigravity; rc=$?
 fresh; mkdir -p "$T/h/.gemini/antigravity-cli"
 HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host auto >"$T/out" 2>&1; rc=$?
 [ $rc = 0 ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && ok "auto 按 ~/.gemini/antigravity-cli 检测到 antigravity" || bad "auto antigravity" "rc=$rc"
+fresh; mkdir -p "$T/h/.gemini/antigravity"
+HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host auto >"$T/out" 2>&1; rc=$?
+[ $rc = 0 ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && ok "auto 按 ~/.gemini/antigravity 检测到 antigravity（桌面端）" || bad "auto antigravity app" "rc=$rc"
 fresh; mkdir -p "$T/h/.gemini"
 HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host auto >"$T/out" 2>&1; rc=$?
 [ $rc = 4 ] && ok "只有 ~/.gemini（Gemini CLI）不算 antigravity" || bad "auto gemini dir" "rc=$rc"

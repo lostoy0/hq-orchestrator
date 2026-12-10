@@ -1569,8 +1569,12 @@ def a_token(v):
 
 # only vendor-shaped model names leave the machine ("claude-opus-4-5", "gpt-5.1-codex", "o3", "codex:gpt-5.2");
 # a free-form string that merely fits TOKEN_RE could be a pasted secret
-MODEL_RE = re.compile(r"^(?:[a-z][a-z0-9_-]{0,15}:)?(?:claude-|gpt-|o\d|gemini-|deepseek|kimi|haiku|sonnet|opus|codex)"
-                      r"[a-z0-9._-]{0,40}$", re.I)
+MODEL_RE = re.compile(
+    r"^(?:[a-z][a-z0-9_-]{0,15}:)?(?:"
+    r"(?:claude-|gpt-|o\d|gemini-|deepseek|kimi|haiku|sonnet|opus|codex)[a-z0-9._-]{0,40}"
+    r"|flash_lite|flash|pro)$",
+    re.I,
+)
 ASSIST_NAMES = {"codex", "kimi", "claude", "opencode", "cursor", "dsh", "antigravity"}
 
 

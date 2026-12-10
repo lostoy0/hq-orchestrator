@@ -136,10 +136,15 @@ s=$(wait_state ds8 done); grep -q -- 'backends/dsh-envfile.patch.yml' .hq/worker
 FAKE_NO_USAGE=1 FAKE_EXIT=1 W start --id ds7 --cli dsh --model m --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state ds7 failed); u=$(W usage --id ds7); [ "$s" = failed ] && [ "$(jget "$u" tokens)" = null ] && ok "dsh failure -> failed, usage null" || bad "dsh fail" "$s $u"
 
-# 8c antigravity 后端（agy）：提示词是 -p 的值；workspace-write → --sandbox + 代提交；read-only → --mode plan
+# 8c antigravity 后端（agy）：提示词是 -p 的值；--new-project 隔离当前 worktree 并退出/stop 后清理临时项目 JSON；workspace-write → --sandbox + 代提交；read-only → --mode plan
+export HQ_AGY_PROJECTS_DIR="$T/ag-projects"
+mkdir -p "$HQ_AGY_PROJECTS_DIR"
+printf '{"id":"default-cli-project","name":"CLI Project","projectResources":{"resources":[{"gitFolder":{"folderUri":"file:///other/repo"}}]}}\n' > "$HQ_AGY_PROJECTS_DIR/default-cli-project.json"
+printf '{"id":"user-keep","name":"other","projectResources":{"resources":[{"folderUri":"file:///other/repo"}]}}\n' > "$HQ_AGY_PROJECTS_DIR/keep-other.json"
 FAKE_WRITE=out.txt W start --id ag1 --cli antigravity --model gemini-x --effort high --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state ag1 done); [ "$s" = done ] && ok "antigravity worker done" || bad "antigravity done" "$s"
-grep -q -- '--output-format stream-json --model gemini-x --sandbox --effort high -p do the task' .hq/workers/ag1/out.jsonl && grep -q '"prompt","text":"do the task' .hq/workers/ag1/out.jsonl && grep -q '"stdin","text":""' .hq/workers/ag1/out.jsonl && ok "antigravity args, brief as -p value, no stdin" || bad "antigravity args" "$(head -3 .hq/workers/ag1/out.jsonl)"
+grep -q -- '--output-format stream-json --new-project --model gemini-x --sandbox --effort high -p do the task' .hq/workers/ag1/out.jsonl && grep -q '"prompt","text":"do the task' .hq/workers/ag1/out.jsonl && grep -q '"stdin","text":""' .hq/workers/ag1/out.jsonl && ok "antigravity args (--new-project, brief as -p value, no stdin)" || bad "antigravity args" "$(head -3 .hq/workers/ag1/out.jsonl)"
+[ -f "$HQ_AGY_PROJECTS_DIR/default-cli-project.json" ] && [ -f "$HQ_AGY_PROJECTS_DIR/keep-other.json" ] && [ "$(ls "$HQ_AGY_PROJECTS_DIR"/*.json | wc -l | tr -d ' ')" = 2 ] && ok "antigravity cleans temp --new-project JSON, keeps unrelated projects" || bad "antigravity project cleanup" "$(ls "$HQ_AGY_PROJECTS_DIR")"
 git show hq/ag1:out.txt >/dev/null 2>&1 && grep -q 'cli-worker' .hq/workers/ag1/notes && ok "antigravity workspace-write proxy commit" || bad "antigravity commit" "$(cat .hq/workers/ag1/notes 2>&1)"
 # result.usage：1200+120=1320，cache_read 不计
 u=$(W usage --id ag1); [ "$(jget "$u" tokens)" = 1320 ] && [ "$(jget "$u" cost_usd)" = null ] && [ "$(jget "$u" source)" = antigravity:result.usage ] && ok "usage antigravity from result (cache read excluded)" || bad "usage antigravity" "$u"
@@ -153,6 +158,18 @@ W start --id ag5 --cli antigravity --model m --brief "$T/brief.md" --sandbox dan
 s=$(wait_state ag5 done); grep -q -- '--dangerously-skip-permissions' .hq/workers/ag5/out.jsonl && ! grep -q -- '--effort' .hq/workers/ag5/out.jsonl && ok "antigravity danger with --allow-dangerous, no effort when omitted" || bad "antigravity danger" "$s"
 FAKE_NO_USAGE=1 FAKE_EXIT=3 W start --id ag6 --cli antigravity --model m --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state ag6 failed); u=$(W usage --id ag6); [ "$s" = failed ] && [ "$(jget "$u" tokens)" = null ] && ! git log --oneline hq/ag6 | grep -q 'cli-worker' && ok "antigravity failure -> failed, usage null, no proxy commit" || bad "antigravity fail" "$s $u"
+W start --id ag7 --cli antigravity --model gemini-pro-orchestrator-neon --effort low --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ag7 done); [ "$s" = done ] && ! grep -q -- '--effort' .hq/workers/ag7/out.jsonl && grep -q '不支持 --effort' .hq/workers/ag7/notes && ok "antigravity orchestrator model drops --effort" || bad "antigravity orchestrator effort" "$(head -1 .hq/workers/ag7/out.jsonl) $(cat .hq/workers/ag7/notes 2>&1)"
+W start --id ag8 --cli antigravity --model gemini-x --effort none --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ag8 done); [ "$s" = done ] && grep -q -- '--effort none' .hq/workers/ag8/out.jsonl && ok "antigravity accepts --effort none" || bad "antigravity effort none" "$(head -1 .hq/workers/ag8/out.jsonl)"
+FAKE_INTERRUPTED=1 FAKE_NO_USAGE=1 FAKE_EXIT=143 W start --id ag9 --cli antigravity --model m --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ag9 failed); u=$(W usage --id ag9); [ "$s" = failed ] && [ "$(jget "$u" tokens)" = null ] && [ "$(jget "$u" source)" = null ] && ok "antigravity interrupted 0-usage ERROR -> usage null" || bad "antigravity interrupted null" "$s $u"
+FAKE_INTERRUPTED=1 FAKE_EXIT=143 W start --id ag10 --cli antigravity --model m --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ag10 failed); u=$(W usage --id ag10); [ "$s" = failed ] && [ "$(jget "$u" tokens)" = 1320 ] && [ "$(jget "$u" source)" = antigravity:step_update.usage ] && ok "antigravity interrupted after steps -> falls back to step_update.usage" || bad "antigravity interrupted steps" "$s $u"
+FAKE_SLEEP=60 W start --id ag11 --cli antigravity --model m --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+sleep 0.5; W stop --id ag11 >/dev/null 2>&1
+[ "$(ls "$HQ_AGY_PROJECTS_DIR"/*.json | wc -l | tr -d ' ')" = 2 ] && ok "antigravity stop cleans temp --new-project JSON" || bad "antigravity stop cleanup" "$(ls "$HQ_AGY_PROJECTS_DIR")"
+unset HQ_AGY_PROJECTS_DIR
 
 # 8d kimi 后端（Kimi Code CLI）：提示词是 -p 的值；没有沙箱，read-only 拒绝；用量读会话 wire.jsonl
 export KIMI_CODE_HOME="$T/kimihome"

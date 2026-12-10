@@ -20,6 +20,22 @@
 
 ---
 
+## v0.19.1（2026-12-09）
+
+### 修复 Antigravity W 通道工作区隔离、脱敏导出、桌面端检测并补齐实机核实文档
+- **改动**：
+  - W 通道隔离与清理：`skills/hq/scripts/backends/antigravity.sh` 强制传 `--new-project` 将 `agy` 工作区锁定到当前 worktree（避免加载 `~/.gemini/config/projects/default-cli-project.json` 导致跨仓库写入），新增 `be_cleanup <worktree>` 按单一 worktree `file://` URI 自动清理本次新建的临时项目 JSON（跳过 `default-cli-project`）；`skills/hq/scripts/cli-worker.sh` 在 `run.sh`（退出与 `EXIT` trap）及 `do_stop` 接入可选的 `be_cleanup` 钩子，`backends/README.md` 同步接口说明。
+  - W 通道参数与用量：`antigravity.sh` 对 `gemini-pro-orchestrator*` 自动跳过 `--effort` 并记入 `notes`，新增支持 `agy 1.5.27` 的 `--effort none`；`be_usage` 忽略被中断时 `status == "ERROR"` 且全 0 用量的 `result` 行，返回 `null` 或回退到已完成步骤的 `step_update.usage`。
+  - 脱敏导出：`skills/hq/scripts/metrics.py` 的 `MODEL_RE` 精确白名单新增 `flash_lite`、`flash`、`pro`（不放宽前缀，形似凭据的自由串仍脱敏为 `other`），`metrics-schema.md` 同步。
+  - 桌面端自动检测：`adapters/hosts.tsv` 与 `install.sh` 的 `detect()` 支持逗号分隔检测目录，登记 `~/.gemini/antigravity-cli,~/.gemini/antigravity`（仅含 `~/.gemini` 的 Gemini CLI 仍不误判）；`SKILL.md` 与 `runtimes.md` 补桌面端识别路径，台账头部补 `antigravity`。
+  - 选档、模板与实机文档：`calibration.md` 各宿主映射表补 `Antigravity` 行、规则 9 默认成本系数与 `playbook-template.md` 补 `antigravity: low`；`hosts/antigravity.md` 与中英文 README 按 `2026-12-09` `agy 1.5.27` + 桌面端付费账号实测结果更新（桌面端 worktree 路径、`transcript.jsonl` 子代理底层模型与 token 用量读取、同名 `define_subagent`、`send_message`/`kill`/`schedule`、`--dangerously-skip-permissions`、付费多模型族与 Cloudflare MCP 正则提示）。
+  - 测试：`tests/fixtures/fake-cli/agy` 支持 `--new-project` 假项目 JSON 与 `FAKE_INTERRUPTED=1`；`test_cli_worker.sh` 新增 6 项、`test_install.sh` 新增 1 项、`test_metrics.py` 扩展 A 通道模型别名与防泄露断言。
+- **原因/假设**：在 Antigravity 桌面端 + `agy 1.5.27` 付费账号上做全量实机核查时发现，不传 `--new-project` 时 `agy` 会把 `default-cli-project.json` 中的历史仓库当作工作区并跨仓库修改/提交，属于 P0 缺陷；同时暴露出 `metrics.py --export-anon` 误脱敏 `flash_lite`/`flash`/`pro`、仅装桌面端漏检、`gemini-pro-orchestrator*` 传 `--effort` 报错、中断用量报 `0` 等问题。修复后已在独立 `/tmp` 仓库用真实 `agy 1.5.27` 全量复测（V1–V5）通过，且临时项目 JSON 零残留。预期：W 通道零跨仓库越界，脱敏导出保留 A 通道模型分布。
+- **验收指标**：`assist: antigravity` 或 W 通道运行中，跨仓库越界次数 = 0、临时项目 JSON 残留数 = 0；`--export-anon` 导出记录中 `host: antigravity` 的 A 通道 `model` 保留率 = 100%。
+- **验收判定**：不适用：修复与文档核实更新，按运行记录与单测核对
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ## v0.19.0（2026-12-08）
 
 ### Antigravity 可作宿主（`host: antigravity`）

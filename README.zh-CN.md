@@ -37,7 +37,7 @@
 
 **Codex、OpenCode、Cursor、dsh、Antigravity**（一行脚本，自动检测本机装了哪些工具）：
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.1/install.sh | bash -s -- --host auto
 ```
 
 装好后重开会话，给它一个目标：
@@ -78,7 +78,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.0/ins
 | Codex 接 DeepSeek | 同 Codex | `$hq --assist kimi <目标>` | 同 Codex |
 | DeepSeek Harness（dsh，DeepSeek 模型） | 用一句话点名技能；是否支持 `/hq` 这类斜杠触发待核实。首次运行前先按 `hosts/dsh.md` 开启子代理模型选择 | `用 hq 技能：给 api 加导出 CSV` | 只读过文档 |
 | OpenCode（任意 provider 的模型） | 用一句话点名技能，模型通过 `skill` 工具加载 | `用 hq 技能，--stay：给 api 加导出 CSV` | 只读过文档 |
-| Antigravity（`agy` CLI 或桌面端，Gemini 模型） | 斜杠命令，和 Claude Code 写法相同；也可以说“司令部模式”。非交互运行用 `agy -p "/hq <目标>"` | `/hq 给 api 加导出 CSV`<br>`/hq-plan` | 斜杠调用和子代理派发已实机运行（agy 1.5.26） |
+| Antigravity（`agy` CLI 或桌面端，Gemini 模型） | 斜杠命令，和 Claude Code 写法相同；也可以说“司令部模式”。非交互运行用 `agy -p "/hq <目标>"` | `/hq 给 api 加导出 CSV`<br>`/hq-plan` | 斜杠调用、子代理派发、续发消息、kill 与 schedule 已实机运行（agy 1.5.27 + 桌面端） |
 | Cursor（Agent 模式） | 在 Agent 里用一句话点名技能（基础支持，走 W 通道或降级模式） | `用 hq 技能：给 api 加导出 CSV` | 只读过文档 |
 | 其他支持 SKILL.md 的工具 | 按该工具的技能触发方式；没有时用一句话点名 | `用 hq-retro 技能复盘` | 见 `hosts/generic.md` |
 
@@ -445,7 +445,7 @@ assist:
 
 #### Antigravity（agy）
 
-已实机运行（agy 1.5.26）。前提：装好并登录 Antigravity CLI，`agy models` 能列出模型（`agy` 不在 PATH 时设 `HQ_AGY_BIN`）。模型名自带思考深度后缀（`-low`、`-medium`、`-high`、`-xhigh`），这时不要再填 effort；也可以写不带后缀的 `gemini-4-hydrogen` 再填 effort。workspace-write 沙箱不联网，需要联网的任务不要交给它；服务端忙时会报 503，hq 会停用它、把剩下的任务交回主宿主。详见 `skills/hq/references/hosts/antigravity.md`。
+已实机运行（agy 1.5.27）。前提：装好并登录 Antigravity CLI，`agy models` 能列出模型（`agy` 不在 PATH 时设 `HQ_AGY_BIN`；付费账号会列出 `gemini-4-hydrogen-*`、`gemini-4-carbon-*`、`gemini-4-neon-*`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*` 等多个模型族）。多数模型名自带思考深度后缀（`-low`、`-medium`、`-high`、`-xhigh`），这时不要再填 effort；也可以写不带后缀的 `gemini-4-hydrogen` 再填 effort。后端会自动传 `--new-project` 隔离当前 worktree 并在退出/stop 后清理临时项目 JSON。workspace-write 沙箱不联网，需要联网的任务不要交给它；服务端忙时会报 503，hq 会停用它、把剩下的任务交回主宿主。详见 `skills/hq/references/hosts/antigravity.md`。
 
 ```
 /hq --assist antigravity --assist-models T0=gemini-4-hydrogen-low,T1=gemini-4-hydrogen-low,T2=gemini-4-hydrogen-medium --save
@@ -499,7 +499,7 @@ cli-worker.sh list
 ```
 - **开启**：用和宿主不同厂商的 CLI 做 worker（跨厂商），需要在 `.hq/PLAYBOOK.md` 授权区写 `worker_clis`（如 `[codex, claude]`）。宿主自己的 CLI（如 Cursor 宿主用 `--cli cursor`）不需要授权，这也是 Cursor 宿主让档位生效的方式。
 - **沙箱**：默认 `workspace-write`。`danger-full-access` 会关闭全部防护，**必须同时传 `--allow-dangerous`**，否则拒绝并以退出码 2 退出。
-- **各 CLI**：命令和沙箱映射见 `skills/hq/references/runtimes.md` 的 W 节。opencode、cursor 两个后端只按文档和源码写成、用假 CLI 测过，**未实机运行**；opencode 和 cursor 没有“只限工作区”的沙箱，`workspace-write` 也会放开 shell。dsh 后端已实机运行，`workspace-write` 是真正的文件沙箱（不限网络）；桌面版不把 `dsh` 放进 PATH 时，后端自动找 app 自带的 CLI（也可用 `HQ_DSH_BIN` 指定）。antigravity 后端已实机运行，`workspace-write` 用 `agy --sandbox`（能写文件，命令不能写 `.git`、不联网，由 cli-worker 代提交）。kimi 后端（Kimi Code CLI）已实机核实 CLI 行为：打印模式没有沙箱，按 auto 放行全部文件、命令和网络，不支持 `read-only`（退出码 2）。
+- **各 CLI**：命令和沙箱映射见 `skills/hq/references/runtimes.md` 的 W 节。opencode、cursor 两个后端只按文档和源码写成、用假 CLI 测过，**未实机运行**；opencode 和 cursor 没有“只限工作区”的沙箱，`workspace-write` 也会放开 shell。dsh 后端已实机运行，`workspace-write` 是真正的文件沙箱（不限网络）；桌面版不把 `dsh` 放进 PATH 时，后端自动找 app 自带的 CLI（也可用 `HQ_DSH_BIN` 指定）。antigravity 后端已实机运行，传 `--new-project` 隔离当前 worktree（退出/stop 后自动清理临时项目 JSON），`workspace-write` 用 `agy --sandbox`（能写文件，命令不能写 `.git`、不联网，由 cli-worker 代提交）。kimi 后端（Kimi Code CLI）已实机核实 CLI 行为：打印模式没有沙箱，按 auto 放行全部文件、命令和网络，不支持 `read-only`（退出码 2）。
 - **用量**：`usage` 按统一口径算 tokens（input + output + cache_write，不含 cache_read）。
 
 ---
@@ -518,9 +518,9 @@ cli-worker.sh list
 ### 一行脚本（推荐，所有宿主通用）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.1/install.sh | bash -s -- --host auto
 ```
-不在仓库里运行时，脚本先用 git 把 `v0.19.0` 标签下载到 `~/.hq-orchestrator/v0.19.0`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
+不在仓库里运行时，脚本先用 git 把 `v0.19.1` 标签下载到 `~/.hq-orchestrator/v0.19.1`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
 
 **常用命令**
 
@@ -556,7 +556,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.0/ins
 
 | 变量 | 作用 | 例子 |
 |---|---|---|
-| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.19.0` | `HQ_REF=main` |
+| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.19.1` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | 下载缓存目录，默认 `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | 从哪个 git 仓库下载，默认本仓库 | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh 的主目录，默认 `~/.dsh` | `DSH_HOME=~/tools/dsh` |
@@ -644,7 +644,7 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 
 | 安装方式 | 升级方法 |
 |---|---|
-| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.0/install.sh \| bash -s -- --update --latest` |
+| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.1/install.sh \| bash -s -- --update --latest` |
 | 一行脚本（已 clone 仓库） | `./install.sh --update --latest`（或 `git pull` 后 `./install.sh --update`）；项目范围加 `--scope project --project-dir <路径>` |
 | Claude Code 插件 | `/plugin marketplace update hq-orchestrator-marketplace`，再在 `/plugin` 里更新 `hq-orchestrator`；本地路径添加的 marketplace 先在那个目录 `git pull`（详细步骤见表格下方） |
 | `npx skills add` | 重新运行一次同样的命令覆盖 |
@@ -717,8 +717,8 @@ PLAYBOOK 的 `runs_persist`：
 | Cursor | `hosts/generic.md` | 基础支持：技能目录按官方文档登记，**未实机运行**；有 shell 用 W 通道，否则**降级模式**（主会话按同样的计划、台账和质量门槛串行亲自执行）。原生子代理适配见 `docs/design-more-hosts.md` |
 | 其他支持 SKILL.md 的工具 | `hosts/generic.md` | 同上；可用 `npx skills add` 安装 |
 | Kimi（辅助执行者，不是宿主） | `hosts/kimi.md` | 经 W 通道承接 T0–T2 任务（`max_tier` 为 T3/T4 时含到该档）；原生 Kimi Code CLI（`--cli kimi`）的 CLI 行为已实机核实（kimi 2.7.3），Kimi 模型待有订阅的账号确认；经 claude CLI 的接法只按公开资料整理，未实机运行 |
-| **Antigravity（`agy` CLI、桌面端）** | `hosts/antigravity.md` 第 2–6 节 | 原生宿主（v0.19.0 起）：`invoke_subagent` 按档位选 `flash_lite`/`flash`/`pro`，改代码的任务在独立 git worktree 里做；不能逐任务指定思考深度（T3、T4 相同，需要更强时改走 W 通道的 `xhigh`）；技能发现、斜杠调用、子代理派发已实机运行（agy 1.5.26），子代理用量暂时取不到 |
-| Antigravity 作辅助执行者 | `hosts/antigravity.md` 第 7 节 | 在别的宿主上经 W 通道（`--cli antigravity`，命令 `agy`）承接 T0–T2 任务（`max_tier` 为 T3/T4 时含到该档）；已实机运行（agy 1.5.26） |
+| **Antigravity（`agy` CLI、桌面端）** | `hosts/antigravity.md` 第 2–6 节 | 原生宿主（v0.19.0 起）：`invoke_subagent` 按档位选 `flash_lite`/`flash`/`pro`，改代码的任务在独立 git worktree 里做；不能逐任务指定思考深度（T3、T4 相同，需要更强时改走 W 通道的 `xhigh` 或付费强模型）；技能发现、斜杠调用、子代理派发/续发/kill、schedule 及 `transcript.jsonl` 用量读取已实机核实（agy 1.5.27 + 桌面端） |
+| Antigravity 作辅助执行者 | `hosts/antigravity.md` 第 7 节 | 在别的宿主上经 W 通道（`--cli antigravity`，命令 `agy --new-project`）承接 T0–T2 任务（`max_tier` 为 T3/T4 时含到该档）；已实机运行（agy 1.5.27，含付费多模型族） |
 
 ## 设计要点
 
@@ -740,7 +740,7 @@ PLAYBOOK 的 `runs_persist`：
 
 ```
 插件与扩展清单
-  .claude-plugin/plugin.json             Claude Code 插件清单（v0.19.0）
+  .claude-plugin/plugin.json             Claude Code 插件清单（v0.19.1）
   .claude-plugin/marketplace.json        方便用 /plugin marketplace add 安装
 
 核心技能 /hq 与 /hq-retro

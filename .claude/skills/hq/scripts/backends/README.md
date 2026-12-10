@@ -6,6 +6,7 @@
 |---|---|
 | `be_argv` | 读 `MODEL`、`EFFORT`、`SANDBOX`、`BRIEF`、`ID`，填数组 `argv`（要执行的命令）；设 `STDIN_SRC=brief`（简报经 stdin 传入）或 `null`；不支持的选项把说明追加到 `NOTES`（写进 `.hq/workers/<id>/notes`） |
 | `be_usage <out.jsonl>` | 输出一行 JSON：`{"tokens":…,"cost_usd":…,"source":…}`；口径：tokens = input + output + cache_write，不含 cache_read；拿不到填 null |
+| `be_cleanup <worktree>`（可选） | worker 退出后（及 `cli-worker.sh stop` 时）调用，用于清理后端产生的临时会话/项目元数据（如 antigravity `--new-project` 的临时项目 JSON） |
 
 约定：
 - sandbox 只有 `read-only`、`workspace-write`、`danger-full-access` 三档；`danger-full-access` 的 `--allow-dangerous` 闸门在 cli-worker.sh 里统一检查。CLI 没有对应档位时选**更保守**的映射，并在 `NOTES` 里写明；实在映射不了就 `return 2`（cli-worker.sh 以退出码 2 拒绝，不建 worktree）。

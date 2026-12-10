@@ -127,7 +127,15 @@ do_start() {
   # runner：在 worktree 里执行 CLI，结束后写 exit_code 与 ended_at
   cat > "$d/run.sh" <<'R'
 #!/usr/bin/env bash
-d=$1; wt=$2; brief=$3; envf=$4; commit=$5; shift 5
+d=$1; wt=$2; brief=$3; envf=$4; commit=$5; bef=$6; shift 6
+cleaned=0
+cleanup_be() {
+  [ "$cleaned" = 1 ] && return 0; cleaned=1
+  if [ -n "$bef" ] && [ -f "$bef" ]; then
+    ( . "$bef"; declare -F be_cleanup >/dev/null 2>&1 && be_cleanup "$wt" ) >> "$d/log" 2>&1 || true
+  fi
+}
+trap cleanup_be EXIT
 # env 文件只在本进程内生效，不回显
 if [ -n "$envf" ]; then set -a; . "$envf" || { echo 126 > "$d/exit_code"; date -u +%Y-%m-%dT%H:%M:%SZ > "$d/ended_at"; exit 126; }; set +a; fi
 cd "$wt" || { echo 127 > "$d/exit_code"; date -u +%Y-%m-%dT%H:%M:%SZ > "$d/ended_at"; exit 127; }
@@ -138,6 +146,7 @@ if [ "$ec" = 0 ] && [ "$commit" = 1 ] && [ -n "$(git status --porcelain 2>/dev/n
   { git add -A && git commit -q -m "$(basename "$d"): worker 交付（cli-worker 代提交）"; } >> "$d/log" 2>&1 \
     || echo "cli-worker: 代提交失败，改动留在 worktree 未提交" >> "$d/log"
 fi
+cleanup_be
 echo "$ec" > "$d/exit_code"; date -u +%Y-%m-%dT%H:%M:%SZ > "$d/ended_at"
 R
   # 新会话 + 进程组组长（stop 按进程组发信号）。macOS 没有 setsid(1)，退回 python3 的 os.setsid()+exec（pid 不变）
@@ -145,7 +154,7 @@ R
   if command -v setsid >/dev/null 2>&1; then detach=(setsid)
   else detach=(python3 -c 'import os,sys;os.setsid();os.execvp(sys.argv[1],sys.argv[1:])')
   fi
-  nohup "${detach[@]}" bash "$d/run.sh" "$d" "$wt" "$stdin_file" "$ENV_FILE" "$BE_COMMIT" "${argv[@]}" > /dev/null 2>&1 < /dev/null &
+  nohup "${detach[@]}" bash "$d/run.sh" "$d" "$wt" "$stdin_file" "$ENV_FILE" "$BE_COMMIT" "$BE_DIR/$CLI.sh" "${argv[@]}" > /dev/null 2>&1 < /dev/null &
   echo $! > "$d/pid"
   python3 -c 'import json,sys;print(json.dumps({"id":sys.argv[1],"branch":sys.argv[2],"worktree":sys.argv[3],"pid":int(sys.argv[4]),"notes":sys.argv[5] or None,"label":sys.argv[6] or None},ensure_ascii=False))' "$ID" "$br" "$wt" "$(cat "$d/pid")" "$NOTES" "$LABEL"
 }
@@ -162,6 +171,10 @@ do_stop() {
   fi
   if [ ! -s "$WDIR/$ID/ended_at" ]; then now > "$WDIR/$ID/ended_at"; fi
   [ -s "$WDIR/$ID/exit_code" ] || echo 143 > "$WDIR/$ID/exit_code"
+  local cli; cli=$(rd "$WDIR/$ID/cli")
+  if [ -n "$cli" ] && [ -f "$BE_DIR/$cli.sh" ]; then
+    ( . "$BE_DIR/$cli.sh"; declare -F be_cleanup >/dev/null 2>&1 && be_cleanup "$ROOT/.hq/worktrees/$ID" ) >/dev/null 2>&1 || true
+  fi
   do_status
 }
 

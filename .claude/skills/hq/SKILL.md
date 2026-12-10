@@ -108,7 +108,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
   - **codex**：能看到 `~/.codex/`、能用 codex 的子代理功能。读 `references/hosts/codex.md`（接 DeepSeek 后端时另读 `hosts/deepseek.md`）。
   - **dsh**（DeepSeek Harness）：工具列表里有 `subagent`、`list_subagent_models`、`list_agents`，或存在 `~/.dsh/`、`$DSH_HOME`。读 `references/hosts/dsh.md`；`$DSH_HOME` 非默认时把上面 find 的 `~/.dsh/skills` 换成 `$DSH_HOME/skills`。
   - **opencode**：工具列表里有 `subagent`（参数为 agent ID、`description`、`prompt`、可选 `sessionID`，没有 `list_subagent_models`），或系统提示表明是 OpenCode，或存在 `.opencode/`、`~/.config/opencode/`。读 `references/hosts/opencode.md`（子代理和主会话共用工作目录，改代码任务要先建 worktree）。
-  - **antigravity**（Antigravity CLI `agy` 或桌面端）：工具列表里有 `invoke_subagent`、`define_subagent`、`manage_subagents`，或存在 `~/.gemini/antigravity-cli/`。读 `references/hosts/antigravity.md`（第 2–6 节；第 7 节是它作为辅助执行者时的用法）。
+  - **antigravity**（Antigravity CLI `agy` 或桌面端）：工具列表里有 `invoke_subagent`、`define_subagent`、`manage_subagents`，或存在 `~/.gemini/antigravity-cli/`、`~/.gemini/antigravity/`。读 `references/hosts/antigravity.md`（第 2–6 节；第 7 节是它作为辅助执行者时的用法）。
   - **cursor / other**（Cursor 及其他支持 SKILL.md 的工具）：读 `references/hosts/generic.md`，按其识别表记 host；有 shell 且 `worker_clis` 允许时用 W，否则用降级模式。
   - 识别后读对应的 `references/hosts/<host>.md`，按其能力表使用下面的抽象能力。
 - **CI 触发规则**（`ci.prefer: local` 时）：读项目工作流（如 `.github/workflows/`）的 `on:` 触发规则，填进 PLAYBOOK `ci.push_triggers`（schedule 定时也记）。发现 push/pull_request/schedule 自动触发时，首次汇报里告诉用户费用影响，建议改成只手动触发（`workflow_dispatch`）；改工作流需用户授权。
@@ -295,7 +295,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 # HQ 台账 — <目标>
 mode: single/standing | skill_path: <常驻时填> | batch: <常驻时填> | 总目标: <常驻时填>
 run_id: <run_id> | 自主级别: 自动（停止条件 1–4）| merge_default: ask | open_pr: ask | budget_usd: - | assist: off
-宿主: claude-code/codex/dsh/opencode/cursor/other（降级） | 环境: 云端/本地 | 通道: A,B,C,W | 仓库: <remote> 基线 <branch>@<sha> | 预算: 远程≤4 失败≤2
+宿主: claude-code/codex/dsh/opencode/antigravity/cursor/other（降级） | 环境: 云端/本地 | 通道: A,B,C,W | 仓库: <remote> 基线 <branch>@<sha> | 预算: 远程≤4 失败≤2
 资源基线: <resources.sh 输出>
 
 | id | 标题 | 依赖 | 档位 | 模型/深度 | 位置 | 验证级别 | 状态 | worker id | 分支 | 尝试 | 预计/实际(分) | 备注 |

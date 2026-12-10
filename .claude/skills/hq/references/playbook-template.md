@@ -49,6 +49,7 @@ cost_weight:              # 按计费方的额度成本，影响 calibration.md 
   claude-code: high
   codex: low
   dsh: low
+  antigravity: low
   deepseek-backend: low
 ```
 

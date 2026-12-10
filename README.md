@@ -37,7 +37,7 @@ Handing a big goal to a single session tends to drift, run serially and fill the
 
 **Codex, OpenCode, Cursor, dsh, Antigravity** (one-line script that detects which tools you have):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.1/install.sh | bash -s -- --host auto
 ```
 
 Start a new session and give it a goal:
@@ -78,7 +78,7 @@ The table above uses Claude Code syntax. Other hosts trigger skills differently,
 | Codex on DeepSeek | Same as Codex | `$hq --assist kimi <goal>` | Same as Codex |
 | DeepSeek Harness (dsh, DeepSeek models) | Name the skill in a sentence; whether `/hq`-style slash triggers work is unverified. Before the first run, enable subagent model selection per `hosts/dsh.md` | `Use the hq skill: add CSV export to the api` | Docs only |
 | OpenCode (models from any provider) | Name the skill in a sentence; the model loads it through the `skill` tool | `Use the hq skill, --stay: add CSV export to the api` | Docs only |
-| Antigravity (`agy` CLI or desktop, Gemini models) | Slash command, same as Claude Code; saying "HQ mode" also works. Non-interactive: `agy -p "/hq <goal>"` | `/hq add CSV export to the api`<br>`/hq-plan` | Slash invocation and subagent dispatch run on a real machine (agy 1.5.26) |
+| Antigravity (`agy` CLI or desktop, Gemini models) | Slash command, same as Claude Code; saying "HQ mode" also works. Non-interactive: `agy -p "/hq <goal>"` | `/hq add CSV export to the api`<br>`/hq-plan` | Slash invocation, subagent dispatch, messaging, kill and schedule run on a real machine (agy 1.5.27 + desktop) |
 | Cursor (Agent mode) | Name the skill in a sentence in Agent (basic support: W channel or fallback mode) | `Use the hq skill: add CSV export to the api` | Docs only |
 | Other tools that read SKILL.md | Use the tool's own skill trigger; if it has none, name the skill in a sentence | `Use the hq-retro skill for a retro` | See `hosts/generic.md` |
 
@@ -445,7 +445,7 @@ assist:
 
 #### Antigravity (agy)
 
-Run on a real machine (agy 1.5.26). Needs: the Antigravity CLI installed and logged in, with `agy models` listing models (set `HQ_AGY_BIN` if `agy` is not on PATH). Model names carry their effort as a suffix (`-low`, `-medium`, `-high`, `-xhigh`), so leave effort out; or use the bare `gemini-4-hydrogen` and set effort. The workspace-write sandbox has no network, so do not hand it tasks that need the network; when the service is busy it returns 503, and hq disables it and gives the remaining tasks back to the host. Details in `skills/hq/references/hosts/antigravity.md`.
+Run on a real machine (agy 1.5.27). Needs: the Antigravity CLI installed and logged in, with `agy models` listing models (set `HQ_AGY_BIN` if `agy` is not on PATH; paid accounts list multiple model families such as `gemini-4-hydrogen-*`, `gemini-4-carbon-*`, `gemini-4-neon-*`, `claude-sonnet-5-5-*`, `claude-opus-5-5-*`). Most model names carry their effort as a suffix (`-low`, `-medium`, `-high`, `-xhigh`), so leave effort out; or use the bare `gemini-4-hydrogen` and set effort. The backend passes `--new-project` to isolate the worktree and cleans up the temporary project JSON on exit/stop. The workspace-write sandbox has no network, so do not hand it tasks that need the network; when the service is busy it returns 503, and hq disables it and gives the remaining tasks back to the host. Details in `skills/hq/references/hosts/antigravity.md`.
 
 ```
 /hq --assist antigravity --assist-models T0=gemini-4-hydrogen-low,T1=gemini-4-hydrogen-low,T2=gemini-4-hydrogen-medium --save
@@ -499,7 +499,7 @@ cli-worker.sh list
 ```
 - **Turning it on**: using a CLI from a different vendor than the host as a worker (cross-vendor) requires `worker_clis` (e.g. `[codex, claude]`) in the Authorization section of `.hq/PLAYBOOK.md`. The host's own CLI (e.g. `--cli cursor` on a Cursor host) needs no authorization, and is how Cursor hosts get tiers to apply.
 - **Sandbox**: defaults to `workspace-write`. `danger-full-access` disables all protection and **requires `--allow-dangerous` as well**; otherwise it is refused with exit code 2.
-- **Per CLI**: commands and sandbox mapping are in the W section of `skills/hq/references/runtimes.md`. The opencode and cursor backends are written from docs and source and tested only with fake CLIs, **not run on a real machine**; opencode and cursor have no workspace-only sandbox, so `workspace-write` also allows shell. The dsh backend has been run on a real machine; its `workspace-write` is a real file sandbox (network is not restricted). When the desktop app has not put `dsh` on PATH, the backend finds the CLI bundled in the app (or set `HQ_DSH_BIN`). The antigravity backend has been run on a real machine; its `workspace-write` uses `agy --sandbox` (files can be written; commands cannot write `.git` and have no network, so cli-worker commits for it). The kimi backend (Kimi Code CLI) has its CLI behavior verified on a real machine: print mode has no sandbox, allows every file, command and network access as `auto`, and does not support `read-only` (exit code 2).
+- **Per CLI**: commands and sandbox mapping are in the W section of `skills/hq/references/runtimes.md`. The opencode and cursor backends are written from docs and source and tested only with fake CLIs, **not run on a real machine**; opencode and cursor have no workspace-only sandbox, so `workspace-write` also allows shell. The dsh backend has been run on a real machine; its `workspace-write` is a real file sandbox (network is not restricted). When the desktop app has not put `dsh` on PATH, the backend finds the CLI bundled in the app (or set `HQ_DSH_BIN`). The antigravity backend has been run on a real machine; it passes `--new-project` to isolate the worktree (cleaning up the temporary project JSON on exit/stop), and its `workspace-write` uses `agy --sandbox` (files can be written; commands cannot write `.git` and have no network, so cli-worker commits for it). The kimi backend (Kimi Code CLI) has its CLI behavior verified on a real machine: print mode has no sandbox, allows every file, command and network access as `auto`, and does not support `read-only` (exit code 2).
 - **Usage**: `usage` computes tokens with the common definition (input + output + cache_write, excluding cache_read).
 
 ---
@@ -518,9 +518,9 @@ cli-worker.sh list
 ### One-line script (recommended, works for every host)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.1/install.sh | bash -s -- --host auto
 ```
-When not run from inside the repository, the script first uses git to download the `v0.19.0` tag to `~/.hq-orchestrator/v0.19.0`, then installs. With a clone of this repository, run `./install.sh` directly. Full help: `./install.sh --help`.
+When not run from inside the repository, the script first uses git to download the `v0.19.1` tag to `~/.hq-orchestrator/v0.19.1`, then installs. With a clone of this repository, run `./install.sh` directly. Full help: `./install.sh --help`.
 
 **Common commands**
 
@@ -556,7 +556,7 @@ When not run from inside the repository, the script first uses git to download t
 
 | Variable | What it does | Example |
 |---|---|---|
-| `HQ_REF` | Which tag or branch the one-line install downloads; defaults to `v0.19.0` | `HQ_REF=main` |
+| `HQ_REF` | Which tag or branch the one-line install downloads; defaults to `v0.19.1` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | Download cache directory; defaults to `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | Which git repository to download from; defaults to this one | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh's home directory; defaults to `~/.dsh` | `DSH_HOME=~/tools/dsh` |
@@ -644,7 +644,7 @@ Outside a session, first check what you have: `./install.sh --list` shows each i
 
 | Install method | How to upgrade |
 |---|---|
-| One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.0/install.sh \| bash -s -- --update --latest` |
+| One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.1/install.sh \| bash -s -- --update --latest` |
 | One-line script (cloned repository) | `./install.sh --update --latest` (or `git pull`, then `./install.sh --update`); for project scope add `--scope project --project-dir <path>` |
 | Claude Code plugin | `/plugin marketplace update hq-orchestrator-marketplace`, then update `hq-orchestrator` from `/plugin`; for a marketplace added from a local path, `git pull` in that directory first (steps below the table) |
 | `npx skills add` | Run the same command again to overwrite |
@@ -717,8 +717,8 @@ Entirely voluntary, never uploaded automatically:
 | Cursor | `hosts/generic.md` | Basic support: skill directories registered from the official docs, **not run on a real machine**; with a shell, use the W channel, otherwise **degraded mode** (the main session executes serially itself with the same plan, ledger and quality gates). Native sub-agent adapters are planned in `docs/design-more-hosts.md` |
 | Other tools that support SKILL.md | `hosts/generic.md` | Same as above; installable with `npx skills add` |
 | Kimi (assist worker, not a host) | `hosts/kimi.md` | Takes T0–T2 tasks (up to T3/T4 when `max_tier` says so) over the W channel; the native Kimi Code CLI (`--cli kimi`) behavior is verified on a real machine (kimi 2.7.3), Kimi models still need an account with a subscription to confirm; the claude CLI route is compiled from public docs, not run on a real machine |
-| **Antigravity (`agy` CLI, desktop)** | `hosts/antigravity.md` sections 2–6 | Native host (from v0.19.0): `invoke_subagent` picks `flash_lite`/`flash`/`pro` by tier, and code tasks run in their own git worktree; effort can't be set per task (T3 and T4 are the same; when more is needed, use `xhigh` over the W channel); skill discovery, slash invocation and subagent dispatch run on a real machine (agy 1.5.26); subagent usage isn't available yet |
-| Antigravity as an assist worker | `hosts/antigravity.md` section 7 | On another host, takes T0–T2 tasks (up to T3/T4 when `max_tier` says so) over the W channel (`--cli antigravity`, command `agy`); run on a real machine (agy 1.5.26) |
+| **Antigravity (`agy` CLI, desktop)** | `hosts/antigravity.md` sections 2–6 | Native host (from v0.19.0): `invoke_subagent` picks `flash_lite`/`flash`/`pro` by tier, and code tasks run in their own git worktree; effort can't be set per task (T3 and T4 are the same; when more is needed, use `xhigh` or stronger paid models over the W channel); skill discovery, slash invocation, subagent dispatch/messaging/kill, schedule and `transcript.jsonl` token usage verified on a real machine (agy 1.5.27 + desktop) |
+| Antigravity as an assist worker | `hosts/antigravity.md` section 7 | On another host, takes T0–T2 tasks (up to T3/T4 when `max_tier` says so) over the W channel (`--cli antigravity`, command `agy --new-project`); run on a real machine (agy 1.5.27, including paid multi-model families) |
 
 ## Design highlights
 
@@ -740,7 +740,7 @@ Entirely voluntary, never uploaded automatically:
 
 ```
 Plugin and extension manifests
-  .claude-plugin/plugin.json             Claude Code plugin manifest (v0.19.0)
+  .claude-plugin/plugin.json             Claude Code plugin manifest (v0.19.1)
   .claude-plugin/marketplace.json        for installing with /plugin marketplace add
 
 Core skills /hq and /hq-retro
