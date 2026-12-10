@@ -1,6 +1,6 @@
 ---
 name: hq
-description: 司令部模式（HQ）。把当前会话变成总指挥：先判断值不值得编排，再拆解规划任务、按难度给子会话选“能一次做对前提下最省”的模型和思考深度、决定在云端还是本地执行、按资源控制并发，自主推进、监控、审核归并，并记录用量数据供复盘。用户输入 /hq、说“司令部模式”“总指挥”“帮我统筹/编排/并行推进”，或给出需要拆成多个子任务的较大目标时使用；`/hq --stay`、“常驻司令部”“常驻 HQ”时进入常驻模式，本会话一批接一批地统筹，直到用户说退出。`/hq --backlog [版本]` 按 /hq-plan 产出的计划清单执行。`/hq --update` 或“升级 hq”时把本项目和个人目录里的 hq 升级到最新发布版本。一两步就能做完的小事不要用。
+description: 司令部模式（HQ）。把当前会话变成总指挥：先判断值不值得编排，再拆解规划任务、按难度给子会话选“能一次做对前提下最省”的模型和思考深度、决定在云端还是本地执行、按资源控制并发，自主推进、监控、审核归并，并记录用量数据供复盘。用户输入 /hq、说“司令部模式”“总指挥”“帮我统筹/编排/并行推进”，或给出需要拆成多个子任务的较大目标时使用；`/hq --stay`、“常驻司令部”“常驻 HQ”时进入常驻模式；`/hq --fed`（可与 `--stay`/`--backlog` 组合，如 `/hq --stay --fed`）或“联邦模式”“联邦司令部”启用多会话联邦并行（F 通道），支持 `/hq --pack [N]`、`/hq --lock`、`/hq --sync`、`/hq --unlock <id>`、`/hq --handoff` 及自动识别粘贴的【HQ 开工报备】/【HQ 同步汇报卡片】/【HQ 释放锁报备】；`/hq --backlog [版本]` 按 /hq-plan 产出的计划清单执行；`/hq --update` 或“升级 hq”时把本项目和个人目录里的 hq 升级到最新发布版本。一两步就能做完的小事不要用。
 license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orchestrator/blob/main/LICENSE)"
 ---
 
@@ -92,6 +92,22 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 - **第 8 步之后**：回写清单：任务 `status` 改成 `done` 或 `blocked`，填 `run_id`、`branch`，更新顶层 `updated`；再跑一次 `backlog-check.py`，随本批改动一起提交。清单以外的新任务不写进清单，记进台账；要改计划时建议用户运行 `/hq-plan`。
 - 没有清单、目标又是“规划”“排期”这类时，不自动转成 `/hq-plan`，按普通目标处理，汇报里可以建议它。
 
+## 联邦多会话模式与快捷命令（可选，F 通道）
+
+当宿主无法派生独立云端容器（如 Antigravity 远程云端 devbox，无 B 通道、单容器受限且单会话子 Agent 上限 20），或需要 1 个 HQ + N 个用户开启的独立容器外部会话零冲突并行时启用。完整协议、全局写锁与公共收敛文件矩阵、外部会话自闭环 8 步 SOP 与三张卡片模板见 `references/federated-sessions.md`。所有写锁校验、越界审计与报备卡片生成一律调 `scripts/federated-locks.py`（不靠肉眼比对）。
+
+| 命令 / 触发方式 | 中文短句 / 卡片自动触发 | 行为 |
+|---|---|---|
+| `/hq --fed`（等价 `--federated`，可与 `--stay`/`--backlog` 组合，如 `/hq --stay --fed`） | “进入联邦司令部模式”“开启联邦并行”“联邦模式” | 启用联邦司令部模式：开启全局写锁（默认 `.hq/federated-locks.json`）、成对下发（启动提示词 + 可 1 秒复制的【HQ 开工报备】单项版 & 多批组合版）、以及收口自动接力（`auto_relay: true`） |
+| `/hq --pack [N]` | “打包 N 组启动包”“生成外部会话包”“出 N 批并发提示词” | 仅做 DAG 依赖与写锁分析，运行 `federated-locks.py check-plan` 与 `render-cards`，立即输出 $N$ 组零冲突外部会话成对启动包（每组 = 自闭环启动提示词 + 单项/组合【HQ 开工报备】） |
+| `/hq --lock` | 直接粘贴 `【HQ 开工报备】` / “开工报备”“登记外部锁” | 运行 `federated-locks.py lock` 核查零重叠与公共收敛文件唯一归属，落盘写锁并更新台账（按项目约定推送），**不打断 HQ 自身正在运行的子 Agent** |
+| `/hq --sync` | 直接粘贴 `【HQ 同步汇报卡片】` / “同步外部会话”“收口接力” | `git fetch/pull` → 运行 `federated-locks.py audit` 对 `git diff --name-only` 做零越界审计 → 零越界则 `unlock --reason done` 更新看板与 `channel: "F"` 记录 → **`auto_relay: true` 时不等用户追问，自动分析 DAG 新解锁任务直接输出下一批可顶替空位的成对启动包** |
+| `/hq --unlock <id>` | 直接粘贴 `【HQ 释放锁报备】` / “释放锁”“外部会话中止” | 运行 `federated-locks.py unlock` 释放异常/中止外部会话的写锁，将未完成任务回流就绪队列 |
+| `/hq --handoff` | “生成接班提示词”“司令部交接” | 运行 `federated-locks.py status --markdown`，按 `references/handoff-template.md` 第 2 节更新 `federated.handoff_file` 并输出含最新活跃锁表、公共收敛文件与宿主并发策略的新 HQ 一键接班提示词 |
+
+- **持久化配置**：写在 `.hq/PLAYBOOK.md` 授权区的 `federated:` 区块（`enabled`、`auto_relay`、`push_policy`、`lock_file`、`handoff_file`、`hq_exclusive_files`、`convergent_files`、`host_concurrency`）；新 HQ 接班读取即可 100% 继承全部规约。
+- **HQ 独占红线**：看板/台账/锁表/交接手册永远只由 HQ 主会话写入，外部会话严禁触碰；审计发现越界时暂停释锁并上报处理。
+
 ## 第 0 步：要不要编排
 
 满足任一条就**不编排**，直接在当前会话做（最多派 1 个子代理）：
@@ -108,7 +124,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
   - **codex**：能看到 `~/.codex/`、能用 codex 的子代理功能。读 `references/hosts/codex.md`（接 DeepSeek 后端时另读 `hosts/deepseek.md`）。
   - **dsh**（DeepSeek Harness）：工具列表里有 `subagent`、`list_subagent_models`、`list_agents`，或存在 `~/.dsh/`、`$DSH_HOME`。读 `references/hosts/dsh.md`；`$DSH_HOME` 非默认时把上面 find 的 `~/.dsh/skills` 换成 `$DSH_HOME/skills`。
   - **opencode**：工具列表里有 `subagent`（参数为 agent ID、`description`、`prompt`、可选 `sessionID`，没有 `list_subagent_models`），或系统提示表明是 OpenCode，或存在 `.opencode/`、`~/.config/opencode/`。读 `references/hosts/opencode.md`（子代理和主会话共用工作目录，改代码任务要先建 worktree）。
-  - **antigravity**（Antigravity CLI `agy` 或桌面端）：工具列表里有 `invoke_subagent`、`define_subagent`、`manage_subagents`，或存在 `~/.gemini/antigravity-cli/`、`~/.gemini/antigravity/`。读 `references/hosts/antigravity.md`（第 2–6 节；第 7 节是它作为辅助执行者时的用法）。
+  - **antigravity**（Antigravity 远程云端容器 devbox 或本地 `agy` / 桌面端）：工具列表里有 `invoke_subagent`、`define_subagent`、`manage_subagents`，或存在 `/opt/antigravity/bin`、`agy-plugin-proxy`、`~/.gemini/antigravity-cli/`、`~/.gemini/antigravity/`。读 `references/hosts/antigravity.md`（先按第 1.1 节区分远程云端容器 vs 本地形态；第 2–6 节是宿主用法，第 7 节是它作为辅助执行者时的用法）。
   - **cursor / other**（Cursor 及其他支持 SKILL.md 的工具）：读 `references/hosts/generic.md`，按其识别表记 host；有 shell 且 `worker_clis` 允许时用 W，否则用降级模式。
   - 识别后读对应的 `references/hosts/<host>.md`，按其能力表使用下面的抽象能力。
 - **CI 触发规则**（`ci.prefer: local` 时）：读项目工作流（如 `.github/workflows/`）的 `on:` 触发规则，填进 PLAYBOOK `ci.push_triggers`（schedule 定时也记）。发现 push/pull_request/schedule 自动触发时，首次汇报里告诉用户费用影响，建议改成只手动触发（`workflow_dispatch`）；改工作流需用户授权。
@@ -119,6 +135,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
   - **C 用户电脑**：local_machine，云端会话连上用户电脑后在那里执行。
   - **D 从本地 CLI 发起云端任务**：先确认 CLI 支持再用，监控能力弱。
   - **W CLI 子进程 worker**：`scripts/cli-worker.sh` 在独立 git worktree 里后台运行 codex、claude、opencode、cursor、dsh、antigravity（agy）或 kimi（Kimi Code CLI）的命令行，任何有 shell 的宿主都能用（各 CLI 的沙箱映射见 `references/runtimes.md` W 节）。**何时用**：宿主没有合适的子代理能力；需要真正的进程隔离；PLAYBOOK 授权区开启了跨厂商 worker（`worker_clis`）。
+  - **F 联邦外部会话**：`references/federated-sessions.md` + `scripts/federated-locks.py`，由 1 个 HQ 主会话 + N 个用户手动开启的独立容器外部会话并行执行，通过全局写锁、公共收敛文件唯一归属、三张协议卡片与收口自动接力实现零冲突跨容器加速。**何时用**：宿主没有 B 通道且单容器资源/子 Agent 生命周期受限（如 Antigravity 远程云端容器），或开启了 `/hq --fed` / `federated.enabled: true`。
 - **降级模式**：宿主没有子代理能力、也用不了 W 时，主会话按同样的计划、台账、质量门槛**串行**亲自执行，仍然记录数据，channel 记 `main`。此时**暂停铁律 1**（“不做重活”），其余铁律照常；每个任务做完就更新台账，控制上下文。这是效率缺口，在第一次计划通知的“能力缺口”一节说明影响和补救（`references/blockers.md`），不停下。
 - **仓库**：`git remote -v`、默认分支、`git status`。未推送的改动远程子会话看不到。
 - **资源基线**：先读 `~/.hq/skill-path`（安装脚本写入的 hq 技能目录），其下 `scripts/resources.sh` 存在就用它；否则用 shell 查找：`find ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills ~/.gemini/config/skills .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills -path '*hq/scripts/resources.sh' 2>/dev/null | head -1`。执行 `bash <路径> 1500 1`。同目录的 `cli-worker.sh` 用同样方式找。
@@ -162,7 +179,8 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 2. **适合远程（B）**：耗时长、能并行、仓库在 GitHub、只依赖已推送的代码。
 3. **适合进程内（A）**：小任务（约 10 分钟内）、需要和主会话紧密往返、需要当前工作区状态、没有 B。分片任务不派给 A（读不到进度，掉队发现不了，见 `references/scale-out.md` 4a）。
 4. **适合 W**：宿主没有合适的子代理能力、需要真正的进程隔离，或要用跨厂商模型（需 `worker_clis` 授权，或第 3 步按规则 10 派给了辅助执行者）。辅助任务一律走 W：`cli-worker.sh start … --cli <profile.cli> --model <模型> --label <profile> [--env-file <profile.env_file>]`。
-5. 其余：主会话在云端优先 B，在本地优先 A；都没有就 W，再没有就降级模式。
+5. **适合 F（联邦外部会话）**：宿主没有 B 通道（如 Antigravity 远程云端容器）、且无依赖可并行批次超过单容器稳定并发（或已开启 `--fed` / `federated.enabled: true`）时，HQ 留 1 批在本地容器跑 A，其余零冲突批次通过 `/hq --pack` 走 F 通道成对下发给用户开启的独立容器外部会话。
+6. 其余：主会话在云端有 B 时优先 B，无 B 时 A + F；在本地优先 A；都没有就 W，再没有就降级模式。
 
 ## 第 5 步：并发控制
 
@@ -294,8 +312,8 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 ```markdown
 # HQ 台账 — <目标>
 mode: single/standing | skill_path: <常驻时填> | batch: <常驻时填> | 总目标: <常驻时填>
-run_id: <run_id> | 自主级别: 自动（停止条件 1–4）| merge_default: ask | open_pr: ask | budget_usd: - | assist: off
-宿主: claude-code/codex/dsh/opencode/antigravity/cursor/other（降级） | 环境: 云端/本地 | 通道: A,B,C,W | 仓库: <remote> 基线 <branch>@<sha> | 预算: 远程≤4 失败≤2
+run_id: <run_id> | 自主级别: 自动（停止条件 1–4）| merge_default: ask | open_pr: ask | budget_usd: - | assist: off | federated: off
+宿主: claude-code/codex/dsh/opencode/antigravity/cursor/other（降级） | 环境: 云端/本地 | 通道: A,B,C,D,W,F | 仓库: <remote> 基线 <branch>@<sha> | 预算: 远程≤4 失败≤2
 资源基线: <resources.sh 输出>
 
 | id | 标题 | 依赖 | 档位 | 模型/深度 | 位置 | 验证级别 | 状态 | worker id | 分支 | 尝试 | 预计/实际(分) | 备注 |
@@ -304,6 +322,7 @@ run_id: <run_id> | 自主级别: 自动（停止条件 1–4）| merge_default: 
 
 状态取值: PLANNED / READY / RUNNING / REVIEW / DONE / FAILED / BLOCKED
 ## 接管背景（常驻模式接管已有会话时填，≤20 行）
+## 活跃外部锁（联邦模式：会话 ID | 分支 | 独占写界 | 公共收敛文件 | 状态；与 .hq/federated-locks.json 保持一致）
 ## 待办池（常驻模式：标题 | 来源 | 预计档位/用时，新的在上；要本地会话做的标 needs_local 和交接文件）
 ## 历史批次（常驻模式：每批一行 run_id | 目标 | 结果 | 分支）
 ## 决策（方案 | 选择 | 理由）

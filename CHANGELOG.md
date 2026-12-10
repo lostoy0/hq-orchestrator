@@ -20,6 +20,21 @@
 
 ---
 
+## 未发布
+
+### 联邦多会话（F 通道）、Antigravity 云端/本地双形态适配与写锁校验工具
+- **改动**：
+  - F 通道协议与模板：新增 `skills/hq/references/federated-sessions.md` 并在 `runtimes.md` 登记 `F` 通道（1 HQ + N 独立容器外部会话），固化全局写锁与公共收敛文件矩阵（HQ 独占看板/台账/锁表/交接手册、公共收敛文件任一时刻最多归属 1 个会话）、外部会话自闭环 8 步 SOP（独立只读审查不给作者自评直到 `0C/0H/0M` `VERDICT: PASS`）、三张标准协议卡片（`【HQ 开工报备】`/`【HQ 同步汇报卡片】`/`【HQ 释放锁报备】`）+ 成对下发与收口自动接力；`handoff-template.md` 新增第 2 节「新 HQ 司令部接班提示词模板」，`brief-template.md` 与 `playbook-template.md`（新增默认关闭的 `federated:` 区块）同步；`metrics.py` 与 `metrics-schema.md` 放行 `channel: "F"`。
+  - Antigravity 双形态重构：`skills/hq/references/hosts/antigravity.md` 显式拆分「形态 A：远程云端容器 devbox」与「形态 B：本地桌面端/CLI」并给出探测命令，新增 Claude Code vs Antigravity 云端 vs Antigravity 本地能力对照表与路由决策树，补充单容器自适应并发（纯代码 5–6 路、重构建/Docker 4–5 路、`flock` 串行容器、禁 `docker volume prune`、预留独立审查员槽位避开 20 上限）与本机专属线缺口清单；修正第 3 节 A 通道模型规约（默认必须 `Model: "inherit"`，仅用户显式要求时才切档）。
+  - `/hq` 快捷命令与触发器：`skills/hq/SKILL.md` 新增 `/hq --fed`（`--federated`，可组合 `--stay`/`--backlog`）、`/hq --pack [N]`、`/hq --lock`、`/hq --sync`、`/hq --unlock <id>`、`/hq --handoff` 及对应中文短句与三张协议卡片自动识别（保留全部既有命令与宿主 100% 兼容，不拆分独立 skill 以免上下文膨胀）。
+  - 零依赖脚本与容器资源探测：新增 `skills/hq/scripts/federated-locks.py`（`init`/`check-plan`/`lock`/`audit`/`unlock`/`status`/`render-cards`），支持路径/glob 写界零重叠校验、公共收敛文件唯一归属、真实 `git diff --name-only` 零越界审计与成对开工报备渲染；`skills/hq/scripts/resources.sh` 在既有 cgroup v2 基础上补齐 cgroup v1 CPU quota 与内存限额探测。
+  - 测试与文档：新增 `tests/test_federated_locks.py`，`tests/test_resources.sh` 新增 3 项 cgroup v1/v2 容器限额测试，`tests/test_metrics.py` 新增 `channel: "F"` 导出保留断言；`README.md`、`README.zh-CN.md` 同步，`.claude/skills/hq/` 由 `skills/hq/` 同步。
+- **原因/假设**：Antigravity 远程云端 devbox（`2 vCPU / 7.8 GiB`）不具备 Claude Code 的 B 通道独立容器派生能力、仅支持 `Workspace: "inherit"` 且单会话子 Agent 生命周期上限 20；强行套用旧文档会误切模型档位或挤爆单容器。通过 F 通道联邦多会话 + 机械写锁校验 + 双形态适配，可在不破坏其他宿主的前提下实现跨容器线性并发与跨 HQ 无损接班。
+- **验收指标**：联邦多会话运行中跨会话写冲突/越界提交数 = 0；新 HQ 接班后活跃写锁与自动接力规约继承完整率 = 100%。
+- **验收判定**：不适用：新增通道、宿主双形态适配与校验工具，按单测与真实联邦运行台账核对
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ## v0.19.1（2026-12-09）
 
 ### 修复 Antigravity W 通道工作区隔离、脱敏导出、桌面端检测并补齐实机核实文档

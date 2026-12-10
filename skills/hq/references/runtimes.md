@@ -10,7 +10,7 @@
 | Codex（含接 DeepSeek 后端） | `hosts/codex.md`（DeepSeek 部分另见 `hosts/deepseek.md`） | 能看到 `~/.codex/`，能用 codex 的子代理功能 |
 | OpenCode（V2） | `hosts/opencode.md` | 有 `subagent` 工具（参数含 agent ID、`sessionID`），或有 `.opencode/`、`~/.config/opencode/` |
 | 辅助执行者 Kimi（不是宿主，经 W 通道调用） | `hosts/kimi.md` | PLAYBOOK `assist.profiles` 里有 kimi，或 `/hq --assist kimi` |
-| Antigravity（agy，v0.19.0 起可作宿主） | `hosts/antigravity.md` 第 2–6 节 | 有 `invoke_subagent`、`define_subagent`、`manage_subagents` 工具，或存在 `~/.gemini/antigravity-cli/`、`~/.gemini/antigravity/` |
+| Antigravity（远程云端容器 devbox / 本地 `agy` 与桌面端，v0.19.0 起可作宿主） | `hosts/antigravity.md` 第 2–6 节 | 有 `invoke_subagent`、`define_subagent`、`manage_subagents` 工具，或存在 `/opt/antigravity/bin`、`agy-plugin-proxy`、`~/.gemini/antigravity-cli/`、`~/.gemini/antigravity/` |
 | 辅助执行者 Antigravity（在别的宿主上经 W 通道调用） | `hosts/antigravity.md` 第 7 节 | PLAYBOOK `assist.profiles` 里有 antigravity，或 `/hq --assist antigravity` |
 | Cursor 及其他支持 SKILL.md 的工具 | `hosts/generic.md` | 见该文档识别表；有 shell 用 W，否则降级模式 |
 
@@ -79,6 +79,13 @@
 - 用到非宿主自带的模型时，task 记录的 model 写成 `<cli>:<模型名>`。
 - **辅助执行者**（`calibration.md` 规则 10）也走 W：`--label <profile>` 让 `status`/`usage` 带上 profile 名；`--env-file` 只给这个 worker 进程注入接口地址和密钥（文件必须 chmod 600，否则退出码 2；值不写进 `cmd`、`notes` 和输出）。
 
+### F：联邦外部会话（Federated Multi-Session）
+- **定位**：1 个 HQ 司令部主会话 + N 个由用户手动开启的独立外部执行会话（每个外部会话独享独立容器/主机，内部自行拆 4–6 路 worktree 并行开发、独立只读审查直至 `0C/0H/0M` `VERDICT: PASS`、本地 CI 后 rebase 推送）。完整协议、三张通信卡片与自闭环标准见 `federated-sessions.md`。
+- **何时用**：主会话所在宿主**没有 B 通道**且受单容器物理资源或单会话子 Agent 生命周期上限约束（典型如 Antigravity 远程云端 devbox `2 vCPU / 7.8 GiB`、上限 20）；或用户显式开启 `/hq --fed` / `/hq --pack [N]` / PLAYBOOK `federated.enabled: true`。
+- **全局写锁与零越界审计**：HQ 独占文件（`BOARD.md`、`.hq/LEDGER.md`、`.hq/federated-locks.json`、交接手册）严禁外部会话触碰；项目级公共收敛文件（如 OpenAPI/codegen、根锁文件、迁移目录、manifest）任一时刻最多归属 1 个会话。规划、登记、审计、释锁一律由 `scripts/federated-locks.py` 机械校验。
+- **三张协议卡片与自动接力**：成对下发启动提示词 + 可 1 秒复制的 `【HQ 开工报备】`（单项/组合版）；粘贴开工报备即锁（不打断 HQ 在跑子 Agent）；粘贴 `【HQ 同步汇报卡片】` 即自动 `git fetch/pull` + `git diff --name-only` 零越界审计 + 释锁 + 自动接力输出下一批启动包；异常中止粘贴 `【HQ 释放锁报备】` 一键释锁。
+- **记录**：task 记录 `channel: "F"`（`metrics.py --export-anon` 白名单已支持）。
+
 ### 降级模式（channel 记 `main`）
 - 宿主没有子代理能力、也没有 shell 可用 W 时，主会话按同样的计划、台账、质量门槛**串行**亲自执行，仍然记录 task 数据。
 
@@ -90,6 +97,7 @@
 
 | 主会话位置 \ 任务需求 | 普通任务 | 需要本地资源的任务 |
 |---|---|---|
-| 云端 | B（首选）或 A（小任务）；跨厂商用 W | C |
-| 本地 | A（受资源限制）或 W；大任务可考虑 D | A 或 W |
-| 无子代理能力 | W；没有 shell 就降级模式 | 主会话亲自做 |
+| 云端（有 B，如 Claude Code 云端） | B（首选）或 A（小任务）；跨厂商用 W | C（连不上则本地交接） |
+| 云端单容器受限（无 B，如 Antigravity 远程容器） | A（单容器内 4–6 路）+ F（跨容器联邦并行） | 本机专属线（`handoff_local_session`） |
+| 本地 | A（受资源限制）或 W；需跨容器/多会话可叠加 F；大任务可考虑 D | A 或 W |
+| 无子代理能力 | W；没有 shell 就降级模式；大批量可配 F | 主会话亲自做 |

@@ -1,6 +1,12 @@
-# 本地会话交接提示词模板
+# 交接提示词模板（本地任务交接 & 新 HQ 司令部接班）
 
-当前会话做不了、需要在用户自己电脑上的本地会话里做的事（已登录的浏览器、反爬或前端渲染的页面、真机、只读观察某个后台、本地文件），用这份模板生成交接提示词（handoff_local_session，见 `blockers.md`）。
+本文件包含两套模板：
+1. **本地任务交接（`handoff_local_session`）**：把云端做不了的本机专属任务交给用户本地会话执行；
+2. **新 HQ 司令部接班（`/hq --handoff`）**：在主会话上下文接近上限、或单会话子 Agent 接近生命周期上限（如 Antigravity 20 上限）时，将 100% 联邦规约、活跃外部锁与待办 DAG 无损交给新 HQ 会话。
+
+## 1. 本地任务交接提示词模板（`handoff_local_session`）
+
+当前会话做不了、需要在用户自己电脑上的本地会话里做的事（已登录的浏览器、1Password、SSH、Stage 运维、Xcode/iOS/Android/Windows/HarmonyOS 真机、反爬或前端渲染的页面、只读观察某个后台、本地文件），用这份模板生成交接提示词（handoff_local_session，见 `blockers.md`）。
 
 - 主会话把填好的提示词写进 `.hq/handoff-<任务id>.md`，并在汇报里原样给出（用户要复制到本地会话里）。
 - 本地会话看不到本会话的任何上下文：每一项都写全，不写“如前所述”。
@@ -59,4 +65,49 @@ QUESTIONS: <需要用户决定的事；没有写 none>
 
 ## 8. 做完之后
 推送后，告诉用户：“已推送到 <hq/<id>>，回到原会话说‘继续’”。原会话会拉取并审核你的改动后继续。
+```
+
+---
+
+## 2. 新 HQ 司令部接班提示词模板（`/hq --handoff`）
+
+执行 `/hq --handoff`（或说“生成接班提示词”“司令部交接”）时，主会话先运行 `python3 <scripts>/federated-locks.py status --file <锁表> --markdown` 获取最新活跃外部锁，然后按下面模板更新 `federated.handoff_file`（默认 `.hq/handoff-hq.md`，也可指向项目自有交接手册如 `01-orchestrator-handoff.md`），并在回复中原样给出以下一键接班提示词，让新 HQ 零信息损失接班：
+
+```
+# HQ 司令部接班：继续统筹 <总目标>
+
+你是接班的新 HQ 司令部主会话（常驻联邦模式）。请先读取以下文件恢复完整规约与状态，再立即进入常驻待命（不要重复派发已上锁的外部任务）：
+
+## 1. 必读规约与状态文件
+- HQ 技能入口：<skill_path>（如 ~/.agents/skills/hq/SKILL.md 或 .claude/skills/hq/SKILL.md）
+- 联邦多会话协议：<hq 目录>/references/federated-sessions.md
+- 当前宿主文档：<hq 目录>/references/hosts/<host>.md
+- 项目配置与经验：.hq/PLAYBOOK.md（含 `federated:` 区块）
+- 实时台账与看板：.hq/LEDGER.md（及项目看板如 BOARD.md，如有）
+- 全局写锁表：<federated.lock_file，如 .hq/federated-locks.json>
+- 交接手册：<federated.handoff_file>
+
+## 2. 必须 100% 继承的联邦与宿主规约
+- federated_mode: <true | false>
+- auto_relay: <true | false>（true = 收到【HQ 同步汇报卡片】审计释锁后不等追问，自动输出下一批成对启动包）
+- push_policy: <direct | branch>
+- 宿主形态与并发策略：<如 Antigravity 远程云端容器 2 vCPU / 7.8 GiB；纯代码 5–6 路，重构建/Docker 4–5 路；Docker 集成测试用 flock 串行，严禁 docker volume prune；A 通道默认 Model: "inherit"；预留独立只读审查员槽位，单会话接近 20 上限前再次 /hq --handoff>
+- HQ 独占文件（严禁外部会话触碰）：<hq_exclusive_files 列表>
+- 公共收敛文件（任一时刻最多归属 1 个会话）：<convergent_files 列表>
+- 成对下发规约：每次输出外部会话启动提示词时，必须同步在下方配好可直接 1 秒复制的【HQ 开工报备】（单项版 + 多批组合版）
+- 三张卡片自动响应：收到【HQ 开工报备】→ 落锁不打断在跑子 Agent；收到【HQ 同步汇报卡片】→ git pull + federated-locks.py audit 零越界审计 + 释锁 + 自动接力；收到【HQ 释放锁报备】→ 释锁并回流队列
+
+## 3. 当前活跃外部锁快照（接班后请以锁表文件为准）
+<粘贴 `federated-locks.py status --file <锁表> --markdown` 输出；无活跃锁写“无”>
+
+## 4. 进行中的本地/容器内状态与待办接力
+- 基线仓库与分支：<remote> / <branch>@<sha>
+- 上一任 HQ 已完成与最新决策：<不超过 10 行要点>
+- 本机专属线（needs_local，勿派云端容器）：<列出或写“无”>
+- 下一批可立即打包/解锁的 DAG 任务：<列出任务 ID、依赖与推荐写界>
+
+## 5. 接班后的第一步动作
+1. 执行 `git fetch && git status` 与 `python3 <scripts>/federated-locks.py status --file <锁表>` 核对最新远端提交与锁表；
+2. 用简短状态表回报已接管的活跃外部锁与下一批可开槽位；
+3. 保持 `/hq --stay --fed` 常驻待命，等待【HQ 开工报备】、【HQ 同步汇报卡片】、【HQ 释放锁报备】或新指令。
 ```

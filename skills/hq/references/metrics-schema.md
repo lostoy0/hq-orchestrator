@@ -33,7 +33,7 @@
 | host | `claude-code`/`codex`/`dsh`/`opencode`/`cursor`/`antigravity`/`other`（可选） | 主会话所在宿主 | 派发时 |
 | model | 字符串 | 最终使用的模型；跨厂商（非宿主自带模型）写成 `<cli>:<模型名>`，如 `codex:<模型名>` | 派发时（升降档后更新） |
 | effort | 字符串 | 思考深度（low/medium/high/xhigh…） | 派发时（升降档后更新） |
-| channel | `A`/`B`/`C`/`D`/`W`/`main` | 派发通道。`W` 是 CLI 子进程 worker（`cli-worker.sh`）；`main` 表示主会话自己做（含降级模式） | 派发时 |
+| channel | `A`/`B`/`C`/`D`/`W`/`F`/`main` | 派发通道。`W` 是 CLI 子进程 worker（`cli-worker.sh`）；`F` 是联邦外部会话（`federated-sessions.md`）；`main` 表示主会话自己做（含降级模式） | 派发时 |
 | est_min | 数字 | 预计用时（分钟） | 派发前 |
 | actual_min | 数字 | 实际用时（分钟）：从派发到 worker 交付的墙钟时间，**不含**等待审核、合并的时间；重试时累加各次尝试的用时。取法见 `runtimes.md` 的 worker_usage | 审核归并后 |
 | tokens | 整数或 null | 消耗 token，口径见下方“用量口径” | 子会话交付后，拿不到写 null |

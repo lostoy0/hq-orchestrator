@@ -1531,7 +1531,7 @@ ENUMS = {
     "risk": {"low", "med", "high"},
     "tier": {"T0", "T1", "T2", "T3", "T4"},
     "host": {"claude-code", "codex", "dsh", "opencode", "cursor", "antigravity", "other"},
-    "channel": {"A", "B", "C", "D", "W", "main"},
+    "channel": {"A", "B", "C", "D", "W", "F", "main"},
     "verify_level": {"doc", "code", "high", "e2e"},
     "review_outcome": {"pass", "pass_with_fixes", "rework", "failed"},
 }

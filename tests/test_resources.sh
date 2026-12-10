@@ -122,6 +122,52 @@ check_bad "too many args" 1 1 1 1
 check_bad "zero mem" 0 1 6
 if bash "$SCRIPT" 400 0.25 6 >/dev/null 2>&1; then ok "decimal cpu accepted"; else bad "decimal cpu accepted" "rejected"; fi
 
+# 7. Linux 容器 cgroup v2 与 cgroup v1 限额探测（防止误读宿主机核数/内存）
+T_CG=$(mktemp -d)
+# 7a. cgroup v2: 2 vCPU (200000/100000), 7987 MiB total, 2500 MiB current - 500 MiB inactive = 2000 MiB used -> 5987 MiB avail
+mkdir -p "$T_CG/v2"
+echo "200000 100000" > "$T_CG/v2/cpu.max"
+echo $((7987 * 1048576)) > "$T_CG/v2/memory.max"
+echo $((2500 * 1048576)) > "$T_CG/v2/memory.current"
+echo "inactive_file $((500 * 1048576))" > "$T_CG/v2/memory.stat"
+out=$(HQ_FAKE_OS=Linux HQ_CGROUP_ROOT="$T_CG/v2" HQ_FAKE_CORES=64 HQ_FAKE_LOAD1=0.2 \
+  HQ_FAKE_MEM_TOTAL_MB=128000 HQ_FAKE_MEM_AVAIL_MB=96000 HQ_FAKE_SWAP_TOTAL_MB=0 HQ_FAKE_SWAP_USED_MB=0 HQ_FAKE_DISK_FREE_MB=50000 \
+  bash "$SCRIPT" 1500 1 6 2>&1)
+python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["cores"] == 2 and d["mem_total_mb"] == 7987 and d["mem_avail_mb"] == 5987 and d["level"] == "GREEN", d
+' "$out" 2>/dev/null && ok "linux cgroup v2 clamps host 64c/128G to 2c/7987M" || bad "linux cgroup v2" "$out"
+
+# 7b. cgroup v1: 2 vCPU (200000/100000), 8000 MiB limit, 2000 MiB usage - 500 MiB total_inactive_file = 1500 MiB used -> 6500 MiB avail
+mkdir -p "$T_CG/v1/cpu" "$T_CG/v1/memory"
+echo "200000" > "$T_CG/v1/cpu/cpu.cfs_quota_us"
+echo "100000" > "$T_CG/v1/cpu/cpu.cfs_period_us"
+echo $((8000 * 1048576)) > "$T_CG/v1/memory/memory.limit_in_bytes"
+echo $((2000 * 1048576)) > "$T_CG/v1/memory/memory.usage_in_bytes"
+echo "total_inactive_file $((500 * 1048576))" > "$T_CG/v1/memory/memory.stat"
+out=$(HQ_FAKE_OS=Linux HQ_CGROUP_ROOT="$T_CG/v1" HQ_FAKE_CORES=32 HQ_FAKE_LOAD1=0.2 \
+  HQ_FAKE_MEM_TOTAL_MB=64000 HQ_FAKE_MEM_AVAIL_MB=48000 HQ_FAKE_SWAP_TOTAL_MB=0 HQ_FAKE_SWAP_USED_MB=0 HQ_FAKE_DISK_FREE_MB=50000 \
+  bash "$SCRIPT" 1500 1 6 2>&1)
+python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["cores"] == 2 and d["mem_total_mb"] == 8000 and d["mem_avail_mb"] == 6500 and d["level"] == "GREEN", d
+' "$out" 2>/dev/null && ok "linux cgroup v1 clamps host 32c/64G to 2c/8000M" || bad "linux cgroup v1" "$out"
+
+# 7c. cgroup v1 unlimited sentinel (9223372036854771712) does not override host mem_total
+echo "9223372036854771712" > "$T_CG/v1/memory/memory.limit_in_bytes"
+echo "-1" > "$T_CG/v1/cpu/cpu.cfs_quota_us"
+out=$(HQ_FAKE_OS=Linux HQ_CGROUP_ROOT="$T_CG/v1" HQ_FAKE_CORES=8 HQ_FAKE_LOAD1=0.5 \
+  HQ_FAKE_MEM_TOTAL_MB=16000 HQ_FAKE_MEM_AVAIL_MB=12000 HQ_FAKE_SWAP_TOTAL_MB=0 HQ_FAKE_SWAP_USED_MB=0 HQ_FAKE_DISK_FREE_MB=50000 \
+  bash "$SCRIPT" 1500 1 6 2>&1)
+python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["cores"] == 8 and d["mem_total_mb"] == 16000 and d["mem_avail_mb"] == 12000, d
+' "$out" 2>/dev/null && ok "linux cgroup v1 unlimited sentinel keeps host values" || bad "linux cgroup v1 sentinel" "$out"
+rm -rf "$T_CG"
+
 echo "----"
 echo "SUMMARY: $pass passed, $fail failed"
 [ $fail -eq 0 ]

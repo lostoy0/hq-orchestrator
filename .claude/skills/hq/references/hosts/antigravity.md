@@ -1,41 +1,92 @@
-# 宿主适配与辅助执行者：Antigravity（agy）
+# 宿主适配与辅助执行者：Antigravity（远程云端容器 / 本地 `agy` 与桌面端）
 
-`SKILL.md` 只引用抽象能力（spawn_worker、monitor 等）。本文件写这些能力在 Antigravity 里的具体做法。通道的通用规则见 `../runtimes.md`。
+`SKILL.md` 只引用抽象能力（spawn_worker、monitor 等）。本文件写这些能力在 Antigravity 里的具体做法。通道通用规则见 `../runtimes.md`，跨容器联邦并行协议见 `../federated-sessions.md`。
 
-## 1. 概述与核实状态
+## 1. 概述、双形态区分与探测方法
 
-Antigravity 在 hq 里有两种角色：
+Antigravity 在 hq 里有两种角色，作宿主时又必须严格区分**远程云端容器**与**本地桌面端/CLI**两种形态：
 
-- **宿主**（v0.19.0 起）：在 Antigravity CLI（命令 `agy`）或 Antigravity 桌面端的会话里运行 `/hq`。主会话用原生子代理工具 `invoke_subagent` 派活，子代理在隔离的 git worktree 里干活，完成后自动给主会话发消息。第 2–6 节写这种用法。
-- **辅助执行者**：别的宿主（Claude Code、Codex 等）按 `calibration.md` 规则 10 把需求明确的 T0–T2 任务（`max_tier` 为 T3/T4 时含到该档）交给它，经 W 通道（`scripts/cli-worker.sh --cli antigravity`）执行，产出由主宿主审核。第 7 节写这种用法。在 Antigravity 宿主上，`assist` 名单里的 `antigravity` 与主宿主相同，按规则 10 跳过（`assist_skip:antigravity:same_as_host`）。
+- **宿主**（v0.19.0 起）：
+  - **形态 A：Antigravity 远程云端容器（Remote Cloud / devbox）**——运行在受限 Linux 云端容器内（典型规格 `2 vCPU / 7.8 GiB RAM`，共享同一 Docker daemon），**无 B 通道**（不能把子会话派到独立 VM）、**无 `agy` CLI**（W 通道不可用）、`<subagent_workspace_modes>` 仅支持 `Workspace: "inherit"`（不支持 `branch`/`share`），单会话子 Agent 生命周期上限 **20**。突破单容器物理上限必须启用 **F 通道（联邦多会话，`../federated-sessions.md`）**，严禁靠单容器硬堆子 Agent。
+  - **形态 B：Antigravity 本地桌面端 / CLI（Local `agy`）**——运行在用户本机（macOS / Linux / Windows），支持 `Workspace="branch"`/`"share"` 自动建 worktree、支持本机 W 通道（`--cli antigravity`）、无本机能力缺口，同样可叠加 F 通道。
+- **辅助执行者**：别的宿主（Claude Code、Codex 等）按 `calibration.md` 规则 10 把需求明确的 T0–T2 任务（`max_tier` 为 T3/T4 时含到该档）交给本地 `agy`，经 W 通道（`scripts/cli-worker.sh --cli antigravity`）执行，产出由主宿主审核。第 7 节写这种用法。在 Antigravity 宿主上，`assist` 名单里的 `antigravity` 与主宿主相同，按规则 10 跳过（`assist_skip:antigravity:same_as_host`）。
 
-核实状态（2026-12-09，agy 1.5.27 + Antigravity 桌面端，macOS，付费账号）：
+### 1.1 双形态精确探测（第 1 步侦察必跑）
 
-- **已实机核实**：技能发现（项目 `.agents/skills`、个人 `~/.agents/skills` 和 `~/.gemini/config/skills`）；斜杠调用技能（`/hq <参数>`，带 `disable-model-invocation: true` 的阶段技能如 `/hq-plan` 也能用斜杠调用，只是不出现在模型看到的技能列表里）；会话里的工具名和参数（`invoke_subagent`、`define_subagent`、`manage_subagents`、`send_message`、`schedule`、`manage_task`、`swarm`）；`define_subagent`（同名重复定义报错 `already exists`）+ `invoke_subagent`（`flash_lite`/`flash`/`pro`、`Workspace="inherit"/"branch"/"share"`）；`branch` 与 `share` 均建标准 git worktree 且提交在主仓库直接可见；`send_message` 续发消息；`manage_subagents list/kill`（`kill` 删除 worktree 和 `subagent-*` 分支，保留 `git branch -f` 挂出的 `hq/<id>` 和 `transcript.jsonl`）；`schedule`（`TimerCondition="any"` 收到消息自动取消，`never` 可用 `manage_task kill` 取消）；`flash_lite`/`flash`/`pro` 的底层模型名及子代理逐轮 token 用量均可从 `transcript.jsonl` 读取。W 通道（含 `--new-project` 隔离、`--dangerously-skip-permissions`、`--mode auto`、付费多模型族）见第 7 节。
-- **待核实**：`Workspace="branch"` 是否会带走主会话未提交的改动；`define_subagent` 是否跨会话保留；交互会话里权限预设对子代理命令审批的细粒度影响；沙箱放行网络的 `--settings` 键名。
+**识别为 Antigravity 宿主**：工具列表里有 `invoke_subagent`、`define_subagent`、`manage_subagents`（Antigravity 独有），或存在 `/opt/antigravity/bin`、`agy-plugin-proxy`、`~/.gemini/antigravity-cli/`、`~/.gemini/antigravity/`。台账头部 `host: antigravity`。
 
-**识别特征**：工具列表里有 `invoke_subagent`、`define_subagent`、`manage_subagents`（这三个名字是 Antigravity 独有的）；或存在 `~/.gemini/antigravity-cli/`、`~/.gemini/antigravity/`。台账头部 `host: antigravity`。
+**区分形态 A（云端容器）vs 形态 B（本地）**：
+```bash
+uname -s
+[ -d /opt/antigravity/bin ] || command -v agy-plugin-proxy >/dev/null 2>&1 && echo "CLOUD_ENV=1" || echo "CLOUD_ENV=0"
+command -v agy >/dev/null 2>&1 && echo "HAS_AGY_CLI=1" || echo "HAS_AGY_CLI=0"
+nproc; free -g 2>/dev/null || true
+```
+
+| 特征 | 形态 A：远程云端容器（devbox） | 形态 B：本地桌面端 / CLI |
+|---|---|---|
+| 系统与环境标志 | `Linux` 容器；存在 `/opt/antigravity/bin` 或 `agy-plugin-proxy` | 用户本机（macOS / Linux / Windows） |
+| `agy` CLI（W 通道） | 无（`HAS_AGY_CLI=0`，W 不可用） | 有（或可设 `HQ_AGY_BIN`，W 可用） |
+| `invoke_subagent` 的 `Workspace` | `<subagent_workspace_modes>` 仅支持 `"inherit"`（必须手动 `git worktree add`） | 支持 `"inherit"`、`"branch"`、`"share"` |
+| 单会话子 Agent 上限与容器约束 | 典型 `2 vCPU / 7.8 GiB`、共享 Docker daemon、单会话上限 **20** | 受本机资源（`resources.sh`）约束 |
+| 本机能力缺口 | 有完整「本机专属线」（1Password、SSH、Stage 运维、真机/Xcode、浏览器登录） | 无（已在本机） |
+| 扩展并行通道 | **A（单容器 4–6 路）+ F（跨容器联邦并行）** | **A + W（按需）+ F（可选）** |
+
+### 1.2 为什么不与 Claude Code 混用 B 通道：能力矩阵与路由决策树
+
+| 维度 | Claude Code 云端（A+B+C+W） | Antigravity 远程云端容器（A+F+本机交接） | Antigravity 本地桌面/CLI（A+W+F） |
+|---|---|---|---|
+| 独立容器/VM 子会话（B 通道） | 有（`create_session` 自动派生独立容器） | **无**（所有 `invoke_subagent` 挤在同一容器内） | 无（本地进程） |
+| 子代理目录隔离 | A：`isolation="worktree"`；B：独立容器 | **手动 `git worktree add <repo 外路径>` + `Workspace="inherit"`** | `Workspace="branch"` / `"share"` 自动建 worktree |
+| W 通道（`cli-worker.sh`） | 可用（容器内有对应 CLI 时） | **不可用**（无 `agy` CLI） | 可用（`agy --new-project` + 自动清理） |
+| 直连用户电脑（C 通道） | 有（`_host` 挂载本机目录） | **无**（须走 `handoff_local_session` 本机专属线） | 不需要（已在本机） |
+| 单容器稳定并发 / 生命周期上限 | B 默认 ≤4（可调高），A 按 `resources.sh` | 纯代码/文档 **5–6 路**；重构建/Docker **4–5 路**；单会话上限 **20** | A 按 `resources.sh`；W 建议 ≤2（防 503） |
+| 突破单容器物理上限的方式 | 派更多 B 云端容器 | **启用 F 通道（`/hq --fed` / `/hq --pack`）**：1 HQ + N 独立容器外部会话 | 叠加 W 通道或 F 通道 |
+| 子代理模型选择规约 | 按 T0–T4 显式传 haiku/sonnet/opus + effort | **A 通道默认 `Model: "inherit"`**（仅用户显式要求时切档） | **A 通道默认 `Model: "inherit"`**；W 通道按 `agy models` 显式映射 |
+
+**Antigravity 路由决策树（按序命中即停）**：
+1. 任务需要 1Password / SSH / Stage 运维 / Xcode、iOS、Android、Windows、HarmonyOS 真机 / 本机交互浏览器登录，且当前是**形态 A（云端容器）** → 划入**本机专属线**，生成 `handoff_local_session` 交接提示词，不派给云端容器；
+2. 当前为**形态 A** 或已开启联邦模式（`/hq --fed` / `federated.enabled: true`），且无依赖可并行工作量超过单容器并发甜点（> 5 路）或接近 20 子 Agent 生命周期上限 → HQ 自己跑 1 批（4–6 路 A 通道），其余无交集批次用 **F 通道（`/hq --pack`）**成对下发给用户开启的独立容器外部会话；
+3. 当前为**形态 B（本地）** 且用户明确要求精确思考深度或使用特定付费模型族（如 `gemini-4-neon-xhigh`、`claude-opus-5-5-high`），且任务无需联网 → 走 **W 通道**（`--cli antigravity`）；
+4. 其余常规任务 → 走 **A 通道**（云端手动 `git worktree add` + `Workspace="inherit"`；本地 `Workspace="branch"`，默认 `Model="inherit"`）。
+
+### 1.3 核实状态
+
+- **形态 B（本地）已实机核实（2026-12-09，agy 1.5.27 + Antigravity 桌面端，macOS，付费账号）**：技能发现（`.agents/skills`、`~/.agents/skills`、`~/.gemini/config/skills`）；斜杠调用（`/hq` 及带 `disable-model-invocation: true` 的 `/hq-plan`）；`define_subagent`（同名重复定义报错 `already exists`）+ `invoke_subagent`（`inherit`/`flash_lite`/`flash`/`pro`、`Workspace="inherit"/"branch"/"share"`）；`send_message`；`manage_subagents list/kill`（`kill` 删除 worktree 和 `subagent-*` 分支，保留 `hq/<id>` 与 `transcript.jsonl`）；`schedule`/`manage_task`；子代理 `transcript.jsonl` 底层模型名与逐轮 token 读取；W 通道（含 `--new-project`、`be_cleanup`、`--dangerously-skip-permissions`、`--mode auto`、付费多模型族）。
+- **形态 A（远程云端 devbox）已实机核实（2026-12，Linux `2 vCPU / 7.8 GiB` 容器实践）**：仅支持 `Workspace: "inherit"`（需手动 `git worktree add`）、无 `agy` CLI、单会话子 Agent 生命周期上限 20、纯代码 5–6 路 / 重构建与 Docker 4–5 路甜点、`flock` 串行 Docker 集成测试与禁 `docker volume prune`、联邦多会话（F 通道）零冲突线性加速。
+
+---
 
 ## 2. 能力表
 
 | 能力 | 怎么做 | 不支持时的降级 |
 |---|---|---|
-| spawn_worker | A（原生子代理）：本会话第一次派发前用 `define_subagent` 定义两个类型（每个会话定义一次即可；同名重复调用会报 `already exists` 错误，会话恢复后容忍该错误或直接调用即可）：`hq-worker`（`EnableWriteTools=true`，改代码、跑命令）和 `hq-reader`（`EnableWriteTools=false`，只读调研）；`SystemPrompt` 写“按任务说明工作，只在当前工作目录内读写，完成后按说明里的交付格式回复”，两者都不开 `EnableSubagentTools`（子代理不再派子代理）。然后 `invoke_subagent(TypeName, Role="<2–5 个词的岗位名>", Model=<第 3 节>, Workspace=<见下>, Prompt=<完整任务说明>)`，立即返回子代理的 `conversationId` 和 `logAbsoluteUri`。**改代码的任务必须 `Workspace="branch"`**（实测：桌面端在 `~/.gemini/antigravity/worktrees/<主会话 id>/`、CLI 在 `~/.gemini/antigravity-cli/worktrees/<主会话 id>/` 下建同一仓库的 git worktree，分支名自动生成，如 `subagent-<Role>-<TypeName>-<随机串>`；`Workspace="share"` 同样创建共享主仓库 `.git` 的 worktree）；只读任务用默认 `inherit`。W：`cli-worker.sh start --cli antigravity --model <m> ...`，是宿主自己的 CLI，不需要 `worker_clis` 授权 | 没有 `invoke_subagent` 时用 W；没有 shell 时降级模式（主会话串行亲自做，channel 记 `main`） |
-| monitor | A：子代理完成或卡住时自动给主会话发消息，**不要轮询**；需要总览时 `manage_subagents(Action="list")` 看每个子代理的 `conversationId`、`transcript` 路径和状态。W：`cli-worker.sh status --id <id>` / `list` | 等完成消息 |
-| message_worker | A：`send_message(Recipient=<conversationId>, Message=...)`，用于回答 CHECKPOINT、纠偏；同一任务的后续工作发给原子代理，不另派新的 | W 无回信通道：`stop` 后带补充信息重新 `start` |
-| stop_worker | A：`manage_subagents(Action="kill", ConversationIds=[...])`。**kill 会同时删掉它的 branch/share 工作区和自动生成的 `subagent-*` 分支**（但保留已挂出的 `hq/<id>` 和 `transcript.jsonl`）：务必先把要留的提交挂到 `hq/<id>` 分支上（见第 4 节“归并”），再 kill。W：`cli-worker.sh stop --id <id>` | 等它自然结束，不合并其结果 |
-| worker_usage | A：已实测可取。`invoke_subagent` 返回的 `logAbsoluteUri`（或 `manage_subagents(Action="list")` 返回的 `transcript`）指向子代理的 `transcript.jsonl`（`kill` 后仍保留）；累加其中 `type == "PLANNER_RESPONSE"` 行的 `input_tokens + output_tokens`（`input_tokens` 已不含 `cache_read_tokens`），不给费用（`cost_usd` 填 null），`flags` 记 `billing:gemini`。拿不到再填 null，不估算。主会话 `stream-json` 的 `result.usage` 不含子代理用量。W：`cli-worker.sh usage --id <id>`（tokens = input + output，不给费用）。剩余配额用 `agy usage` 看 | 填 null |
-| schedule_checkin | `schedule(DurationSeconds=N, Prompt="HQ 巡检：读取 .hq/LEDGER.md，检查 RUNNING 任务", TimerCondition="any")`：有消息到达就提前取消；不要用 shell 的 sleep 计时。取消用 `manage_task` | A 有完成消息，一般不需要 |
-| remote_workers | 不用。agy 有 `--remote-agent`，但 hq 未适配 | 只用本地 A 或 W |
-| concurrency_limit | 默认 3。服务端容量不足时报 `UNAVAILABLE (code 503)`（W 实测多个同时跑更容易遇到），遇到后本批降到 2，`throttle_events` 计一次 | — |
+| spawn_worker | **A（原生子代理）**：本会话首次派发前用 `define_subagent` 定义 `hq-worker`（`EnableWriteTools=true`）与 `hq-reader`（`EnableWriteTools=false`），两者都不开 `EnableSubagentTools`；同名重复定义会报 `already exists`，恢复会话时容忍并直接复用。`invoke_subagent(TypeName, Role="<2–5 词岗位名>", Model=<见第 3 节，默认 "inherit">, Workspace=<见下>, Prompt=<完整任务说明>)`。<br>• **形态 A（远程云端）**：`<subagent_workspace_modes>` 仅支持 `Workspace="inherit"`。改代码任务必须先由主会话执行 `git worktree add /tmp/hq-wt-<id> -b hq/<id>`（放仓库外避免污染主工作区），并在 Prompt 中写明该绝对路径与“禁止触碰主工作区”，再以 `Workspace="inherit"` 派发；交付合并后主会话 `git worktree remove /tmp/hq-wt-<id>`。<br>• **形态 B（本地）**：改代码用 `Workspace="branch"`（桌面端在 `~/.gemini/antigravity/worktrees/<主会话id>/`、CLI 在 `~/.gemini/antigravity-cli/worktrees/<主会话id>/` 建标准 git worktree，`Workspace="share"` 同样建共享 `.git` 的 worktree）；只读任务用 `inherit`。<br>**W（仅形态 B 本地）**：`cli-worker.sh start --cli antigravity --model <m> ...`，宿主自有 CLI，无需 `worker_clis` 授权。<br>**F（跨容器联邦，形态 A 首选扩展）**：见 `../federated-sessions.md`，用 `/hq --pack [N]` 输出成对启动包。 | 无 `invoke_subagent` 时本地用 W、云端用降级模式（`channel: main`） |
+| monitor | A：子代理完成或卡住时自动给主会话发消息，**不要轮询**；总览用 `manage_subagents(Action="list")` 看 `conversationId`、`transcript` 路径与状态。W：`cli-worker.sh status --id <id>` / `list`。F：等用户粘贴 `【HQ 同步汇报卡片】` 并 `git fetch` 审计。 | 等完成消息 |
+| message_worker | A：`send_message(Recipient=<conversationId>, Message=...)`，用于回答 CHECKPOINT、纠偏与续做。W / F：无直接进程内回信通道（W 停后重派；F 由用户在外部会话交互或贴卡）。 | 重新派发 |
+| stop_worker | A：`manage_subagents(Action="kill", ConversationIds=[...])`。形态 B 中 **kill 会同时删掉 branch/share 工作区和自动生成的 `subagent-*` 分支**（保留已挂出的 `hq/<id>` 和 `transcript.jsonl`），务必先 `git branch -f hq/<id> <子代理分支>` 再 kill；形态 A 中 kill 后由主会话手动 `git worktree remove`。W：`cli-worker.sh stop --id <id>`。F：用户粘贴 `【HQ 释放锁报备】` 或 `/hq --unlock <id>`。 | 等自然结束不合入 |
+| worker_usage | A：从 `invoke_subagent` 返回的 `logAbsoluteUri`（或 `manage_subagents(Action="list")` 返回的 `transcript`）读 `transcript.jsonl`（`kill` 后仍保留），累加 `type == "PLANNER_RESPONSE"` 行的 `input_tokens + output_tokens`（`input_tokens` 已不含 `cache_read_tokens`）；`cost_usd` 填 null，`flags` 记 `billing:gemini`（默认未切档另记 `model:inherit`）；拿不到再填 null。W：`cli-worker.sh usage --id <id>`。剩余配额本地可用 `agy usage` 看。 | 填 null |
+| schedule_checkin | `schedule(DurationSeconds=N, Prompt="HQ 巡检：读取 .hq/LEDGER.md，检查 RUNNING 任务", TimerCondition="any")`：有消息到达提前取消；不要用 shell 的 sleep 计时。取消用 `manage_task`。 | A 有完成消息，一般不需要 |
+| remote_workers | **不用 B 通道**（Antigravity 无独立容器派生工具；`agy --remote-agent` 未适配）。需要突破单容器上限时一律走 **F 通道（联邦外部会话，`../federated-sessions.md`）**。 | 只用单容器 A（或本地 W） |
+| concurrency_limit | **形态 A（远程云端容器，按 `resources.sh` cgroup 读数 / `nproc` 与 `free -g` 自适应；典型 `2 vCPU / 7.8 GiB`）**：<br>• 纯代码 / 文档 / 静态检查 / 轻构建：**5–6 路**稳定并行；<br>• 含 Next.js / Playwright / PG+Redis+ClickHouse 容器的重型任务：**4–5 路**最稳；<br>• **三条保护铁律**：① Docker 集成测试必须经 `flock`（如 `flock /tmp/hq-docker-it.lock <命令>`）串行容器防 OOM；② **严禁 `docker volume prune`**（同容器共享 Docker daemon，会误删其他并行任务数据卷）；③ 单会话子 Agent 生命周期上限 **20**，必须为**独立只读安全/质量审查员**预留槽位，接近上限前执行 `/hq --handoff` 换新 HQ 接班。<br>**形态 B（本地）**：按 `resources.sh`；W 通道并发 ≤2（服务端忙报 503 时降并发并计 `throttle_events`）。 | 降并发排队，不降档 |
 
-**不用 `swarm` 工具**：它是预览功能，按工具说明只在用户输入 `/swarm` 或已有 swarm 时才能用，所有成员共享一块公开的留言板、配额消耗大；hq 的派发、审核、归并流程用 `invoke_subagent` 就够了。用户自己开了 swarm 时，hq 不接管它。
+**不用 `swarm` 工具**：它是预览功能，按工具说明只在用户输入 `/swarm` 或已有 swarm 时才能用，所有成员共享公开留言板且配额消耗大；hq 的编排用 `invoke_subagent` + 联邦 F 通道即可。用户自己开了 swarm 时，hq 不接管它。
 
-## 3. 档位映射 T0–T4 →（模型, 思考深度）
+---
 
-A 通道的 `invoke_subagent` 只能选四档模型，**不能逐任务指定思考深度**（子代理沿用各自模型的默认深度）。实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应的底层模型为：`flash_lite` → `gemini-3.5-flash-lite`、`flash` → `gemini-4-hydrogen-tiered-high`、`pro` → `gemini-4-hydrogen-tiered-xhigh`。
+## 3. 模型选择规约与档位映射
 
-| 档位 | A：`invoke_subagent` 的 `Model` | 需要精确深度或换模型族时走 W（`--cli antigravity --model`） |
+### 3.1 A 通道最高优先级规约（工具原生约束）
+
+> **重要**：Antigravity 的 `invoke_subagent` 工具规约明确要求——**`Model` 参数默认必须使用 `"inherit"`，不得擅自切换模型档位**。
+> - **默认行为**：无论 T0–T4，只要用户未明确要求切换模型/档位，A 通道一律传 `Model="inherit"`（沿用主会话模型），并在 task 记录的 `flags` 写入 `model:inherit`（便于复盘区分，不与显式分档数据混淆）。
+> - **显式切换条件**：**仅当用户明确要求按档位切换模型（或点名使用 `flash_lite` / `flash` / `pro`）时**，才按下方 A 通道列显式传入枚举值。
+
+### 3.2 显式映射表（用户明确要求分档或走本地 W 通道时）
+
+A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应的底层模型为：`flash_lite` → `gemini-3.5-flash-lite`、`flash` → `gemini-4-hydrogen-tiered-high`、`pro` → `gemini-4-hydrogen-tiered-xhigh`（不能逐任务指定思考深度）。
+
+| 档位 | A：`invoke_subagent` 的 `Model`（**默认 `"inherit"`；仅用户显式要求分档时用下值**） | 本地形态需要精确深度或换模型族时走 W（`--cli antigravity --model`） |
 |---|---|---|
 | T0 | `flash_lite` | `gemini-4-hydrogen-low`（或 `gemini-4-carbon-low`） |
 | T1 | `flash` | `gemini-4-hydrogen-low`（或 `gemini-4-carbon-medium`） |
@@ -43,45 +94,52 @@ A 通道的 `invoke_subagent` 只能选四档模型，**不能逐任务指定思
 | T3 | `pro` | `gemini-4-hydrogen-high`（或付费账号的 `gemini-4-neon-high` / `claude-opus-5-5-medium`） |
 | T4 | `pro` | `gemini-4-hydrogen-xhigh`（或付费账号的 `gemini-4-neon-xhigh` / `claude-opus-5-5-high`） |
 
-- `inherit`（沿用主会话的模型）是工具默认值；hq 按档位显式填，不用 `inherit`，免得所有档位都跑成主会话的模型。
-- A 通道 T3 与 T4 都是 `pro`，**从 T3“升一档”到 T4 在 A 里不会更强**：T3 失败要升档时改走 W，用 `gemini-4-hydrogen-xhigh` 或付费账号中更强的模型（如 `gemini-4-neon-xhigh`、`claude-opus-5-5-high`；W 的沙箱不能写 `.git`、不联网，见第 7 节；需要联网或要自己提交的任务不适合）；W 也不合适时按 `calibration.md` 规则 5 的“升档无效”处理，由主会话亲自接手。
-- W 列的模型名以本机 `agy models` 为准（随账号和版本变化：基础账号可能只列 `gemini-4-hydrogen-*` 四档，付费账号可列出 20 个左右模型，涵盖 `gemini-4-neon-*`、`gemini-4-carbon-*`、`gemini-4-hydrogen-*`、`gemini-pro-orchestrator*`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*`）。首次在本宿主运行时把实际用的映射写进 PLAYBOOK“选档偏好”（注明宿主 antigravity）。
-- `gemini-pro-orchestrator*` 不支持 `--effort`（后端会自动跳过并记入 notes）；另注意若本机启用了含 Perl 负向前瞻正则（如 `(?!`）的第三方 MCP 工具（实测如某些 Cloudflare MCP 工具），`gemini-4-neon-*` 构筑工具箱时可能报 Go 正则校验失败（退出码 3），此时改用 `hydrogen`/`carbon`/`claude-*`。
-- `max` 只在用户明确要求时使用（`SKILL.md` 红线第 7 条）。
+- 显式分档模式下 A 通道 T3 与 T4 都是 `pro`（升档无效）：形态 B（本地）需要更强且无需联网时可改走 W 通道的 `gemini-4-hydrogen-xhigh` / 付费强模型；形态 A（云端无 W）按 `calibration.md` 规则 5 的“升档无效”处理，由主会话接手或拆小。
+- 本地 W 列的模型名以本机 `agy models` 为准（基础账号可能只列 `gemini-4-hydrogen-*` 四档，付费账号可列出 20 个左右模型，涵盖 `gemini-4-neon-*`、`gemini-4-carbon-*`、`gemini-4-hydrogen-*`、`gemini-pro-orchestrator*`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*`）。
+- `gemini-pro-orchestrator*` 不支持 `--effort`（后端自动跳过并记入 notes）；若本机启用了含 Perl 负向前瞻正则（如 `(?!`）的第三方 MCP 工具（实测如某些 Cloudflare MCP 工具），`gemini-4-neon-*` 构筑工具箱时可能报 Go 正则校验失败（退出码 3），此时改用 `hydrogen`/`carbon`/`claude-*`。
+- `max` 只在用户明确要求时使用（`SKILL.md` 铁律第 7 条）。
+
+---
 
 ## 4. 安装与调用
 
-- **安装**：`./install.sh --host antigravity`（个人范围装到 `~/.agents/skills`，和 Codex 共用；`--scope project` 装到 `<项目>/.agents/skills`）。`./install.sh --host auto` 会同时检测 `agy` 命令、`~/.gemini/antigravity-cli` 和桌面端 `~/.gemini/antigravity`。已用 `--host codex` 装过的，Antigravity 也能读到，不必重复安装。也可以手动复制到 `~/.gemini/config/skills/`（Antigravity 专属的个人目录，实测能读到）。
-- **调用**：在 agy 或桌面端会话里输入 `/hq <目标>`、`/hq --stay`、`/hq-retro`；阶段技能同样用斜杠调用（`/hq-plan` 等）。也可以说“司令部模式”，让模型自己选中 hq。非交互运行：`agy -p "/hq <目标>"`（打印模式会一直等到子代理都交付才返回）。
-- **找脚本**：先读 `~/.hq/skill-path`；没有就 `find ~/.agents/skills ~/.gemini/config/skills .agents/skills -path '*hq/scripts/resources.sh' 2>/dev/null | head -1`。
-- **worktree**：A 的 branch/share 工作区在仓库外（桌面端 `~/.gemini/antigravity/worktrees/`，CLI `~/.gemini/antigravity-cli/worktrees/`），不需要 git 忽略；W 的 `.hq/worktrees/` 按 `SKILL.md` 第 6 步确认已被忽略。
-- **归并**：子代理交付后，主会话在自己的工作目录里 `git branch -f hq/<id> <子代理分支>`（子代理分支名从 `git worktree list` 或子代理回复里取），之后按 `hq/<id>` 审核、合入，台账照常记 `hq/<id>`。合入后 `manage_subagents kill` 会自动删除工作区目录和自动生成的 `subagent-*` 分支（保留 `hq/<id>` 和 `transcript.jsonl`）；必要时补跑 `git worktree prune`。
-- **首次运行**：确认 `define_subagent` 和 `invoke_subagent` 可用；把第 3 节映射写进 PLAYBOOK“选档偏好”。
+- **安装**：`./install.sh --host antigravity`（个人范围装到 `~/.agents/skills`，和 Codex 共用；`--scope project` 装到 `<项目>/.agents/skills`）。`./install.sh --host auto` 会同时检测 `agy` 命令、`~/.gemini/antigravity-cli` 和桌面端 `~/.gemini/antigravity`。云端容器项目建议同时保留项目内副本（如 `.agents/skills/` 或 `.claude/skills/`）随仓库拉取即可生效。
+- **调用**：在云端、桌面端或 `agy` 会话里输入 `/hq <目标>`、`/hq --stay`、`/hq --stay --fed`（联邦常驻）、`/hq --pack [N]`、`/hq --lock`、`/hq --sync`、`/hq --unlock <id>`、`/hq --handoff`、`/hq-retro`、`/hq-plan` 等；也可以直接说中文短句（“进入联邦司令部模式”“打包 3 组启动包”“生成接班提示词”）或粘贴三张协议卡片。非交互运行（仅本地）：`agy -p "/hq <目标>"`。
+- **找脚本**：先读 `~/.hq/skill-path`；没有就 `find ~/.agents/skills ~/.gemini/config/skills .agents/skills .claude/skills -path '*hq/scripts/resources.sh' 2>/dev/null | head -1`。
+- **worktree 与归并**：
+  - **形态 A（远程云端）**：主会话用 `git worktree add /tmp/hq-wt-<id> -b hq/<id>` 在仓库外创建工作树；子代理交付后直接在主仓库按 `hq/<id>` 审核归并，完成后 `git worktree remove /tmp/hq-wt-<id>` 并删临时分支。
+  - **形态 B（本地）**：A 的 `branch`/`share` 工作区在仓库外（桌面端 `~/.gemini/antigravity/worktrees/`，CLI `~/.gemini/antigravity-cli/worktrees/`），无需 git 忽略；交付后先 `git branch -f hq/<id> <子代理分支>` 再审核归并，合入后 `manage_subagents kill` 会自动删除工作区目录和 `subagent-*` 分支（保留 `hq/<id>` 和 `transcript.jsonl`）；W 的 `.hq/worktrees/` 按 `SKILL.md` 第 6 步确认已忽略。
+- **首次运行**：先跑第 1.1 节形态探测确定是云端容器还是本地；确认 `define_subagent` / `invoke_subagent` 可用；按需在 `.hq/PLAYBOOK.md` 开启 `federated.enabled: true` 并登记 `convergent_files`。
+
+---
 
 ## 5. 已知限制与待核实项
 
-1. A 通道不能逐任务指定思考深度，T3 和 T4 相同（第 3 节）。
-2. `flash_lite`/`flash`/`pro` 的底层模型已通过 `transcript.jsonl` 核实（见第 3 节），但价格按 Google 账号配额计、`cost_usd` 为 null；台账“模型/深度”列写 `flash_lite`/`flash`/`pro` 原值（`metrics.py --export-anon` 已保留这三个精确值），复盘时按原值分组。
-3. A 通道子代理 token 用量需读取各自 `transcript.jsonl` 的 `PLANNER_RESPONSE` 行累加（见第 2 节 `worker_usage`），无费用字段。
-4. branch 工作区从主会话当前的提交建立；主会话未提交的改动会不会带过去，待核实。派发前先提交基线（SKILL.md 本来就要求子任务基于已提交的基线）。
-5. 同名重复调用 `define_subagent` 会报错 `agent "<name>" already exists`（已实测）；跨会话是否保留待核实，新会话首次派发时定义一次，会话恢复遇到 `already exists` 时直接复用。
-6. 交互会话里子代理跑命令是否要逐条审批，取决于用户的权限预设（`~/.gemini/config/config.json` 的 `permissionPreset`、`autoExecutionPolicy`），实测打印模式下 `git commit` 不需审批。
+1. **单容器物理上限与 20 生命周期上限（形态 A 云端）**：不能派生独立云端 VM，单会话最多创建 20 个子 Agent；大批量并行必须走 F 通道，且接近 20 上限前用 `/hq --handoff` 换新 HQ 接班。
+2. **A 通道模型规约**：默认必须 `Model="inherit"`，不可私自改档；即使在用户显式要求分档时，A 通道也不能逐任务指定思考深度（T3/T4 均为 `pro`）。
+3. **A 通道费用缺失**：`transcript.jsonl` 可准确读取子代理 token（`input_tokens + output_tokens`，不含 `cache_read_tokens`），但无费用字段（`cost_usd` 为 null）。`metrics.py --export-anon` 已保留 `flash_lite`/`flash`/`pro` 及 `channel: "F"`。
+4. **同名 `define_subagent`**：重复调用会报错 `agent "<name>" already exists`（已实测）；跨会话是否保留待核实，恢复会话遇到 `already exists` 时直接复用即可。
+5. **待核实**：本地 `Workspace="branch"` 是否会带走主会话未提交改动（派发前先提交基线）；交互会话权限预设对子代理命令审批的细粒度影响；W 通道沙箱放行网络的 `--settings` 键名。
+
+---
 
 ## 6. 能力缺口补救
 
-协议见 `../blockers.md`。agy 在用户电脑上运行，没有“用户电脑”类缺口。
+协议见 `../blockers.md`。按形态区分：
 
-| 抽象能力 | Antigravity |
-|---|---|
-| request_env_change | 无自助审批工具。主会话和 A 子代理默认不在沙箱里（实测）；用户开了终端沙箱（`config.json` 的 `enableTerminalSandbox`、启动参数 `--sandbox`）时命令不联网、不能写 `.git`，告诉用户本次关掉沙箱或改用不带 `--sandbox` 的会话；或 handoff_local_session |
-| request_credential | 无表单。请用户在启动 agy 的终端里设成环境变量，不贴进聊天 |
-| attach_local_machine | 不需要：已在本机 |
-| handoff_local_session | 按 `../handoff-template.md` 生成，交给本机其他会话，或请用户换环境 |
-| request_purchase | 只说明，不代买；配额不够时告诉用户 `agy usage` 查看剩余额度 |
+| 抽象能力 | 形态 A：Antigravity 远程云端容器（devbox） | 形态 B：Antigravity 本地桌面端 / CLI |
+|---|---|---|
+| request_env_change | 无自助审批工具；容器受限或无法拉取外部服务时告知用户或在容器外解决，否则走 `handoff_local_session` | 无自助审批工具；默认不在沙箱里，若开了 `--sandbox` / `enableTerminalSandbox`（不联网、不能写 `.git`），请用户关掉沙箱或换非沙箱会话 |
+| request_credential | 无安全表单；绝不让用户在聊天里贴密钥，需要本机 1Password / SSH / 私钥的任务划入**本机专属线** | 无表单；请用户在终端环境变量或本机密钥管理器里配置，不贴进聊天 |
+| attach_local_machine | **不支持**（无类似 Claude Code `_host` 能力）：凡依赖本机环境的任务自动划入**本机专属线**，走 `handoff_local_session` | 不需要：已在本机 |
+| handoff_local_session | **核心补救路径**：按 `../handoff-template.md` 第 1 节生成本地交接提示词，记入台账 `needs_local`。**典型本机专属线清单**：1Password、SSH 跳板与 Stage/Prod 运维、Xcode / iOS / Android / Windows / HarmonyOS 真机与签名构建、需要本机交互登录态的浏览器操作 | 按 `../handoff-template.md` 第 1 节交给本机其他有浏览器/设备的会话 |
+| request_purchase | 只说明，不代买 | 只说明，不代买；配额不够用 `agy usage` 查看 |
 
-**权限被拒时**：把被拒的命令原文告诉用户，请用户在会话里批准，或调整权限预设；不建议 `--dangerously-skip-permissions`，除非用户明确授权。
+**权限被拒时**：把被拒的命令原文告诉用户，请用户在会话里批准或调整权限预设；不建议 `--dangerously-skip-permissions`，除非用户明确授权。
 
-## 7. 作为辅助执行者（W 通道）
+---
+
+## 7. 作为辅助执行者（W 通道，仅本地有 `agy` CLI 时可用）
 
 ### 7.1 能力（作为 W worker）
 
@@ -97,7 +155,7 @@ A 通道的 `invoke_subagent` 只能选四档模型，**不能逐任务指定思
 | 记录 | `--label antigravity`；task 记录 `assist: antigravity`，model 写 `antigravity:<模型名>` |
 | 失败 | 服务端容量不足时报 `UNAVAILABLE (code 503)`、退出码 3（实测多个 worker 同时跑更容易遇到）；按“辅助不可用”处理，`flags` 记 `assist_unavailable:rate_limited`。并发不要超过 2 |
 
-### 7.2 档位映射（W 通道：辅助执行者，或宿主上需要精确思考深度时）
+### 7.2 档位映射（W 通道：辅助执行者，或本地宿主需要精确思考深度时）
 
 模型名以本机 `agy models` 的输出为准（随账号和版本变化），写进 PLAYBOOK `assist.profiles.antigravity.models`。基础账号可能只列 `gemini-4-hydrogen-{low,medium,high,xhigh}`；付费账号可列出多个模型族（如 `gemini-4-hydrogen-*`、`gemini-4-carbon-*`、`gemini-4-neon-*`、`gemini-pro-orchestrator*`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*`），可按需要组合到各档。以下为基础默认示例：
 
@@ -136,7 +194,7 @@ assist:
 
 - 不需要 `env_file`：agy 用本机已登录的 Google 账号。
 - 作为辅助执行者不需要在 `worker_clis` 里列出（`worker_clis` 只管辅助之外的跨厂商 worker）。
-- 云端会话：容器里通常没有 agy 和登录态，主会话把 antigravity 从本次名单去掉，任务留给主宿主。
+- 云端会话：容器里通常没有 `agy` 和登录态，主会话把 `antigravity` 从本次名单去掉，任务留给主宿主或 F 通道。
 
 ### 7.4 待核实（W 通道）
 

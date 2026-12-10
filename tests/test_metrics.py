@@ -295,6 +295,8 @@ class MetricsTest(unittest.TestCase):
                     "channel": "A", "model": "production-secret"},
                    {"type": "task", "run_id": "20260105-a", "task_id": "t6", "host": "antigravity", "tier": "T1",
                     "channel": "A", "model": "pro_internal_token"},
+                   {"type": "task", "run_id": "20260105-a", "task_id": "t7", "host": "antigravity", "tier": "T2",
+                    "channel": "F", "model": "flash"},
                    {"type": "run", "run_id": "20260105-b", "host": "made-up-host", "tasks": 0}]
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "s.jsonl"), "w") as fh:
@@ -306,8 +308,10 @@ class MetricsTest(unittest.TestCase):
             self.assertEqual(run_hosts, ["antigravity", "other"])
             task_models = [x["model"] for x in recs if x["type"] == "task"]
             self.assertEqual(task_models, [
-                "flash_lite", "flash", "pro", "antigravity:gemini-4-neon-low", "other", "other"
+                "flash_lite", "flash", "pro", "antigravity:gemini-4-neon-low", "other", "other", "flash"
             ])
+            channels = [x["channel"] for x in recs if x["type"] == "task"]
+            self.assertEqual(channels[-1], "F")
 
     def test_raw_requires_export(self):
         self.assertNotEqual(run(FIX, "--raw").returncode, 0)

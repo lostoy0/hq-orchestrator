@@ -54,6 +54,10 @@ Other ways to install (in-project copies, cloud sessions, manual copying and mor
 |---|---|
 | `/hq <goal>` | Coordinate one goal (one batch) |
 | `/hq --stay [goal]` | Standing mode: this session keeps coordinating batch after batch until you say "exit standing mode" |
+| `/hq --fed` (e.g. `/hq --stay --fed`) | Federated multi-session mode (Channel F): global write-locks, paired startup packs (prompt + copy-ready check-in card), and automatic relay on sync |
+| `/hq --pack [N]` | DAG & write-lock analysis only; emits `N` disjoint external-session startup packs + single/combined check-in cards |
+| `/hq --lock` / `/hq --sync` / `/hq --unlock <id>` | Register write-locks (`【HQ 开工报备】`), audit & auto-relay on completion (`【HQ 同步汇报卡片】`), or release aborted locks (`【HQ 释放锁报备】`) |
+| `/hq --handoff` | Update handoff doc and emit a zero-loss takeover prompt carrying active external locks & federated rules for a new HQ session |
 | `/hq --backlog R1` | Execute one release from the backlog `/hq-plan` produced |
 | `/hq --update` | Upgrade hq in this project and your personal directory to the latest release and check for duplicate installs (for a plugin install it tells you how to update in `/plugin`) |
 | `/hq --assist codex <goal>` | Hand low- and mid-difficulty tasks to an assist worker for this run |
@@ -717,7 +721,7 @@ Entirely voluntary, never uploaded automatically:
 | Cursor | `hosts/generic.md` | Basic support: skill directories registered from the official docs, **not run on a real machine**; with a shell, use the W channel, otherwise **degraded mode** (the main session executes serially itself with the same plan, ledger and quality gates). Native sub-agent adapters are planned in `docs/design-more-hosts.md` |
 | Other tools that support SKILL.md | `hosts/generic.md` | Same as above; installable with `npx skills add` |
 | Kimi (assist worker, not a host) | `hosts/kimi.md` | Takes T0–T2 tasks (up to T3/T4 when `max_tier` says so) over the W channel; the native Kimi Code CLI (`--cli kimi`) behavior is verified on a real machine (kimi 2.7.3), Kimi models still need an account with a subscription to confirm; the claude CLI route is compiled from public docs, not run on a real machine |
-| **Antigravity (`agy` CLI, desktop)** | `hosts/antigravity.md` sections 2–6 | Native host (from v0.19.0): `invoke_subagent` picks `flash_lite`/`flash`/`pro` by tier, and code tasks run in their own git worktree; effort can't be set per task (T3 and T4 are the same; when more is needed, use `xhigh` or stronger paid models over the W channel); skill discovery, slash invocation, subagent dispatch/messaging/kill, schedule and `transcript.jsonl` token usage verified on a real machine (agy 1.5.27 + desktop) |
+| **Antigravity (Remote Cloud devbox / local `agy` & desktop)** | `hosts/antigravity.md` sections 2–6 | Native host (from v0.19.0) with two explicit morphologies: **Remote Cloud devbox** (`Workspace: "inherit"` + manual external `git worktree add`, 4–6 in-container subagents with `flock` for Docker IT, no W/B channel, scales across containers via **Channel F** federated multi-session `/hq --stay --fed`) and **Local desktop/CLI** (`Workspace="branch"/"share"`, local W channel `--new-project`, `transcript.jsonl` token usage); A channel defaults to `Model: "inherit"` unless the user explicitly asks to switch tiers |
 | Antigravity as an assist worker | `hosts/antigravity.md` section 7 | On another host, takes T0–T2 tasks (up to T3/T4 when `max_tier` says so) over the W channel (`--cli antigravity`, command `agy --new-project`); run on a real machine (agy 1.5.27, including paid multi-model families) |
 
 ## Design highlights
@@ -758,12 +762,13 @@ Stage skills
   skills/hq-launch/                      launch check: 46-item checklist, verdict, drafted launch materials
 
 Reference docs (skills/hq/references/)
-  runtimes.md                            abstract capabilities, general rules for dispatch channels (A/B/C/D/W) and host index
+  runtimes.md                            abstract capabilities, general rules for dispatch channels (A/B/C/D/W/F) and host index
+  federated-sessions.md                  Channel F (federated multi-session): global write-lock matrix, convergent shared files, external self-closed-loop SOP, 3 protocol cards & auto-relay
   scale-out.md                           large batches: shard by workload, shared tools and ownership, straggler re-split, layered verification, group merges; deferred features and their triggers
   hosts/*.md                             per-host capability table, tier mapping, install/invocation, open items; kimi.md is an assist worker; antigravity.md covers both host and assist worker
   brief-template.md                      task brief template for sub-sessions (with verification level and checkpoints) and delivery format (with BLOCKERS)
   blockers.md                            capability-gap protocol: kinds, remedies, principles, preflight, how to tell the user
-  handoff-template.md                    local-session handoff prompt template (with purchase and anti-scraping rules)
+  handoff-template.md                    local-session handoff prompt template & new HQ takeover template (/hq --handoff)
   metrics-schema.md                      run-data format (JSONL, v1) and usage definitions
   playbook-template.md                   template for the project playbook .hq/PLAYBOOK.md (including authorization settings)
   roles/*.md                             role cards (product, design, architecture, engineering, QA, security, research, ops, legal, growth, business)
@@ -771,7 +776,8 @@ Reference docs (skills/hq/references/)
   backlog-schema.md                      format of the backlog.json plan
 
 Scripts (skills/hq/scripts/)
-  resources.sh                           resource probing (Linux/cgroup/macOS); outputs how many more local tasks can be started
+  resources.sh                           resource probing (Linux cgroup v1/v2 & macOS); outputs how many more local tasks can be started
+  federated-locks.py                     Channel F validator (zero deps): zero-overlap write-lock check, convergent file ownership, git diff audit, lock table & check-in card rendering
   cli-worker.sh, backends/*.sh           W channel: runs each CLI in the background in a separate git worktree; one backend file per CLI
   assist-config.py                       assist worker settings: reads the codex model catalog, suggests tiers, writes user or project settings, validates
   metrics.py                             summarizes run data into a metrics report (read-only); --export-anon exports a whitelisted anonymized copy

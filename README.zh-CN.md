@@ -54,6 +54,10 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.19.1/ins
 |---|---|
 | `/hq <目标>` | 统筹完成一个目标（一批） |
 | `/hq --stay [目标]` | 常驻模式：本会话一批接一批地统筹，直到你说“退出常驻” |
+| `/hq --fed`（如 `/hq --stay --fed`） | 联邦多会话常驻模式（F 通道）：开启全局写锁、成对启动包（提示词 + 可 1 秒复制的开工报备）与收口自动接力 |
+| `/hq --pack [N]` | 只做 DAG 依赖与写锁校验，输出 `N` 组零冲突外部会话成对启动包（含单项/多批组合开工报备） |
+| `/hq --lock` / `/hq --sync` / `/hq --unlock <id>` | 登记外部写锁（自动识别 `【HQ 开工报备】`）、拉取零越界审计并自动接力（`【HQ 同步汇报卡片】`）、异常释锁（`【HQ 释放锁报备】`） |
+| `/hq --handoff` | 更新交接手册并输出含最新活跃外部锁与完整规约的新 HQ 一键接班提示词 |
 | `/hq --backlog R1` | 按 `/hq-plan` 产出的计划清单执行一个版本 |
 | `/hq --update` | 把本项目和个人目录里的 hq 升级到最新发布版本，并检查有没有重复安装（插件安装的会告诉你在 `/plugin` 里怎么更新） |
 | `/hq --assist codex <目标>` | 本次把中低难度任务交给辅助执行者 |
@@ -717,7 +721,7 @@ PLAYBOOK 的 `runs_persist`：
 | Cursor | `hosts/generic.md` | 基础支持：技能目录按官方文档登记，**未实机运行**；有 shell 用 W 通道，否则**降级模式**（主会话按同样的计划、台账和质量门槛串行亲自执行）。原生子代理适配见 `docs/design-more-hosts.md` |
 | 其他支持 SKILL.md 的工具 | `hosts/generic.md` | 同上；可用 `npx skills add` 安装 |
 | Kimi（辅助执行者，不是宿主） | `hosts/kimi.md` | 经 W 通道承接 T0–T2 任务（`max_tier` 为 T3/T4 时含到该档）；原生 Kimi Code CLI（`--cli kimi`）的 CLI 行为已实机核实（kimi 2.7.3），Kimi 模型待有订阅的账号确认；经 claude CLI 的接法只按公开资料整理，未实机运行 |
-| **Antigravity（`agy` CLI、桌面端）** | `hosts/antigravity.md` 第 2–6 节 | 原生宿主（v0.19.0 起）：`invoke_subagent` 按档位选 `flash_lite`/`flash`/`pro`，改代码的任务在独立 git worktree 里做；不能逐任务指定思考深度（T3、T4 相同，需要更强时改走 W 通道的 `xhigh` 或付费强模型）；技能发现、斜杠调用、子代理派发/续发/kill、schedule 及 `transcript.jsonl` 用量读取已实机核实（agy 1.5.27 + 桌面端） |
+| **Antigravity（远程云端容器 / 本地 `agy` 与桌面端）** | `hosts/antigravity.md` 第 2–6 节 | 原生宿主（v0.19.0 起），显式区分双形态：**远程云端容器**（仅支持 `Workspace: "inherit"` 需手动 `git worktree add`，单容器 4–6 路 + Docker `flock` 串行，无 W/B 通道，通过 **F 通道** `/hq --stay --fed` 联邦多会话突破单容器上限）与**本地桌面/CLI**（支持 `branch`/`share`、W 通道 `--new-project`、`transcript.jsonl` 用量读取）；A 通道默认遵守 `Model: "inherit"` 规约，仅用户显式要求时才切档 |
 | Antigravity 作辅助执行者 | `hosts/antigravity.md` 第 7 节 | 在别的宿主上经 W 通道（`--cli antigravity`，命令 `agy --new-project`）承接 T0–T2 任务（`max_tier` 为 T3/T4 时含到该档）；已实机运行（agy 1.5.27，含付费多模型族） |
 
 ## 设计要点
@@ -758,12 +762,13 @@ PLAYBOOK 的 `runs_persist`：
   skills/hq-launch/                      上线检查：46 项清单、结论、起草上线材料
 
 参考文档（skills/hq/references/）
-  runtimes.md                            抽象能力、派发通道（A/B/C/D/W）通用规则和宿主索引
+  runtimes.md                            抽象能力、派发通道（A/B/C/D/W/F）通用规则和宿主索引
+  federated-sessions.md                  F 通道（联邦多会话）：全局写锁与公共收敛文件矩阵、外部会话自闭环 SOP、三张协议卡片与收口自动接力
   scale-out.md                           大批量任务：按工作量分片、共享工具与归属、掉队再拆、分层校验、批量合入；推迟的功能及触发条件
   hosts/*.md                             各宿主的能力表、档位映射、安装调用、待核实项；kimi.md 为辅助执行者；antigravity.md 兼作宿主和辅助执行者
   brief-template.md                      子会话任务说明模板（含验证级别、检查点）与交付格式（含 BLOCKERS）
   blockers.md                            能力缺口协议：分类、补救手段、处理原则、预检、告知格式
-  handoff-template.md                    本地会话交接提示词模板（含购买与反爬红线）
+  handoff-template.md                    本地会话交接提示词模板 & 新 HQ 司令部接班提示词模板（/hq --handoff）
   metrics-schema.md                      运行数据格式（JSONL，v1）和用量口径
   playbook-template.md                   项目经验手册 .hq/PLAYBOOK.md 的模板（含授权配置）
   roles/*.md                             角色卡（产品、设计、架构、开发、测试、安全、研究、运维、法务、运营增长、商务）
@@ -771,7 +776,8 @@ PLAYBOOK 的 `runs_persist`：
   backlog-schema.md                      计划清单 backlog.json 的格式
 
 脚本（skills/hq/scripts/）
-  resources.sh                           资源探测（Linux/cgroup/macOS），输出还能新开几个本地任务
+  resources.sh                           资源探测（Linux cgroup v1/v2 与 macOS），输出还能新开几个本地任务
+  federated-locks.py                     F 通道零依赖校验脚本：多批写界零冲突校验、公共收敛文件唯一归属、git diff 零越界审计与开工报备渲染
   cli-worker.sh、backends/*.sh           W 通道：在独立 git worktree 里后台运行各 CLI；每个 CLI 一个后端文件
   assist-config.py                       辅助执行者配置：读 codex 模型目录、推荐档位、写用户级或项目配置、校验
   metrics.py                             把运行数据汇总成指标报告（只读）；--export-anon 按白名单脱敏导出

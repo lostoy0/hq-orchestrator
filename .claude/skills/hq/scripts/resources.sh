@@ -3,10 +3,10 @@
 # 用法: resources.sh [每任务内存MB=1500] [每任务CPU核=1] [硬上限=6]
 #   重任务(构建/测试/跑服务): 1500 1
 #   轻任务(只读写代码、不跑重命令): 400 0.25
-# 支持 Linux(含 cgroup v2 容器限制) 与 macOS。只读，不改动系统。
+# 支持 Linux(含 cgroup v1/v2 容器限制) 与 macOS。只读，不改动系统。
 # 参数必须是非负数(核数可为小数，每任务内存为正整数，硬上限为整数)，否则向 stderr 报用法并以退出码 2 退出。
 # 测试用模拟读数(设置后覆盖真实测量值，不设置则行为不变):
-#   HQ_FAKE_CORES HQ_FAKE_LOAD1 HQ_FAKE_MEM_TOTAL_MB HQ_FAKE_MEM_AVAIL_MB
+#   HQ_FAKE_OS HQ_CGROUP_ROOT HQ_FAKE_CORES HQ_FAKE_LOAD1 HQ_FAKE_MEM_TOTAL_MB HQ_FAKE_MEM_AVAIL_MB
 #   HQ_FAKE_SWAP_TOTAL_MB HQ_FAKE_SWAP_USED_MB HQ_FAKE_DISK_FREE_MB
 #   HQ_FAKE_UNREADABLE=cores,load1,mem_total,mem_avail,swap,disk_free（逗号分隔，模拟这些读数读不到）
 # 读不到的读数（沙箱禁止 sysctl、/proc 不可读等）不会当成 0：输出里记为 null、列进 unreadable，
@@ -25,33 +25,61 @@ usage() {
 [[ $PER_CPU =~ ^[0-9]+(\.[0-9]+)?$ || $PER_CPU =~ ^\.[0-9]+$ ]] || usage
 [[ $CAP =~ ^[0-9]+$ ]] || usage
 
-os=$(uname -s)
+os=${HQ_FAKE_OS:-$(uname -s)}
 cores=""; load1=""; mem_total=""; mem_avail=""; swap_total=0; swap_used=0
 
 if [ "$os" = "Linux" ]; then
-  cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
-  if [ -r /sys/fs/cgroup/cpu.max ]; then
-    read -r q p < /sys/fs/cgroup/cpu.max
-    if [ "$q" != "max" ] && [ -n "${p:-}" ] && [ "$p" -gt 0 ]; then
-      c=$(( (q + p - 1) / p )); [ "$c" -lt "$cores" ] && [ "$c" -gt 0 ] && cores=$c
+  cg=${HQ_CGROUP_ROOT:-/sys/fs/cgroup}
+  cores=${HQ_FAKE_CORES:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)}
+  # cgroup v2 / v1 CPU 配额（容器里优先于宿主机 nproc）
+  if [ -r "$cg/cpu.max" ]; then
+    read -r q p < "$cg/cpu.max"
+    if [ "$q" != "max" ] && [[ ${q:-} =~ ^[0-9]+$ ]] && [[ ${p:-} =~ ^[0-9]+$ ]] && [ "$p" -gt 0 ]; then
+      c=$(( (q + p - 1) / p )); [ "$c" -gt 0 ] && { ! [[ $cores =~ ^[0-9]+$ ]] || [ "$c" -lt "$cores" ]; } && cores=$c
     fi
+  else
+    for cdir in "$cg/cpu" "$cg/cpu,cpuacct"; do
+      if [ -r "$cdir/cpu.cfs_quota_us" ] && [ -r "$cdir/cpu.cfs_period_us" ]; then
+        q=$(cat "$cdir/cpu.cfs_quota_us" 2>/dev/null)
+        p=$(cat "$cdir/cpu.cfs_period_us" 2>/dev/null)
+        if [[ ${q:-} =~ ^[0-9]+$ ]] && [ "$q" -gt 0 ] && [[ ${p:-} =~ ^[0-9]+$ ]] && [ "$p" -gt 0 ]; then
+          c=$(( (q + p - 1) / p )); [ "$c" -gt 0 ] && { ! [[ $cores =~ ^[0-9]+$ ]] || [ "$c" -lt "$cores" ]; } && cores=$c
+        fi
+        break
+      fi
+    done
   fi
   load1=$(cut -d' ' -f1 /proc/loadavg 2>/dev/null)
-  mem_total=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null)
-  mem_avail=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo 2>/dev/null)
+  mem_total=${HQ_FAKE_MEM_TOTAL_MB:-$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null)}
+  mem_avail=${HQ_FAKE_MEM_AVAIL_MB:-$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo 2>/dev/null)}
   swap_total=$(awk '/^SwapTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null)
   swap_used=$(awk '/^SwapTotal:/{t=$2}/^SwapFree:/{f=$2}END{if(t!="")print int((t-f)/1024)}' /proc/meminfo 2>/dev/null)
-  # cgroup v2 内存上限（容器/云端会话里比 /proc/meminfo 更真实）
-  if [ -r /sys/fs/cgroup/memory.max ]; then
-    lim=$(cat /sys/fs/cgroup/memory.max)
-    if [ "$lim" != "max" ]; then
+  # cgroup v2 / v1 内存上限（容器/云端会话里比 /proc/meminfo 更真实）
+  if [ -r "$cg/memory.max" ]; then
+    lim=$(cat "$cg/memory.max" 2>/dev/null)
+    if [ "$lim" != "max" ] && [[ ${lim:-} =~ ^[0-9]+$ ]]; then
       lim_mb=$(( lim / 1048576 ))
-      cur=$(cat /sys/fs/cgroup/memory.current 2>/dev/null || echo 0)
-      inact=$(awk '/^inactive_file /{print $2}' /sys/fs/cgroup/memory.stat 2>/dev/null || echo 0)
-      used_mb=$(( (cur - ${inact:-0}) / 1048576 ))
-      if [[ $mem_total =~ ^[0-9]+$ ]] && [ "$lim_mb" -lt "$mem_total" ]; then
+      cur=$(cat "$cg/memory.current" 2>/dev/null || echo 0); [[ $cur =~ ^[0-9]+$ ]] || cur=0
+      inact=$(awk '/^inactive_file /{print $2}' "$cg/memory.stat" 2>/dev/null || echo 0); [[ $inact =~ ^[0-9]+$ ]] || inact=0
+      used_mb=$(( (cur - inact) / 1048576 )); [ "$used_mb" -lt 0 ] && used_mb=0
+      if [ "$lim_mb" -gt 0 ] && { ! [[ $mem_total =~ ^[0-9]+$ ]] || [ "$lim_mb" -lt "$mem_total" ]; }; then
         mem_total=$lim_mb
-        a=$(( lim_mb - used_mb )); { ! [[ $mem_avail =~ ^[0-9]+$ ]] || [ "$a" -lt "$mem_avail" ]; } && mem_avail=$a
+        a=$(( lim_mb - used_mb )); [ "$a" -lt 0 ] && a=0
+        { ! [[ $mem_avail =~ ^[0-9]+$ ]] || [ "$a" -lt "$mem_avail" ]; } && mem_avail=$a
+      fi
+    fi
+  elif [ -r "$cg/memory/memory.limit_in_bytes" ]; then
+    lim=$(cat "$cg/memory/memory.limit_in_bytes" 2>/dev/null)
+    if [[ ${lim:-} =~ ^[0-9]+$ ]]; then
+      lim_mb=$(( lim / 1048576 ))
+      cur=$(cat "$cg/memory/memory.usage_in_bytes" 2>/dev/null || echo 0); [[ $cur =~ ^[0-9]+$ ]] || cur=0
+      inact=$(awk '/^total_inactive_file /{v=$2} /^inactive_file /{if(v=="")v=$2} END{print (v==""?0:v)}' "$cg/memory/memory.stat" 2>/dev/null || echo 0)
+      [[ $inact =~ ^[0-9]+$ ]] || inact=0
+      used_mb=$(( (cur - inact) / 1048576 )); [ "$used_mb" -lt 0 ] && used_mb=0
+      if [ "$lim_mb" -gt 0 ] && { ! [[ $mem_total =~ ^[0-9]+$ ]] || [ "$lim_mb" -lt "$mem_total" ]; }; then
+        mem_total=$lim_mb
+        a=$(( lim_mb - used_mb )); [ "$a" -lt 0 ] && a=0
+        { ! [[ $mem_avail =~ ^[0-9]+$ ]] || [ "$a" -lt "$mem_avail" ]; } && mem_avail=$a
       fi
     fi
   fi
@@ -71,11 +99,13 @@ fi
 
 disk_free=$(df -Pk . 2>/dev/null | awk 'NR==2{print int($4/1024)}')
 
-# 模拟读数覆盖(仅测试用)
-cores=${HQ_FAKE_CORES:-$cores}
+# 模拟读数覆盖(仅测试用；设了 HQ_CGROUP_ROOT 时不覆盖 cgroup 限额算出的 cores/mem)
+if [ -z "${HQ_CGROUP_ROOT:-}" ]; then
+  cores=${HQ_FAKE_CORES:-$cores}
+  mem_total=${HQ_FAKE_MEM_TOTAL_MB:-$mem_total}
+  mem_avail=${HQ_FAKE_MEM_AVAIL_MB:-$mem_avail}
+fi
 load1=${HQ_FAKE_LOAD1:-$load1}
-mem_total=${HQ_FAKE_MEM_TOTAL_MB:-$mem_total}
-mem_avail=${HQ_FAKE_MEM_AVAIL_MB:-$mem_avail}
 swap_total=${HQ_FAKE_SWAP_TOTAL_MB:-$swap_total}
 swap_used=${HQ_FAKE_SWAP_USED_MB:-$swap_used}
 disk_free=${HQ_FAKE_DISK_FREE_MB:-$disk_free}
