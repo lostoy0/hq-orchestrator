@@ -2,7 +2,7 @@
 
 `agents/hq-t0.toml` … `hq-t4.toml` 是 5 个自定义 agent（由 `adapters/render.sh` 从 `adapters/tiers.tsv` 生成，不要手改：改 `tiers.tsv` 后运行 `adapters/render.sh --all`），对应 `skills/hq/calibration.md` 的 T0–T4 档位。每个文件有必填的 `name`、`description`、`developer_instructions`（按 hq 任务说明工作、按 STATUS/BRANCH/CHANGES/VERIFY/CHECKPOINTS/DERIVED/RISKS/QUESTIONS 交付），以及可选的 `model`、`model_reasoning_effort`。
 
-> 已按官方文档核对（2026-11-25），未实机运行。要点：每个文件定义一个 agent；缺 `developer_instructions` 的文件据报会被忽略；`instructions`、`reasoning_effort` 这两个键名不生效；只设 `model` 不设 effort 时沿用之前解析出的 effort；`sandbox_mode`、`approval_policy`、`model_provider`、`mcp_servers` 写在 agent 文件里**不会**覆盖父会话的配置，所以模板里不写。
+> 已实机核实（codex-cli 0.177.3，2026-12-12）：五个档位按 `agent_type` 派出，模型和思考深度与文件一致，默认最多同时 3 个，详见 `skills/hq/references/hosts/codex.md` 第 8 节。要点：每个文件定义一个 agent；缺 `developer_instructions` 的文件据报会被忽略；`instructions`、`reasoning_effort` 这两个键名不生效；只设 `model` 不设 effort 时沿用之前解析出的 effort；`sandbox_mode`、`approval_policy`、`model_provider`、`mcp_servers` 写在 agent 文件里**不会**覆盖父会话的配置，所以模板里不写。
 
 ## 安装
 

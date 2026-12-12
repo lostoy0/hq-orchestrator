@@ -20,6 +20,24 @@
 
 ---
 
+## v0.23.1（2026-12-12）
+
+### Codex 原生子代理 hq-t0…hq-t4 实机核实
+- **改动**：`skills/hq/references/hosts/codex.md` 新增第 8 节，第 1、2、5 节同步。能力表写明 `spawn_agent`（`task_name`/`agent_type`/`message`）、`list_agents`、`wait_agent`、`send_message`、`interrupt_agent` 的用法；写明子代理用量要读各自 rollout 的 `token_count`，宿主 `turn.completed` 不含子代理；写明默认最多 3 个并发子代理；写明在 worktree 里提交要用 shell 工具的 `workdir` 参数，并依赖第 7 节的放行规则。`adapters/render.sh` 与重新生成的 `adapters/codex/agents/hq-t*.toml`、`adapters/codex/README.md` 的核实状态改为已实机核实；`README.md`、`README.zh-CN.md` 同步；`.claude/skills/` 同步。
+- **原因/假设**：此前原生子代理只按官方文档整理，监控、补充、中止、用量都标“待核实”，宿主文档没给出可执行的写法。2026-12-12 用 codex-cli 0.177.3 实测：
+  - 五个档位按 `agent_type` 派出，各子代理会话记录里的模型和思考深度与模板一致，`developer_instructions` 生效；
+  - 第 4 个并发子代理返回 `agent thread limit reached`；
+  - 装上放行规则后，子代理用 `workdir` 在 worktree 里提交成功；
+  - `interrupt_agent` 约 30 秒停下了 `sleep 120`；
+  - 宿主 `turn.completed` 的 usage 与宿主自己 rollout 的 `total_token_usage` 相同，所以不含子代理。
+  
+  假设：Codex 宿主按第 8 节派原生子代理，档位生效，用量能逐任务记录。
+- **验收指标**：Codex 宿主运行的台账里，原生子代理任务的 `model` 与 PLAYBOOK 档位映射一致；tokens 有值的比例 ≥ 80%（`metrics.py` 的 `tokens_n` / 任务数）。
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+---
+
 ## v0.23.0（2026-12-12）
 
 ### Codex 作主宿主：W 通道与提交在沙箱外放行；cli-worker 代提交改为所有可写档位默认、禁用钩子；宿主沙箱提前以退出码 3 拒绝

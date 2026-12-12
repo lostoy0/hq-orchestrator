@@ -3,6 +3,7 @@
 ## 1. 概述与适用版本
 
 - 适用：Codex CLI（目标版本 0.172.0）作为 hq 的宿主，另可用 W 通道启动 `codex exec` 子进程。
+- 2026-12-12 更新：原生子代理 `hq-t0…t4` 已用 codex-cli 0.177.3 实机核实（第 8 节）；Codex 作主宿主的放行规则见第 7 节。
 - 核实状态（2026-11-25，本环境装不了 codex，没有实机运行）：
   - **已按官方文档核对**（限定官方域名的搜索摘要）：自定义 agent 放在 `~/.codex/agents/`（个人）或 `<项目>/.codex/agents/`（项目），每个文件一个 agent，必填 `name`、`description`、`developer_instructions`，可选 `model`、`model_reasoning_effort`、`model_reasoning_summary`、`model_verbosity`；文件里的值优先，只设 model 时沿用之前解析出的 effort；`sandbox_mode`、`approval_policy`、`model_provider`、`mcp_servers` 写在 agent 文件里不覆盖父会话；缺 `developer_instructions` 的文件据报被忽略，`instructions`、`reasoning_effort` 键不生效。技能目录：个人 `~/.agents/skills/`，仓库 `.agents/skills/`。`codex exec` 不传提示词或传 `-` 时从 stdin 读到 EOF 再执行；`--json` 逐行输出 JSON 事件，`turn.completed` 带 usage（input_tokens 含 cached_input_tokens，output_tokens 含 reasoning_output_tokens，值为线程累计）。
   - **仍待核实**：`-m`、`-c key=value`、`-s` 的确切写法；并发上限 `agents.max_concurrent_threads_per_session`（旧名 `agents.max_threads`）；`codex cloud exec` 不支持指定 model 和 effort 的 issue。
@@ -12,15 +13,15 @@
 
 | 能力 | 怎么做 | 不支持时的降级 |
 |---|---|---|
-| spawn_worker | 优先 Codex 原生子代理：按档位选 `hq-tN` agent，可并行。其次 W 通道：`cli-worker.sh start --cli codex --model <m> --effort <e> --brief <文件>`，模型和深度逐任务指定 | Codex 当宿主时 W 通道要先装放行规则（第 7 节），否则 `start` 退出码 3；都不可用则降级为主会话串行亲自执行 |
-| monitor | 原生子代理：用 Codex 自带的线程/子代理状态查看（具体命令待核实）。W 通道：`cli-worker.sh status --id <id>`，输出 `out.jsonl` 看进度 | 主会话定期 `cli-worker.sh list` |
-| message_worker | 原生子代理：向运行中的子代理补充信息的方式待核实。W 通道不支持 | `stop` 后带补充信息重新 `start`（新 id）|
-| stop_worker | 原生：由主线程中止子代理（待核实）。W 通道：`cli-worker.sh stop --id <id>`（TERM，10 秒后 KILL，worktree 保留）| 等它自然结束，不合并其结果 |
-| worker_usage | W 通道：`cli-worker.sh usage --id <id>`，解析 `out.jsonl` 里 `turn.completed` 的 usage；tokens = input + output + cache_write，不含 cache_read（codex 的 `input_tokens` 含 cached，脚本已扣除；output 已含 reasoning，不重复加；usage 是线程累计值，单次 exec 取最后一条）；cost_usd 一般拿不到。原生子代理的用量取法待核实 | 拿不到填 null，不估算 |
+| spawn_worker | 优先 Codex 原生子代理：`spawn_agent`（参数 `task_name`、`agent_type: "hq-tN"`、`message`；不传模型，由 agent 文件决定），可并行；子代理继承宿主的沙箱和工作目录（第 8 节，已实机核实）。其次 W 通道：`cli-worker.sh start --cli codex --model <m> --effort <e> --brief <文件>`，模型和深度逐任务指定 | Codex 当宿主时 W 通道要先装放行规则（第 7 节），否则 `start` 退出码 3；都不可用则降级为主会话串行亲自执行 |
+| monitor | 原生子代理：`list_agents`（返回每个子代理的 `running` / `completed`（附最后回复）/ `interrupted`），`wait_agent`（参数 `timeout_ms`）等待完成。W 通道：`cli-worker.sh status --id <id>`，输出 `out.jsonl` 看进度 | 主会话定期 `cli-worker.sh list` |
+| message_worker | 原生子代理：`send_message`（按官方配置 `agents.interrupt_message` 默认 true，会打断子代理当前这一轮再处理新消息）。W 通道不支持 | `stop` 后带补充信息重新 `start`（新 id）|
+| stop_worker | 原生：`interrupt_agent`（返回 `previous_status`，之后 `list_agents` 显示 `interrupted`，正在跑的命令被中止；实测 `sleep 120` 约 30 秒处被停下）。W 通道：`cli-worker.sh stop --id <id>`（TERM，10 秒后 KILL，worktree 保留）| 等它自然结束，不合并其结果 |
+| worker_usage | 原生子代理：`codex exec --json` 里宿主 `turn.completed` 的 usage **只含宿主自己**，不含子代理；子代理的线程 id 在 `collab_tool_call`（`tool: spawn_agent`）事件的 `receiver_thread_ids` 里，用量读 `~/.codex/sessions/**/rollout-*-<线程id>.jsonl` 最后一条 `token_count` 事件的 `info.total_token_usage`（字段与 `turn.completed.usage` 相同，口径同下）。交互会话没有 `--json` 时，从宿主 rollout 的 `spawn_agent` 调用找线程。W 通道：`cli-worker.sh usage --id <id>`，解析 `out.jsonl` 里 `turn.completed` 的 usage；tokens = input + output + cache_write，不含 cache_read（codex 的 `input_tokens` 含 cached，脚本已扣除；output 已含 reasoning，不重复加；usage 是线程累计值，单次 exec 取最后一条）；cost_usd 一般拿不到。| 拿不到填 null，不估算 |
 | schedule_checkin | Codex 很可能没有定时唤醒能力（待核实）| 主会话在等待期间定期运行 `cli-worker.sh list` |
 | remote_workers | `codex cloud`（待核实）。已有 issue 报告 `codex cloud exec` 不支持指定 model 和 effort，档位可能不生效 | 用 W 通道在本机跑，或主会话串行 |
 | local_machine | 不适用：Codex CLI 本来就在本地运行 | — |
-| concurrency_limit | `agents.max_concurrent_threads_per_session`（旧名 `agents.max_threads`）。并发数取它与 `resources.sh` 算出的槽位的较小值 | 无法读取配置时按 resources.sh 槽位 |
+| concurrency_limit | `agents.max_concurrent_threads_per_session`（旧名 `agents.max_threads`）；不设置时实测最多同时 3 个子代理（不含宿主），第 4 个 `spawn_agent` 返回 `agent thread limit reached`，等一个结束再派。并发数取它与 `resources.sh` 算出的槽位的较小值 | 无法读取配置时按 resources.sh 槽位 |
 
 ## 3. 档位映射
 
@@ -50,13 +51,13 @@
 ## 5. 已知限制与待核实项
 
 1. **已实机核实**（codex-cli 0.172.0，macOS 26.6.2，2026-11-25）：`codex exec` 的 `-m`、`-c model_reasoning_effort=low|medium`、`-s read-only|workspace-write`、`--json`、`-` 读 stdin 都被接受，经 cli-worker.sh 实跑通过；生效的 model、effort 可在 `~/.codex/sessions/**/rollout-*.jsonl` 的 `turn_context` 里看到。`-s danger-full-access` 只在 `--help` 里核对，未实跑。worktree 本身是 git 仓库，不需要 `--skip-git-repo-check`；`codex exec` 非交互运行，无需额外的自动批准参数。
-2. agent TOML 的字段名和放置目录已按官方文档核对，未实机运行。
+2. agent TOML 的字段名和放置目录**已实机核实**（codex-cli 0.177.3，2026-12-12）：`hq-t0`…`hq-t4` 放进 `~/.codex/agents/` 即可按 `agent_type` 派出，各子代理会话记录里的 `model`、`effort` 与文件一致（T0 gpt-6-luna/low … T4 gpt-6.3-astra/high），`developer_instructions` 生效（子代理按 STATUS/BRANCH/… 格式交付）。
 3. usage 字段已实机核实：`turn.completed.usage` 含 `input_tokens`、`cached_input_tokens`、`cache_write_input_tokens`、`output_tokens`、`reasoning_output_tokens`，`be_usage` 的口径（input − cached + output）不变；恢复会话（`exec resume`）时 usage 是累计值，cli-worker.sh 不处理 resume，用到时需自行做差。
-4. 原生子代理的监控、补充信息、中止、用量取法待核实。
+4. 原生子代理的监控、补充信息、中止、用量取法已实机核实，见第 2 节和第 8 节。
 5. 是否有定时唤醒能力待核实，暂按没有处理。
 6. `codex cloud` 的 model/effort 可能不生效。思考深度按模型而定：codex-cli 0.172.0 的 `codex debug models` 每个模型带 `supported_reasoning_levels`（2026-11-26 实测多数为 low–ultra，个别只到 max 或 xhigh），`assist-config.py check` 会校验配置的深度是否被支持。
 7. W 通道 sandbox 默认 workspace-write。**实测沙箱不能写 `.git`**：worktree 的 git 目录在主仓库 `.git/worktrees/<id>`，`git add` 建不了 `index.lock`，worker 自己提交会失败；用 `--add-dir` 把主仓库 `.git` 加为可写目录也无效。官方文档把可写根目录下的 `.git` 列为只读保护路径，没有放开的配置项。这是有意的：worker 能改钩子或 git 配置的话，之后在沙箱外运行 git 时就会执行它写的代码。所以**保留沙箱，提交交给 cli-worker**：Codex 正常退出（退出码 0）后，cli-worker 在沙箱外把 worktree 里的改动提交到 `hq/<id>`（提交信息“<id>: worker 交付（cli-worker 代提交）”；禁用钩子和签名；失败只写进 `log`）。v0.23.0 起所有后端的可写档位都默认这样代提交。read-only 和失败的 worker 不代提交。简报里可以写“不必自己提交”，省掉一次失败的尝试。
-8. 旧名 `agents.max_threads` 与新名并存的行为待核实。
+8. 旧名 `agents.max_threads` 与新名并存的行为待核实；不设置时默认最多 3 个并发子代理（实测）。
 9. **Codex 作主宿主、开启 `assist` 时**（2026-11-25 实测：codex-cli 0.172.0，`codex exec --approve-for-me`，即 workspace-write 加自动审核。下面 W 通道和提交两条已由第 7 节的放行规则解决，保留原记录供对照）：
    - `assist.use` 里的 `codex` 与主宿主相同，按 `calibration.md` 规则 10 跳过（`assist_skip:codex:same_as_host`）；想用更便宜的 Codex 模型，直接按第 3 节映射派自己的子代理。
    - **W 通道用不了**：沙箱禁止写 `.git`，`git worktree add` 建不了 worktree，辅助一个都派不出去，按“不可用”停用（实测记为 `unavailable:git_worktree_protected`），剩余任务全部由 Codex 自己做，没有停下来问用户。
@@ -113,4 +114,20 @@
 **没装规则时**：`cli-worker.sh start` 退出码 3，W 通道和辅助执行者按“不可用”处理，任务由原生子代理或主会话执行，改动留在工作区不提交。汇报里给出上面的安装命令，提交留给用户。交互会话里，用户逐条批准宿主的提权请求也能临时解决。
 
 **风险说明**：被放行的 `git commit`/`git merge` 在沙箱外运行，会执行仓库自己的钩子，等同于用户自己在终端里提交。cli-worker 的代提交禁用了钩子，因为 worker 改得了 `.husky` 之类仓库内的钩子目录。
+
+## 8. 原生子代理（hq-t0…hq-t4）实测（2026-12-12）
+
+2026-12-12 用 codex-cli 0.177.3（macOS）实测，宿主是 `codex exec -s workspace-write -c approval_policy=never`，档位模板用 `adapters/render.sh --model-map` 生成，放在 `~/.codex/agents/`。
+
+- **派发与档位**：宿主用 `spawn_agent` 按 `agent_type` 并行派出五个档位。各子代理会话记录（`turn_context`）里的模型和思考深度都与模板一致，T0 gpt-6-luna/low、T1 gpt-6.2-sol/low、T2 gpt-6.2-sol/medium、T3 gpt-6.3-astra/medium、T4 gpt-6.3-astra/high。子代理按模板里的 STATUS/BRANCH/… 格式交付。
+- **并发**：默认最多同时 3 个子代理，超出时 `spawn_agent` 返回 `agent thread limit reached`。宿主会先 `wait_agent` 再补派，派发计划要按 3 个槽位排，或者在 `~/.codex/config.toml` 的 `[agents]` 设 `max_concurrent_threads_per_session`。
+- **沙箱与目录**：子代理继承宿主的沙箱（workspace-write）和工作目录，模板里不能单独设置。
+- **在 worktree 里交付**：要在宿主装了第 7 节的放行规则之后才能走通。流程是：
+  1. 宿主 `git worktree add -b hq/<id> .hq/worktrees/<id> HEAD`；
+  2. 简报里要求子代理只在该 worktree 里改，提交时用 shell 工具的 **`workdir` 参数**指向 worktree，再执行 `git add …`、`git commit -m …`，**不要用 `cd …&&` 或 `git -C`**，否则匹配不上放行规则；
+  3. 实测子代理在 `hq/a` 上提交成功，说明放行规则对子代理同样生效。
+  
+  没装规则时子代理提交不了，改动留在 worktree 里，由宿主经规则代为提交，或者改用 W 通道。
+- **监控、补充、中止**：分别用 `list_agents`、`send_message`、`interrupt_agent`、`wait_agent`。中止后状态为 `interrupted`，正在跑的命令被停下。实测这次没有用到单独的关闭工具；`codex` 二进制里还有 `close_agent`、`resume_agent`、`followup_task` 等名字，没有实测。
+- **用量**：见第 2 节 `worker_usage`。宿主 `turn.completed` 不含子代理，要逐个读子代理的 rollout。
 

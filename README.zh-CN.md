@@ -37,7 +37,7 @@
 
 **Codex、OpenCode、Cursor、dsh、Antigravity**（一行脚本，自动检测本机装了哪些工具）：
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.23.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.23.1/install.sh | bash -s -- --host auto
 ```
 
 装好后重开会话，给它一个目标：
@@ -542,9 +542,9 @@ cli-worker.sh list
 ### 一行脚本（推荐，所有宿主通用）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.23.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.23.1/install.sh | bash -s -- --host auto
 ```
-不在仓库里运行时，脚本先用 git 把 `v0.23.0` 标签下载到 `~/.hq-orchestrator/v0.23.0`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
+不在仓库里运行时，脚本先用 git 把 `v0.23.1` 标签下载到 `~/.hq-orchestrator/v0.23.1`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
 
 **常用命令**
 
@@ -581,7 +581,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.23.0/ins
 
 | 变量 | 作用 | 例子 |
 |---|---|---|
-| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.23.0` | `HQ_REF=main` |
+| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.23.1` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | 下载缓存目录，默认 `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | 从哪个 git 仓库下载，默认本仓库 | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh 的主目录，默认 `~/.dsh` | `DSH_HOME=~/tools/dsh` |
@@ -670,7 +670,7 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 
 | 安装方式 | 升级方法 |
 |---|---|
-| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.23.0/install.sh \| bash -s -- --update --latest` |
+| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.23.1/install.sh \| bash -s -- --update --latest` |
 | 一行脚本（已 clone 仓库） | `./install.sh --update --latest`（或 `git pull` 后 `./install.sh --update`）；项目范围加 `--scope project --project-dir <路径>` |
 | Claude Code 插件 | `/plugin marketplace update hq-orchestrator-marketplace`，再在 `/plugin` 里更新 `hq-orchestrator`；本地路径添加的 marketplace 先在那个目录 `git pull`（详细步骤见表格下方） |
 | `npx skills add` | 重新运行一次同样的命令覆盖 |
@@ -735,7 +735,7 @@ PLAYBOOK 的 `runs_persist`：
 | 宿主 | 宿主文档 | 状态 |
 |---|---|---|
 | Claude Code（本地 CLI、云端会话、桌面端、IDE） | `hosts/claude-code.md` | 主要宿主，v0.2 起实际使用 |
-| Codex CLI | `hosts/codex.md` + `adapters/codex/` | agent 格式和目录已按官方文档核对；`codex exec` 和模型目录已实机核实，原生子代理**未实机运行**；当主宿主时沙箱不让写 `.git`，W 通道和提交需要装放行规则（`--with-codex-rules`，第 7 节），装上后派 worker、代提交、合入已实机跑通 |
+| Codex CLI | `hosts/codex.md` + `adapters/codex/` | `codex exec`、模型目录和原生子代理 `hq-t0…t4` 已实机核实（按档位生效，默认最多 3 个并发，第 8 节）；当主宿主时沙箱不让写 `.git`，W 通道和提交需要装放行规则（`--with-codex-rules`，第 7 节），装上后派 worker、代提交、合入已实机跑通 |
 | **DeepSeek Harness（dsh）· DeepSeek 推荐路径** | `hosts/dsh.md` | 原生宿主：`subagent` 逐次指定 provider/model/思考深度；**只读过官方文档，未实机运行** |
 | DeepSeek 后端 · 路径二：Claude Code 接 DeepSeek | `hosts/deepseek.md` | 档位压成 flash/pro 两档；云端子会话（B）仍用 Claude 模型 |
 | DeepSeek 后端 · 路径三：Codex 接 DeepSeek | `hosts/deepseek.md` + `hosts/codex.md` | 配置示例来自官方摘要，待实测 |
@@ -766,7 +766,7 @@ PLAYBOOK 的 `runs_persist`：
 
 ```
 插件与扩展清单
-  .claude-plugin/plugin.json             Claude Code 插件清单（v0.23.0）
+  .claude-plugin/plugin.json             Claude Code 插件清单（v0.23.1）
   .claude-plugin/marketplace.json        方便用 /plugin marketplace add 安装
 
 核心技能 /hq 与 /hq-retro
@@ -842,7 +842,7 @@ python3 -m unittest discover tests
 本仓库的开发环境装不了 dsh 等工具，下面这些需要你在本机实测。结果请写进项目 `.hq/PLAYBOOK.md`（宿主映射）或提 issue。
 
 **待核实**（详见各宿主文档第 5 节）：
-- Codex：agent 模板实际能否被加载；并发上限配置名；`codex cloud` 能否指定 model/effort；原生子代理的监控、中止和用量读取。
+- Codex：并发上限新旧配置名并存时的行为；`codex cloud` 能否指定 model/effort。（agent 模板加载、档位生效、监控、中止和用量读取已于 2026-12-12 实机核实，见 `hosts/codex.md` 第 8 节。）
 - dsh：桌面端子代理模型路由设置的位置；并发上限配置键；非交互 CLI 命令（能否做 W 通道 worker）；`reasoning_effort` 取值范围；用量和成本的读取方式；中止子代理的方式；Schedule 的工具名。
 - DeepSeek（路径二、三）：`CLAUDE_CODE_EFFORT_LEVEL=max` 是否覆盖 hq 按档位设的 effort；`ANTHROPIC_DEFAULT_OPUS_MODEL` 能否设为 `deepseek-v4-pro`；`deepseek-flash` 与 `deepseek-v4-flash` 是否等价。
 - Claude Code：本地 CLI 发起云端任务（通道 D）的参数。
@@ -873,7 +873,7 @@ bash <路径>/cli-worker.sh status --id smoke; bash <路径>/cli-worker.sh usage
 
 ## 已知限制
 
-- Codex 原生子代理、dsh、DeepSeek 后端以及 OpenCode/Cursor 都还没有实机运行数据，见上一节。Cursor 目前只是基础支持，档位不生效；OpenCode 的子代理和主会话共用工作目录，改代码的任务靠 hq 先建 worktree 隔离。
+- dsh、DeepSeek 后端以及 OpenCode/Cursor 都还没有实机运行数据（Codex 原生子代理已实机核实），见上一节。Cursor 目前只是基础支持，档位不生效；OpenCode 的子代理和主会话共用工作目录，改代码的任务靠 hq 先建 worktree 隔离。
 - 本地 CLI 能否直接创建云端子会话，取决于 CLI 版本（见 runtimes.md 的通道 D）。这类子会话监控能力较弱。需要强监控时，把主会话放在云端，再通过“连接电脑”处理本地任务。
 - 进程内子代理和主会话共享同一台机器，资源保护只能控制派发节奏，没法限制子代理自己调用的进程。所以任务说明里的并行度限制很重要。
 - 进程内子代理的返回结果只有 token 总数、分不出缓存读取，这类任务的 `tokens` 记为空，成本比较以云端子会话的 `cost_usd` 为主。

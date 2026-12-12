@@ -75,7 +75,7 @@ while read -r tier effort cls desc; do
   if [ "$fmt" = codex ]; then
     {
       echo "# 由 adapters/render.sh 从 adapters/tiers.tsv 生成，请改 tiers.tsv 后重新生成，不要手改。"
-      echo "# 已按官方文档核对（2026-11-25），未实机运行：必填 name / description / developer_instructions，"
+      echo "# 已实机核实（codex-cli 0.177.3，2026-12-12）：必填 name / description / developer_instructions，"
       echo "# 可选 model / model_reasoning_effort；放在 ~/.codex/agents/（个人）或 <项目>/.codex/agents/（项目）。"
       echo "# sandbox_mode / approval_policy 等写在这里不会覆盖父会话，不要依赖。"
       echo "name = \"$name\""
