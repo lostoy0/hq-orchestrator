@@ -30,7 +30,7 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 - task 记录的 `flags` 加 `pack_model:current|param|auto`。
 - 选的模型比档位需要的强很多时（例如当前会话是最强模型、任务只有 T0/T1），包头加一行“可换更省：<该档映射的模型>”，帮用户省额度。
 - 选的模型明显弱于档位需要时（例如 T3/T4 任务指定了小模型），包头标 `⚠` 写明风险，**照出、不降档**，由用户决定换不换。
-- **思考深度用通用词**（`low` / `medium` / `high` / `xhigh`），启动提示词里附这张对照表，执行端按自己的界面设置：
+- **思考深度用通用词**（`low` / `medium` / `high` / `xhigh`），由用户发提示词前在执行端界面里设置。下面这张对照表**只用于包头**：`render-prompt` 按推荐模型只取对应的一行写在包头，**不放进启动提示词**（提示词里不出现任何模型名、厂商名或思考深度设置方法，见 0.4）：
 
 | 执行端 | 设置方法 |
 |---|---|
@@ -42,9 +42,10 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 
 ### 0.3 输出格式（聊天里展示，同时落盘）
 
-先把本批写成计划 JSON（字段见第 5 节，带上 `title`、`tier`、`model`、`effort`、`est_min`），依次运行：
+先给每包写好任务说明 `.hq/packs/<pack_id>/<id>.brief.md`（按 `brief-template.md` 的目标、背景与入口、范围、验收标准、验证几节写，**不写**分支与提交、交付格式、模型和思考深度，这些由脚本统一生成），再把本批写成计划 JSON（字段见第 5 节，带上 `title`、`tier`、`model`、`effort`、`est_min`、`brief`，顶层带 `repo`、`base_sha`、`push`），依次运行：
 1. `federated-locks.py check-plan --file <锁表> --plan <计划>`；
-2. `federated-locks.py render-cards --file <锁表> --plan <计划> --reserve --pack-id <pack_id> --markdown`。`--reserve` 把这批登记为**预留**（pending），防止下一次 `--pack` 生成和它们写界重叠的包（见 0.5）。
+2. `federated-locks.py render-prompt --file <锁表> --plan <计划> --out-dir .hq/packs/<pack_id> --markdown`：生成每包的包头和启动提示词，同时写进 `<id>.prompt.md`。有 `⚠` 警告（任务说明里出现了模型/厂商名、宿主专有的工具或命令写法、思考深度设置）时，先改任务说明再重新生成；确实是任务内容本身需要的（例如任务就是改某个模型的适配代码），保留并在包头说明；
+3. `federated-locks.py render-cards --file <锁表> --plan <计划> --reserve --pack-id <pack_id> --markdown`。`--reserve` 把这批登记为**预留**（pending），防止下一次 `--pack` 生成和它们写界重叠的包（见 0.5）。
 
 每包按下面的格式输出，末尾附**多批组合开工报备**：
 
@@ -54,7 +55,7 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 
 ① 启动提示词（复制到任意模型的新会话）
 ```text
-<自包含启动提示词，见 0.4>
+<render-prompt 生成的启动提示词，见 0.4>
 ```
 
 ② 开工报备（执行端开工后，复制回 HQ）
@@ -63,20 +64,31 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 ```
 ````
 
-同时把每包写进 `.hq/packs/<pack_id>/S1.md`，再写一个 `index.md`（包列表、档位、模型、预留到期时间）。提示词很长时，用户直接打开文件复制，不用在聊天里翻。
+同时把每包写进 `.hq/packs/<pack_id>/`：`render-prompt --out-dir` 写的 `<id>.prompt.md`，加 `S1.md`（包头 + 开工报备），再写一个 `index.md`（包列表、档位、模型、预留到期时间）。提示词很长时，用户直接打开文件复制，不用在聊天里翻。
 
 ### 0.4 启动提示词：执行端 SOP（`--sop lite`，默认）
 
-执行端可能是任何厂商的模型，可能没装 hq、没有子代理，所以提示词必须**完全自包含**：按 `brief-template.md` 写全目标、背景、范围、验收、验证（宿主中立，不出现任何宿主专有的工具名），再附下面 8 步和内联的同步卡片模板。Antigravity 远程容器这类一个会话里能再拆 4–6 路的执行端用 `--sop full`（第 2 节的 8 步）。
+执行端可能是任何厂商的模型、运行在任何工具里，可能没装 hq、没有子代理，所以提示词必须**完全自包含、模型中立**。**不要手写**，一律用 `federated-locks.py render-prompt` 从固定模板生成，HQ 只写任务说明（brief）。模板保证：
+- **不出现任何模型名、厂商名、思考深度设置方法**，也不出现某个宿主专有的工具名或命令写法（如 `/hq`、`$hq`、子代理工具名）。推荐模型和思考深度只写在包头给用户看；用户换了模型照样能用同一份提示词。
+- **按能力而不是按厂商适配环境**：
+  - 第 0 节先确认能读写仓库、能运行 shell 和 git，做不到就直接输出【HQ 释放锁报备】（blocked），不硬做；
+  - 工作区二选一：A. 与他人共用的本地仓库开 worktree；B. 已是专属副本（云端容器、新 clone）就在原地建分支；
+  - git 写操作被沙箱或权限拒绝时，请用户批准这一条命令，不绕过，批不下来按 PARTIAL/blocked 交付；
+  - 平台只允许推送到它指定的分支时，推到那里，并在卡片写实际分支名。
+- **执行端未必知道的信息给出取法**：用时用开工、收尾各跑一次 `date -u` 算；`执行模型` 留空让执行端如实填（不知道写 unknown）。HQ 记 runs 时以开工报备里的推荐模型兜底（0.6）。
+- 写界和禁止修改清单由脚本从计划、锁表里的活跃锁和预留包算出，HQ 不用手抄。
+- **任务说明自检**：`render-prompt` 检查任务说明里的模型/厂商名、宿主专有写法、思考深度设置，给出 `⚠`（`--strict` 时退出码 3）。
 
-1. **建独立 worktree**：`git fetch origin`，再运行 `git worktree add ../<仓库名>-wt-<会话ID> -b hq/<会话ID> <base_sha>`。路径或分支已存在就停下报告，不覆盖、不删别人的。
+模板里的执行步骤和下面 8 步一致。Antigravity 远程容器这类一个会话里能再拆 4–6 路的执行端用 `--sop full`（第 2 节的 8 步），它仍由 HQ 按第 2 节手写。
+
+1. **建独立工作区**：`git fetch origin`，与他人共用的本地仓库运行 `git worktree add ../<仓库名>-wt-<会话ID> -b hq/<会话ID> <base_sha>`；已是专属副本（云端容器、新 clone）就 `git switch -c hq/<会话ID> <base_sha>`。路径或分支已存在就停下报告，不覆盖、不删别人的；git 写操作被沙箱拒绝就请用户批准该命令，不绕过。
 2. **只改独占写界**：提示词里列出独占写界、可写的公共收敛文件、禁止修改清单（HQ 独占文件 + 其他会话的写界）。
 3. **按验证级别验证**：跑 HQ 给的命令，并行度按提示词限制；只跑受影响部分。
 4. **写界自检**：`git diff --name-only <base_sha>..HEAD` 必须全部落在写界内。
 5. **自审**：执行端有子代理就派一个只读审查，只给 diff 和验收标准；没有就跳过，在卡片里写“未独立审查”（HQ 收口时会审）。
 6. **推送**：`git fetch origin && git rebase origin/<目标分支>`，然后按 `--push`：默认 `branch` 只推 `hq/<会话ID>`，**不直推目标分支**；`direct` 才直推（需用户在命令里明确给出）。仓库没有远程、执行端和 HQ 在同一台机器上时，只在本地分支 `hq/<会话ID>` 上提交，HQ 在同一个 `.git` 里直接看得到。禁止强推。
 7. **清理**：`git worktree remove ../<仓库名>-wt-<会话ID>`，`git worktree prune`。
-8. **输出同步卡片**：最后一条消息按内联模板手填【HQ 同步汇报卡片】（含 `执行端`、`执行模型`、`用时`）。执行端装了 hq 时，可以改用 `/hq --report`、`/hq --stop` 自动生成。
+8. **输出同步卡片**：最后一条消息按内联模板手填【HQ 同步汇报卡片】（含 `执行端`、`执行模型`、`用时`）。
 
 做不完时照样推送已完成部分，卡片写 `收口状态: PARTIAL` 和中断点；一个提交都没推送就输出【HQ 释放锁报备】（模板同样内联）。
 
@@ -92,7 +104,7 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 
 按第 3 节卡片 2 的 `/hq --sync` 流程，另加：
 - `push_policy: branch` 时：`git fetch origin hq/<会话ID>`（同机无远程就直接读本地分支）→ `audit` 零越界 → **按 `SKILL.md` 第 8 步审核**。外部执行端一律按“辅助执行者”的标准审：改动超过约 150 行，或档位 T3 及以上，另派只读独立审核 → 按 PLAYBOOK `merge_default` 合入 → `unlock --reason done|partial`。
-- runs 记录：`channel: "F"`，`model: "<执行端>:<模型>"`（取卡片的 `执行端`、`执行模型`；没写就用包里推荐的，并在 `notes` 注明“未回报”），`effort` 同理，`actual_min` 取 `用时`。这样 `/hq-retro` 能按模型比较外部执行端的一次通过率。
+- runs 记录：`channel: "F"`，`model: "<执行端>:<模型>"`（取卡片的 `执行端`、`执行模型`；没写或写 `unknown` 就用包里推荐的，并在 `notes` 注明“未回报”），`effort` 同理，`actual_min` 取 `用时`。这样 `/hq-retro` 能按模型比较外部执行端的一次通过率。
 - `auto_relay` 补位时同样遵守 0.1 的 N 上限：空出几个位就补几个包，补的包同样 `--reserve`。
 
 ---
@@ -155,7 +167,7 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 HQ 每次通过 `/hq --pack [N]`、`/hq --fed` 或收口自动接力输出外部会话批次（`S1..Sk`）时：
 1. 先用 `python3 <scripts>/federated-locks.py check-plan --file <锁表> --plan <计划JSON>` 核验零冲突；
 2. 每包先写一行包头：会话 ID、标题、档位（分数）、推荐模型 / 思考深度、预计用时、选档理由（见 0.2、0.3）；
-3. 对每个外部会话输出**完整自包含的启动提示词**（外部会话看不到 HQ 上下文，必须写清仓库/分支与 `base_sha`、独占写界、禁止修改列表、公共收敛文件归属、验收标准、对应的 SOP（`lite` 见 0.4，`full` 见第 2 节）、思考深度对照表、内联的汇报卡片模板；执行端装了 hq 时再附一句“运行中随时可用 `/hq --report` 出卡片、`/hq --stop` 安全刹车收口”）；
+3. 对每个外部会话输出**完整自包含、模型中立的启动提示词**：`lite` 用 `render-prompt` 生成（见 0.4），它已写清仓库与 `base_sha`、独占写界、禁止修改列表、公共收敛文件归属、SOP 和内联的汇报卡片模板；HQ 只负责任务说明（目标、背景、验收、验证）。提示词里不放思考深度对照表、模型名和宿主专有命令；`full` 按第 2 节手写，同样遵守这条；
 4. **在每条启动提示词下方同步配好可直接 1 秒复制的 `【HQ 开工报备】` 文案（单项版），多于 1 批时在末尾再附一份「多批组合版」**（用 `federated-locks.py render-cards --reserve --markdown` 生成并登记预留）；
 5. 把每包写进 `.hq/packs/<pack_id>/`（见 0.3）。
 
@@ -266,6 +278,7 @@ HQ 每次通过 `/hq --pack [N]`、`/hq --fed` 或收口自动接力输出外部
 | `unlock --file <锁表> --id <S1> [--reason done\|partial\|aborted\|timeout\|cancel\|manual]` | 释放活跃锁或撤销预留包，记入 `history` |
 | `status --file <锁表> [--markdown]` | 输出当前活跃锁、预留包与公共收敛文件归属（JSON 或 Markdown 表） |
 | `render-cards --plan <plan.json \| -> [--file <锁表>] [--reserve [--ttl-h <小时>] [--pack-id <id>]] [--markdown]` | 校验计划无冲突（含活跃锁与预留包）后生成单项版 + 多批组合版 `【HQ 开工报备】` 文案；`--reserve` 同时把这批登记为预留 |
+| `render-prompt --plan <plan.json> [--file <锁表>] [--id <S1>] [--repo <名或地址>] [--base-sha <sha>] [--push branch\|direct] [--parallel <n>] [--out-dir <目录>] [--strict] [--markdown]` | 按固定模板生成外部任务包的**模型中立**启动提示词（任务说明取批次的 `brief` 文件，禁止修改清单从计划和锁表算出），包头给出推荐模型/思考深度和对应执行端的设置方法；检查任务说明里的模型/厂商名、宿主专有写法、思考深度设置并给出 `warnings`，`--strict` 时有警告退出码 3 |
 | `render-report --kind sync\|release --id <S1> [--status DONE\|PARTIAL] [--repo <dir> --base <ref>] [--executor <x> --model <m> --effort <e> --minutes <n>] [--markdown]` | 自动从 git 提取提交区间、`diff --stat` 摘要与 worktree 状态，生成标准 `【HQ 同步汇报卡片】`（`DONE`/`PARTIAL`）或 `【HQ 释放锁报备】` |
 
-**计划 JSON**：批次数组，或 `{"batches": [...], "hq_exclusive_files": [...], "convergent_files": [...]}`。每个批次：`id`（必填）、`writes`/`convergent`（至少一个）、`tasks`、`branch`（默认 `main`）、`note`；`/hq --pack` 另带可选的 `title`、`tier`（`T0`–`T4`）、`model`、`effort`（`minimal/low/medium/high/xhigh/max/none`）、`est_min`、`pack_id`。不带这些字段的旧计划照常可用，卡片格式不变。
+**计划 JSON**：批次数组，或 `{"batches": [...], "hq_exclusive_files": [...], "convergent_files": [...]}`。每个批次：`id`（必填）、`writes`/`convergent`（至少一个）、`tasks`、`branch`（默认 `main`）、`note`；`/hq --pack` 另带可选的 `title`、`tier`（`T0`–`T4`）、`model`、`effort`（`minimal/low/medium/high/xhigh/max/none`）、`est_min`、`pack_id`，以及 `render-prompt` 用的 `brief`（任务说明文件路径，相对计划文件）；计划对象顶层可带 `repo`、`base_sha`、`push`（`branch`/`direct`）。不带这些字段的旧计划照常可用，卡片格式不变。

@@ -404,6 +404,83 @@ class FederatedLocksTest(unittest.TestCase):
         self.assertEqual(st["active_count"], 1)
         self.assertEqual(st["pending_count"], 1)
 
+    # ---- render-prompt：模型中立的启动提示词 ----
+    def _prompt_plan(self, brief_text="## 目标\n给 api 加导出接口。\n\n## 验收标准\n1. 返回 CSV\n", **top):
+        with open(os.path.join(self.tmp, "S1.brief.md"), "w", encoding="utf-8") as fh:
+            fh.write(brief_text)
+        with open(os.path.join(self.tmp, "S2.brief.md"), "w", encoding="utf-8") as fh:
+            fh.write("## 目标\n改前端。\n```sh\n# 注释不是标题\n```\n")
+        plan = {"repo": "git@github.com:acme/shop.git", "base_sha": "0123456789abcdef0123456789abcdef01234567",
+                "batches": [
+                    {"id": "S1", "title": "导出", "tasks": ["T-1"], "writes": ["apps/api/**"], "tier": "T2",
+                     "model": "gpt-6.2-sol", "effort": "medium", "est_min": 40, "brief": "S1.brief.md"},
+                    {"id": "S2", "title": "前端", "tasks": ["T-2"], "writes": ["apps/web/**"], "convergent": ["openapi/"],
+                     "tier": "T1", "model": "claude-sonnet-5-5", "effort": "low", "brief": "S2.brief.md"}]}
+        plan.update(top)
+        return self.write_plan(plan)
+
+    def test_render_prompt_is_model_neutral_and_complete(self):
+        out = self.run_json("render-prompt", "--plan", self._prompt_plan())
+        by = {p["id"]: p for p in out["prompts"]}
+        mod = __import__("importlib").util
+        spec = mod.spec_from_file_location("fl", SCRIPT); fl = mod.module_from_spec(spec); spec.loader.exec_module(fl)
+        for sid, p in by.items():
+            text = p["prompt"]
+            # 整段提示词（模板 + 中立的任务说明）不含模型/厂商名、宿主专有写法、思考深度设置
+            self.assertEqual(fl.lint_pack_text(text), [], sid)
+            self.assertEqual(p["warnings"], [])
+            for must in ("【HQ 同步汇报卡片】", "【HQ 释放锁报备】", "git switch -c hq/%s" % sid,
+                         "git worktree add ../shop-wt-%s -b hq/%s" % (sid, sid), "date -u", "blocked",
+                         "git push origin hq/%s" % sid, "会话ID: %s" % sid, "执行模型: <你的模型名>"):
+                self.assertIn(must, text, (sid, must))
+            self.assertNotIn(p["recommend"]["model"], text)
+        # 禁止修改：HQ 独占文件 + 其他批次的写界，不含自己的
+        s1 = by["S1"]["prompt"]
+        forb = [l for l in s1.splitlines() if l.startswith("- 禁止修改")][0]
+        self.assertIn(".hq/LEDGER.md", forb); self.assertIn("apps/web/**", forb); self.assertIn("openapi/", forb)
+        self.assertNotIn("apps/api/**", forb)
+        # 任务说明的标题降级挂到“## 1. 任务说明”下面，代码块里的 # 不动
+        self.assertIn("#### 目标", s1); self.assertNotIn("\n## 目标", s1)
+        self.assertIn("\n# 注释不是标题", by["S2"]["prompt"])
+        # 包头的思考深度设置方法按推荐模型给出，只在包头
+        self.assertIn("model_reasoning_effort", by["S1"]["recommend"]["effort_hint"])
+        self.assertIn("Claude", by["S2"]["recommend"]["effort_hint"])
+        md = self.run_cli("render-prompt", "--plan", self._prompt_plan(), "--markdown").stdout
+        self.assertIn("推荐 gpt-6.2-sol / medium（在 Codex 里设 model_reasoning_effort", md)
+        self.assertIn("预计 40 分钟", md)
+
+    def test_render_prompt_flags_model_specific_brief(self):
+        plan = self._prompt_plan("## 目标\n用 Claude 的 Agent 工具审查，思考深度设为 high，再运行 /hq --report 和 spawn_agent。\n")
+        out = self.run_json("render-prompt", "--plan", plan, "--id", "S1")
+        kinds = {w["kind"]: w["matches"] for w in out["prompts"][0]["warnings"]}
+        self.assertIn("Claude", kinds["model_or_vendor_name"])
+        self.assertTrue({"/hq", "Agent 工具", "spawn_agent"} <= set(kinds["host_specific_tool"]))
+        self.assertIn("effort_setting", kinds)
+        self.assertEqual([p["id"] for p in out["prompts"]], ["S1"])
+        self.run_cli("render-prompt", "--plan", plan, "--strict", rc=3)
+        md = self.run_cli("render-prompt", "--plan", plan, "--markdown").stdout
+        self.assertIn("⚠ 任务说明里有模型/厂商名", md)
+
+    def test_render_prompt_lock_file_direct_push_out_dir_and_errors(self):
+        self.run_cli("init", "--file", self.lockfile)
+        self.run_cli("lock", "--file", self.lockfile, "--id", "S9", "--writes", "libs/core/**")
+        outdir = os.path.join(self.tmp, "packs")
+        out = self.run_json("render-prompt", "--plan", self._prompt_plan(push="direct"), "--file", self.lockfile,
+                            "--out-dir", outdir, "--parallel", "4")
+        s1 = out["prompts"][0]["prompt"]
+        self.assertIn("libs/core/**", [l for l in s1.splitlines() if l.startswith("- 禁止修改")][0])
+        self.assertIn("git push origin HEAD:main", s1)
+        self.assertIn("并行度不超过 4", s1)
+        with open(os.path.join(outdir, "S1.prompt.md"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read().strip(), s1.strip())
+        # 缺 brief、缺 repo/base_sha、非法 sha、未知 id
+        bad = self.write_plan({"repo": "r", "base_sha": "abcdef1", "batches": [{"id": "S1", "writes": ["a/**"]}]}, "bad.json")
+        self.run_cli("render-prompt", "--plan", bad, rc=2)
+        nob = self.write_plan({"batches": [{"id": "S1", "writes": ["a/**"], "brief": "S1.brief.md"}]}, "nob.json")
+        self.run_cli("render-prompt", "--plan", nob, rc=2)
+        self.run_cli("render-prompt", "--plan", nob, "--repo", "r", "--base-sha", "not-a-sha", rc=2)
+        self.run_cli("render-prompt", "--plan", self._prompt_plan(), "--id", "S7", rc=1)
+
     def test_render_report_executor_fields(self):
         base = ["render-report", "--kind", "sync", "--id", "S1", "--tasks", "T1"]
         old = self.run_json(*base)["card"]

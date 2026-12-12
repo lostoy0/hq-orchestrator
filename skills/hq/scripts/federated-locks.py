@@ -1013,6 +1013,276 @@ def cmd_render_report(args):
     return 0
 
 
+# ---------------------------------------------------------------------------
+# render-prompt：外部任务包的启动提示词（模型中立）
+# 提示词会被发给任意厂商、任意工具里的会话，所以：
+#   - 不写任何具体模型名、厂商名、思考深度设置方法，也不写某个宿主专有的工具名或命令写法；
+#     推荐模型和思考深度只放在包头（给用户看），不进提示词；
+#   - 按“能力”而不是按“厂商”适配环境：有没有 shell、是不是专属副本、git 写操作会不会被沙箱拒绝；
+#   - 用时、执行模型这类执行端自己未必知道的信息，给出取得的办法或留空让它如实填写。
+# HQ 写的任务说明（brief）会被检查，含模型/厂商名或宿主专有工具名时给出 warnings。
+
+PACK_LINT_RULES = [
+    ("model_or_vendor_name", re.compile(
+        r"(?i)(?<![A-Za-z0-9])(claude|opus|sonnet|haiku|fable|anthropic|openai|chatgpt|gpt-?\d[\w.-]*|o[1-9](?:-mini)?|codex|gemini|antigravity|kimi|moonshot|deepseek|qwen|glm-?\d|grok|llama|mistral)(?![A-Za-z0-9])")),
+    ("host_specific_tool", re.compile(
+        r"(?<![A-Za-z0-9_])(/hq(?:-[a-z]+)?\b|\$hq\b|TaskCreate|TaskUpdate|subagent_type|spawn_agent|send_message|SendMessage|wait_agent|interrupt_agent|run_in_background|ScheduleWakeup|AskUserQuestion|_host\b|Agent 工具|Task 工具)")),
+    ("effort_setting", re.compile(
+        r"(?i)(model_reasoning_effort|reasoning[_ ]effort|thinking[_ ]level|--effort\b|思考深度设为|effort\s*[:=])")),
+]
+
+EFFORT_HINTS = [
+    # (模型名里包含的关键词, 该执行端设置思考深度的方法)；只用于包头，不进提示词
+    (("claude", "opus", "sonnet", "haiku", "fable"), "在 Claude 的 effort / thinking 里选同名档位"),
+    (("gpt", "codex", "o1", "o3", "o4"), "在 Codex 里设 model_reasoning_effort 为同名档位"),
+    (("gemini", "antigravity"), "thinking level：low 选 low，medium 及以上选 high"),
+    (("kimi", "moonshot", "deepseek", "qwen", "glm"), "只有思考开/关时：low 关思考，其余开思考"),
+]
+
+
+def effort_hint(model, effort):
+    if not effort:
+        return ""
+    m = (model or "").lower()
+    for keys, hint in EFFORT_HINTS:
+        if any(k in m for k in keys):
+            return hint
+    return "按执行端界面选同名思考深度；不能设置就用默认"
+
+
+def lint_pack_text(text):
+    out = []
+    for kind, rx in PACK_LINT_RULES:
+        hits = sorted(set(mt.group(1) if mt.groups() else mt.group(0) for mt in rx.finditer(text or "")))
+        if hits:
+            out.append({"kind": kind, "matches": hits[:10]})
+    return out
+
+
+def _read_brief(path, base_dir):
+    if not path:
+        return None
+    full = path if os.path.isabs(path) else os.path.join(base_dir, path)
+    try:
+        with open(full, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError as e:
+        die("读不了任务说明 %s: %s" % (full, e), 2)
+
+
+def _repo_name(repo):
+    r = (repo or "").rstrip("/")
+    name = r.rsplit("/", 1)[-1].rsplit(":", 1)[-1] if r else ""
+    if name.endswith(".git"):
+        name = name[:-4]
+    return name or "repo"
+
+
+def _demote_headings(text):
+    """任务说明里的 Markdown 标题降两级（# → ###），挂到提示词“## 1. 任务说明”下面；代码块里的不动。"""
+    out, fence = [], None
+    for line in text.splitlines():
+        m = re.match(r"^\s*(`{3,}|~{3,})", line)
+        if m:
+            tok = m.group(1)
+            if fence is None:
+                fence = tok
+            elif tok.startswith(fence[0]) and len(tok) >= len(fence):
+                fence = None
+        elif fence is None and re.match(r"^#{1,4}\s", line):
+            line = "##" + line
+        out.append(line)
+    return "\n".join(out)
+
+
+def _format_list(items):
+    return ", ".join(items) if items else "none"
+
+
+def _build_prompt(b, ctx):
+    sid = b["id"]
+    br = "hq/%s" % sid
+    base = ctx["base_sha"]
+    target = b["branch"]
+    wt = "../%s-wt-%s" % (ctx["repo_name"], sid)
+    push = ctx["push"]
+    title = b.get("title") or (", ".join(b["tasks"]) or sid)
+    tasks = ", ".join(b["tasks"]) or sid
+    L = []
+    L.append("# 外部任务 %s：%s" % (sid, title))
+    L.append("")
+    L.append("你是被单独派来完成一项开发任务的执行会话。你看不到派发方的任何上下文，本提示词就是全部信息。"
+             "你可能运行在任何工具里：只用你环境里实际可用的能力，不要假设有某个特定工具；"
+             "下文的命令都是普通 shell 和 git 命令。")
+    L.append("")
+    L.append("## 0. 开工前确认环境（任一项做不到：不要改任何文件，直接按第 6 节输出【HQ 释放锁报备】，原因写 blocked）")
+    L.append("- 你能读写仓库 %s 的文件，并能运行 shell 和 git 命令。只能聊天、不能执行命令的环境做不了本任务。" % ctx["repo"])
+    L.append("- 基线提交存在：`git cat-file -e %s^{commit}`（失败先运行 `git fetch origin` 再试）。" % base)
+    L.append("- 记下开工时间：`date -u +%Y-%m-%dT%H:%M:%SZ`。收尾时再运行一次，两者相差的分钟数填进卡片的“用时”。")
+    L.append("")
+    L.append("## 1. 任务说明")
+    L.append("")
+    L.append(_demote_headings(b["_brief"]))
+    L.append("")
+    L.append("## 2. 写界（只改这里）")
+    L.append("- 只允许修改：%s" % _format_list(b["writes"]))
+    L.append("- 可写的公共收敛文件（本会话独占）：%s" % _format_list(b["convergent"]))
+    L.append("- 禁止修改：%s" % _format_list(ctx["forbidden"](sid)))
+    L.append("- 写界外的问题不要顺手改，记进卡片的“衍生/遗留风险”。")
+    L.append("")
+    L.append("## 3. 工作区（按你的环境选一种）")
+    L.append("- A. 本地仓库，可能有别人在同一个仓库里工作（默认）：`git worktree add %s -b %s %s`，之后只在这个目录里工作。" % (wt, br, base))
+    L.append("- B. 当前就是只给本任务用的全新副本（例如云端容器、刚 clone 的仓库）：不建 worktree，运行 `git switch -c %s %s`。" % (br, base))
+    L.append("- 目录或分支 %s 已存在：停下报告，不覆盖、不删除别人的东西。" % br)
+    L.append("- git 写操作（建 worktree、提交、推送）被沙箱或权限拒绝：按你所在工具的方式请用户批准这一条命令；"
+             "不要换写法、换工具绕过；批不下来就停下：**保留工作区和改动，不要删除 worktree、不要丢弃或强制清理**，按第 6 节交付"
+             "（有提交没推送写 PARTIAL，一个提交都没有就输出释放锁报备，原因 blocked，并写明未提交的改动在哪个目录）。")
+    L.append("")
+    L.append("## 4. 实现与验证")
+    L.append("- 按任务说明里的验收标准和验证级别做；只跑受影响部分的检查，并行度不超过 %d，不启动常驻服务。" % ctx["parallel"])
+    if b.get("est_min"):
+        L.append("- 预计约 %s 分钟。超过 2 倍还没完成，就把已完成的部分提交推送，按 PARTIAL 收尾。" % b["est_min"])
+    L.append("- 不要为了通过而删除、跳过测试或放宽断言。需求有歧义时选最符合目标的解释继续，把假设写进卡片。")
+    L.append("- 写界自检：`git diff --name-only %s..HEAD` 列出的每个文件都必须在第 2 节的写界内。" % base)
+    L.append("- 自审：你的环境能开只读的子会话或子代理，就让它只看 diff 和验收标准做一次审查；不能就在卡片写“未独立审查”。")
+    L.append("")
+    L.append("## 5. 提交与推送")
+    L.append("- 在分支 %s 上提交，提交信息以 `[%s]` 开头；提交正文写清改了什么、怎么验证的。" % (br, br))
+    if push == "direct":
+        L.append("- 推送：`git fetch origin && git rebase origin/%s`，验证通过后 `git push origin HEAD:%s`。禁止强推，不开 PR。" % (target, target))
+    else:
+        L.append("- 推送：`git fetch origin && git rebase origin/%s`，然后 `git push origin %s`。**不要推送到 %s**，禁止强推，不开 PR。" % (target, br, target))
+    L.append("- 平台只允许推送到它自己指定的分支：推到那个分支，在卡片里写实际的分支名。仓库没有远程：只在本地分支 %s 上提交，不用推送。" % br)
+    L.append("- 用了 A 方式且已推送成功时才清理：`git worktree remove %s`，再 `git worktree prune`；没推送成功就保留，不加 --force。" % wt)
+    L.append("")
+    L.append("## 6. 收尾输出（最后一条消息只输出下面一张卡片，照实手填）")
+    L.append("完成全部或部分任务并已推送（或本地已提交）时：")
+    L.append("```text")
+    L.append("【HQ 同步汇报卡片】")
+    L.append("会话ID: %s" % sid)
+    L.append("收口状态: DONE | PARTIAL")
+    L.append("完成任务: <只写任务ID，逗号分隔，从 %s 里选已完成的>" % tasks)
+    L.append("未完成任务: none | <任务ID：中断点>")
+    L.append("目标分支与提交: %s @ %s..<最后一个提交的 sha>（实际推送的分支：<分支名>）" % (target, base[:12]))
+    L.append("改动文件数与摘要: <git diff --stat %s..HEAD 的最后一行>" % base[:12])
+    L.append("独立只读审查: <审查结论，或“未独立审查”>")
+    L.append("本地CI验证: <运行的命令与结果摘要>")
+    L.append("清理状态: <worktree 是否已清理>")
+    L.append("衍生/遗留风险: none | <写界外发现的问题、做的假设>")
+    L.append("执行端: <你运行在哪个工具或平台>")
+    L.append("执行模型: <你的模型名> / <思考深度，不知道就写 unknown>")
+    L.append("用时: <分钟数>")
+    L.append("```")
+    L.append("一个提交都没推送（也没在本地提交）就中止时：")
+    L.append("```text")
+    L.append("【HQ 释放锁报备】")
+    L.append("会话ID: %s" % sid)
+    L.append("原因: blocked | aborted | timeout")
+    L.append("远端分支状态: 未推送")
+    L.append("说明: <一句话：卡在哪、缺什么（命令原文和报错）；有未提交的改动写明所在目录>")
+    L.append("```")
+    return "\n".join(L)
+
+
+def cmd_render_prompt(args):
+    raw_batches, ex, cv = load_plan(args.plan)
+    plan_obj = {}
+    if args.plan != "-":
+        try:
+            with open(args.plan, encoding="utf-8") as fh:
+                plan_obj = json.load(fh)
+        except (OSError, ValueError):
+            plan_obj = {}
+    if not isinstance(plan_obj, dict):
+        plan_obj = {}
+    base_dir = os.path.dirname(os.path.abspath(args.plan)) if args.plan != "-" else os.getcwd()
+    st = load_state(args.file, allow_missing=True) if args.file else empty_state()
+    hq_ex = norm_list(ex) if ex else list(st.get("hq_exclusive_files") or DEFAULT_HQ_EXCLUSIVE)
+    repo = (args.repo or plan_obj.get("repo") or "").strip()
+    base_sha = (args.base_sha or plan_obj.get("base_sha") or "").strip()
+    if not repo or not base_sha:
+        die("render-prompt 需要仓库（--repo 或计划里的 repo）和基线提交（--base-sha 或计划里的 base_sha）", 2)
+    if not re.match(r"^[0-9a-fA-F]{7,64}$", base_sha):
+        die("base_sha 必须是提交 sha: %r" % base_sha, 2)
+    push = (args.push or plan_obj.get("push") or "branch").strip()
+    if push not in ("branch", "direct"):
+        die("push 只能是 branch 或 direct", 2)
+    normed = []
+    for rb in raw_batches:
+        b = normalize_batch(rb)
+        brief = _read_brief((rb.get("brief") if isinstance(rb, dict) else None), base_dir)
+        if not brief:
+            die("批次 %s 缺少任务说明（brief：HQ 写好的说明文件路径）" % b["id"], 2)
+        b["_brief"] = brief
+        normed.append(b)
+    if args.id:
+        if args.id not in [b["id"] for b in normed]:
+            die("计划里没有批次 %s" % args.id, 1)
+    live_pending, _ = split_pending(st)
+    others = {}
+    for k, rec in list((st.get("locks") or {}).items()) + list(live_pending.items()):
+        if isinstance(rec, dict):
+            others[k] = norm_list((rec.get("writes") or []) + (rec.get("convergent") or []))
+    for b in normed:
+        others[b["id"]] = b["writes"] + b["convergent"]
+
+    def forbidden(sid):
+        items = list(hq_ex)
+        for k, ws in sorted(others.items()):
+            if k != sid:
+                items += ws
+        seen, out = set(), []
+        for x in items:
+            if x not in seen:
+                seen.add(x); out.append(x)
+        return out
+
+    ctx = {"repo": repo, "repo_name": _repo_name(repo), "base_sha": base_sha, "push": push,
+           "parallel": max(1, int(args.parallel)), "forbidden": forbidden}
+    results = []
+    for b in normed:
+        if args.id and b["id"] != args.id:
+            continue
+        prompt = _build_prompt(b, ctx)
+        rec = {"id": b["id"], "prompt": prompt, "warnings": lint_pack_text(b["_brief"])}
+        if b.get("model") or b.get("effort"):
+            rec["recommend"] = {"model": b.get("model"), "effort": b.get("effort"),
+                                "effort_hint": effort_hint(b.get("model"), b.get("effort"))}
+        results.append(rec)
+    if args.out_dir:
+        os.makedirs(args.out_dir, exist_ok=True)
+        for r in results:
+            with open(os.path.join(args.out_dir, "%s.prompt.md" % r["id"]), "w", encoding="utf-8") as fh:
+                fh.write(r["prompt"] + "\n")
+    has_warn = any(r["warnings"] for r in results)
+    if args.markdown:
+        out = []
+        by_id = {b["id"]: b for b in normed}
+        for r in results:
+            b = by_id[r["id"]]
+            head = "### %s · %s" % (r["id"], b.get("title") or ", ".join(b["tasks"]) or r["id"])
+            if b.get("tier"):
+                head += " ｜ %s" % b["tier"]
+            if r.get("recommend"):
+                rc = r["recommend"]
+                head += " ｜ 推荐 %s" % " / ".join(x for x in (rc["model"], rc["effort"]) if x)
+                if rc["effort_hint"]:
+                    head += "（%s）" % rc["effort_hint"]
+            if b.get("est_min"):
+                head += " ｜ 预计 %s 分钟" % b["est_min"]
+            block = [head, ""]
+            for w in r["warnings"]:
+                block.append("> ⚠ 任务说明里有%s：%s（提示词要能发给任何模型，确认是任务内容本身需要，否则改掉）" % (
+                    {"model_or_vendor_name": "模型/厂商名", "host_specific_tool": "宿主专有的工具或命令写法",
+                     "effort_setting": "思考深度设置"}[w["kind"]], ", ".join(w["matches"])))
+            block += ["① 启动提示词（复制到任意模型的新会话）", "````text", r["prompt"], "````"]
+            out.append("\n".join(block))
+        print("\n\n".join(out))
+    else:
+        print(json.dumps({"ok": True, "prompts": results}, ensure_ascii=False, indent=2))
+    return 3 if (has_warn and args.strict) else 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="hq 联邦多会话（F 通道）全局写锁与零越界审计工具")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1088,6 +1358,18 @@ def main(argv=None):
     s.add_argument("--minutes", type=float, default=None, help="实际用时（分钟，kind=sync 可选）")
     s.add_argument("--markdown", action="store_true", help="输出带 text 围栏的可复制文案")
 
+    s = sub.add_parser("render-prompt", help="生成外部任务包的模型中立启动提示词（检查任务说明里的模型/宿主专有写法）")
+    s.add_argument("--plan", required=True, help="计划 JSON；批次带 brief（HQ 写好的任务说明文件，相对计划文件）")
+    s.add_argument("--file", help="可选锁表路径：把活跃锁和预留包的写界列进禁止修改")
+    s.add_argument("--id", default=None, help="只生成这个批次")
+    s.add_argument("--repo", default=None, help="仓库名或地址（默认取计划里的 repo）")
+    s.add_argument("--base-sha", default=None, help="基线提交 sha（默认取计划里的 base_sha）")
+    s.add_argument("--push", choices=["branch", "direct"], default=None, help="推送方式（默认取计划里的 push，再默认 branch）")
+    s.add_argument("--parallel", type=int, default=2, help="验证命令并行度上限（默认 2）")
+    s.add_argument("--out-dir", default=None, help="同时把每包提示词写成 <dir>/<id>.prompt.md")
+    s.add_argument("--strict", action="store_true", help="任务说明有警告时退出码 3")
+    s.add_argument("--markdown", action="store_true")
+
     args = ap.parse_args(argv)
     return {
         "init": cmd_init,
@@ -1098,6 +1380,7 @@ def main(argv=None):
         "status": cmd_status,
         "render-cards": cmd_render_cards,
         "render-report": cmd_render_report,
+        "render-prompt": cmd_render_prompt,
     }[args.cmd](args)
 
 
