@@ -37,7 +37,7 @@
 
 **Codex、OpenCode、Cursor、dsh、Antigravity**（一行脚本，自动检测本机装了哪些工具）：
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.3/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.4/install.sh | bash -s -- --host auto
 ```
 
 装好后重开会话，给它一个目标：
@@ -50,25 +50,27 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.3/ins
 
 ## 命令速查
 
-| 命令 | 作用 |
-|---|---|
-| `/hq <目标>` | 统筹完成一个目标（一批） |
-| `/hq --stay [目标]` | 常驻模式：本会话一批接一批地统筹，直到你说“退出常驻” |
-| `/hq --fed`（如 `/hq --stay --fed`） | 联邦多会话常驻模式（F 通道）：开启全局写锁、成对启动包（提示词 + 可 1 秒复制的开工报备）与收口自动接力 |
-| `/hq --pack [N] [--model <名\|auto>]` | 任意宿主可用：拉出一批可并行的外部任务包（默认最多 5 个），每包 = 自包含启动提示词 + 开工报备，按难度标推荐模型和思考深度（模型默认当前会话模型）；你手动发给任意模型的会话执行，完工卡片贴回 HQ 审核归并。没开工的包会预留写界，下次打包不重叠 |
-| `/hq --lock` / `/hq --sync` / `/hq --unlock <id>` | 登记外部写锁（自动识别 `【HQ 开工报备】`）、拉取零越界审计并自动接力（`【HQ 同步汇报卡片】`）、异常释锁（`【HQ 释放锁报备】`） |
-| `/hq --handoff` | 更新交接手册并输出含最新活跃外部锁与完整规约的新 HQ 一键接班提示词 |
-| `/hq --report [final]` | 只读生成当前状态/完工/终止汇报文案（不改代码、不中断在跑任务）；外部会话直接输出可复制的 `【HQ 同步汇报卡片】`/`【HQ 释放锁报备】` |
-| `/hq --stop [--push\|--no-push\|--now]` | 6 步安全刹车收口：在最近安全边界停下 → 校验并分级提交推送（半成品严禁直推 `main`，改推 `hq/wip-*`）→ 更新进度/清理 worktree → 输出终止或同步汇报文案 |
-| `/hq --backlog R1` | 按 `/hq-plan` 产出的计划清单执行一个版本 |
-| `/hq --update` | 把本项目和个人目录里的 hq 升级到最新发布版本，并检查有没有重复安装（插件安装的会告诉你在 `/plugin` 里怎么更新） |
-| `/hq --assist codex <目标>` | 本次把中低难度任务交给辅助执行者 |
-| `/hq --assist codex --save` | 保存辅助执行者设置（所有项目），不开始运行；`--save-project` 只对本项目 |
-| `/hq --assist-show` | 查看生效的辅助执行者设置并校验 |
-| `/hq-retro` | 复盘运行数据，给出有证据的改进建议；`--export` 导出脱敏数据 |
-| `/hq-research`、`/hq-prd`、`/hq-design`、`/hq-arch`、`/hq-plan` | 阶段技能：调研、需求、设计、架构、计划 |
-| `/hq-blueprint` | 一键跑完上面的阶段，产出项目蓝图 |
-| `/hq-launch` | 上线前按 46 项清单检查 |
+| 命令 | 作用 | 例子（可直接复制） |
+|---|---|---|
+| `/hq <目标>` | 统筹完成一个目标（一批） | `/hq 给 api 加导出 CSV，并补齐测试和文档` |
+| `/hq --stay [目标]` | 常驻模式：本会话一批接一批地统筹，直到你说“退出常驻”；不给目标时先探索项目、给出推荐再等你选 | `/hq --stay`<br>`/hq --stay 先把导出 CSV 做完` |
+| `/hq --backlog [清单路径] [版本或任务]` | 按 `/hq-plan` 产出的计划清单执行；不给版本时取第一个还有待办的版本 | `/hq --backlog R1`<br>`/hq --backlog B-003,B-004`<br>`/hq --backlog docs/plan/backlog.json R2` |
+| `/hq --pack [N] [--model <名\|auto>] [--push branch\|direct] [--sop lite\|full] [目标]` | 任意宿主可用：拉出一批可并行的外部任务包（默认最多 5 个），每包 = 模型中立的启动提示词 + 开工报备；你手动发给任意模型的会话执行，完工卡片贴回 HQ 审核归并。没开工的包会预留写界，下次打包不重叠。详见[跨模型外部任务包](#跨模型外部任务包一个主会话任意模型并行干活) | `/hq --pack`<br>`/hq --pack 3 --model auto`<br>`/hq --pack 2 --model gpt-6.2-sol 给 api 加导出 CSV` |
+| `/hq --fed` | 联邦多会话模式（F 通道）：开启全局写锁、成对启动包与收口自动接力；可和 `--stay`、`--backlog` 组合 | `/hq --stay --fed`<br>`/hq --fed --backlog R1` |
+| `/hq --lock` | 登记外部会话的写锁；直接粘贴 `【HQ 开工报备】` 也会自动触发 | `/hq --lock` 后粘贴开工报备 |
+| `/hq --sync` | 拉取外部会话的提交、零越界审计、审核合入并释锁，自动给出下一批包；直接粘贴 `【HQ 同步汇报卡片】` 也会自动触发 | `/hq --sync` 后粘贴同步卡片 |
+| `/hq --unlock <会话ID>` | 释放中止的外部会话的写锁，或撤销没开工的预留包；未完成任务回到就绪队列 | `/hq --unlock S2` |
+| `/hq --handoff` | 更新交接手册，输出新 HQ 一键接班提示词（含活跃外部锁和全部规约） | `/hq --handoff` |
+| `/hq --report [final]` | 只读生成状态汇报文案（不改代码、不中断在跑任务）；`final` 按完工/终止口径写；外部会话里直接输出可复制的卡片 | `/hq --report`<br>`/hq --report final` |
+| `/hq --stop [--push\|--no-push\|--now]` | 安全刹车收口：在最近安全边界停下 → 校验并分级提交推送（半成品不推 `main`，改推 `hq/wip-*`）→ 更新进度、清理 worktree → 输出终止汇报。详见[状态汇报与安全停机](#状态汇报与安全停机) | `/hq --stop`<br>`/hq --stop --push`<br>`/hq --stop --no-push`<br>`/hq --stop --now` |
+| `/hq --update` | 把本项目和个人目录里的 hq 升级到最新发布版本，并检查有没有重复安装（插件安装的会告诉你在 `/plugin` 里怎么更新） | `/hq --update` |
+| `/hq --assist <名单> [--assist-max <档>] <目标>` | 本次把中低难度任务交给辅助执行者；`off` 本次关闭 | `/hq --assist codex 给 api 加导出 CSV`<br>`/hq --assist codex,kimi --assist-max T3 <目标>`<br>`/hq --assist off <目标>` |
+| `/hq --assist … --save` / `--save-project` | 保存辅助执行者设置（所有项目 / 只本项目），不开始运行；可带 `--assist-models`、`--assist-effort`、`--assist-cli`、`--assist-env-file`。详见[辅助执行者](#辅助执行者主模型主攻难点codex--kimi-承接中低难度) | `/hq --assist codex --save`<br>`/hq --assist codex --assist-models T2=gpt-6.2-sol --assist-effort T2=high --save`<br>`/hq --assist off --save-project` |
+| `/hq --assist-show` | 查看生效的辅助执行者设置（每项来自哪一层）并校验 | `/hq --assist-show` |
+| `/hq-retro [--export]` | 复盘运行数据，给出有证据的改进建议；`--export` 只导出脱敏数据 | `/hq-retro`<br>`/hq-retro --export` |
+| `/hq-research`、`/hq-prd`、`/hq-design`、`/hq-arch`、`/hq-plan` | 阶段技能：调研、需求、设计、架构、计划。每个参数的例子见[阶段技能的参数](#阶段技能的参数) | `/hq-research 给独立开发者用的记账 App`<br>`/hq-plan --release MVP` |
+| `/hq-blueprint` | 一键跑完上面的阶段，产出项目蓝图 | `/hq-blueprint 给独立开发者用的记账 App` |
+| `/hq-launch` | 上线前按 46 项清单检查 | `/hq-launch --release R1` |
 
 用插件方式装在 Claude Code 里时，命令带前缀，如 `/hq-orchestrator:hq`。
 
@@ -137,6 +139,38 @@ $hq --assist antigravity 给 api 加导出 CSV   # Codex
 - 子会话看不到聊天记录，所以接管时之前的进度要写进台账“接管背景”。以后即使必须换新会话，也只要让新会话读 SKILL.md 和台账就能接上。
 - 每批仍会先判断值不值得编排，小目标会直接自己做；要强制派发就在目标里写“这批也全部派出去”。
 
+### 状态汇报与安全停机
+
+这两个是控制命令：收到后立即执行，不会再拆新任务、派新子会话。HQ 主会话、外部会话、普通会话都能用。
+
+| 场景 | 输入 | 会发生什么 |
+|---|---|---|
+| 想知道现在做到哪了，不打断任何任务 | `/hq --report` | 只读：输出总目标完成度、已完成（附分支和提交）、进行中和阻塞、活跃外部锁、下一步建议 |
+| 要一份收尾或终止汇报，转发给别人 | `/hq --report final` | 同上，按最终口径补齐未完成项的中断点和遗留风险 |
+| 外部会话（`S1`…）里想交差 | `/hq --report` | 有推送的提交时输出【HQ 同步汇报卡片】，没有时输出【HQ 释放锁报备】，贴回 HQ 即可 |
+| 想安全停下，提交推送按项目授权走 | `/hq --stop` | 停派 → 等正在收尾的短操作到达干净边界 → 校验 → 按 PLAYBOOK 授权提交推送 → 更新台账、清理 worktree → 输出终止汇报 |
+| 停下并推到目标分支（这次明确授权） | `/hq --stop --push` | 校验通过的改动先 `fetch` + `rebase` 再推送目标分支；没过校验的半成品仍只推 `hq/wip-*` |
+| 停下但只在本地提交 | `/hq --stop --no-push` | 只做本地提交，不推送 |
+| 立刻停，不等在跑的任务收尾 | `/hq --stop --now` | 不等在跑的子会话收尾，立即停掉它们，再走后面的校验、推送和汇报 |
+| 停下后接着做 | `/hq --stay` | 台账和锁表都保留，从停下的地方继续 |
+
+也可以直接用中文说：“出汇报”“出完工汇报”“安全停下”“收口并推送”“立刻停”。
+
+### 按计划执行
+
+`/hq-plan` 产出计划清单 `docs/plan/backlog.json` 后，`/hq --backlog` 按清单派发，任务做完回写状态：
+
+```text
+/hq --backlog                               # 第一个还有待办任务的版本
+/hq --backlog R1                            # 执行版本 R1
+/hq --backlog B-003,B-004                   # 只执行这两个任务（依赖的未完成任务一并纳入）
+/hq --backlog docs/plan/backlog.json R2     # 指定清单路径和版本
+/hq --stay --backlog R1                     # 常驻：做完 R1 等你说下一批
+/hq --backlog R1 --assist codex             # 中低难度任务交给 codex
+```
+
+也可以直接说“执行 R1”。清单检查不过时不会执行，会建议你先运行 `/hq-plan` 补全。
+
 ## 阶段技能：从想法到上线
 
 `/hq` 管“怎么把活干完”，阶段技能管“该做出什么”，跑在同一套引擎上（台账、选档、派发、审核、记录都一样）。整体设计和路线见 `docs/design-stages.md`。
@@ -168,6 +202,48 @@ $hq --assist antigravity 给 api 加导出 CSV   # Codex
 | `/hq-blueprint` | `docs/blueprint.md` | 一条命令把上面几个阶段串起来。先用 `stage-status.py` 看每个阶段的产物齐不齐、检查有没有错误、依据的上游是否已更新，只跑需要跑的；上游重跑后下游自动对齐。设计和架构并行。每个阶段结束都要过检查关卡，不过关就停在那里。需求阶段之后如果有商业模式、目标市场这类没定的大决定，停下来问你一次（`--no-pause` 不停）。最后写项目蓝图，汇总各阶段的产物、待你决定的事项和下一步 |
 | `/hq-launch` | `docs/launch/checklist.md` | 产品完整性、质量、安全、隐私与合规、运维、运营与增长、商务、发布八个方面共 46 项。能用命令验证的实际去跑（全量测试、构建、依赖漏洞审计、密钥扫描），每项“通过”都要有证据，再由独立子会话抽查 5 条。结论按规则给出“可以上线 / 有条件上线 / 暂不上线”，列出阻塞问题和需要你确认的事项（备案、商店后台、真实支付这类只有你能看的）。缺少的材料会起草：运维手册、发布说明、上线运营计划、商店文案，以及隐私政策、用户协议、退款政策草稿（标明需法律专业人士审核，不构成法律意见）。它不部署、不发布 |
 
+### 阶段技能的参数
+
+每个参数都可以单独用，也可以组合；不带参数时按项目里已有的文档自动判断。
+
+| 技能 | 参数 | 作用 | 例子 |
+|---|---|---|---|
+| `/hq-research` | `[产品描述]` | 要调研的产品；不写时读项目里的需求文档 | `/hq-research 给独立开发者用的记账 App` |
+| | `--n <数量>` | 调研几家，默认 10，最多 20 | `/hq-research --n 6` |
+| | `--deep <数量>` | 其中深挖几家，默认 3，最多 5 | `/hq-research --n 6 --deep 2` |
+| | `--market <市场>` | `cn`、`global` 或具体地区 | `/hq-research --market 日本` |
+| | `--offline` | 你明确接受不联网、只按模型知识写（报告标明未核实） | `/hq-research --offline` |
+| `/hq-prd` | `[补充说明]` | 补充需求或限制 | `/hq-prd 首版只做 iOS，不做社交功能` |
+| | `--from <文件或目录>` | 指定输入（想法文档、截图、旧需求），可写多次 | `/hq-prd --from docs/idea.md --from screenshots/` |
+| | `--scope <模块>` | 只新写或补全一个模块 | `/hq-prd --scope 账号` |
+| | `--no-research` | 没有调研报告也不做竞品速览（差异化和定价写成假设） | `/hq-prd --no-research` |
+| | `--convert` | 已有需求文档不是本格式时，另写一份本格式的 | `/hq-prd --convert` |
+| `/hq-design` | `--platform web\|ios\|android\|mini` | 目标平台（mini 是小程序） | `/hq-design --platform ios` |
+| | `--explore N` | 先做 N 个风格方向，选定一个再铺开 | `/hq-design --explore 3` |
+| | `--brand <文件或说明>` | 品牌素材：logo、主色、字体、已有设计稿 | `/hq-design --brand assets/brand.md` |
+| | `--scope <模块或页面>` | 只新做或补全某个模块的页面 | `/hq-design --scope 支付` |
+| | `--figma` | 连了 Figma 时把定稿截图推送到 Figma | `/hq-design --figma` |
+| | `--convert` | 已有原型不是本格式时按本格式重做 | `/hq-design --convert` |
+| `/hq-arch` | `--stack <偏好>` | 技术栈偏好 | `/hq-arch --stack nextjs,postgres` |
+| | `--only arch\|detailed` | 只做架构设计，或只补详细设计 | `/hq-arch --only detailed` |
+| | `--convert` | 已有技术设计不是本格式时按本格式重写 | `/hq-arch --convert` |
+| `/hq-plan` | `--release <版本名>` | 只规划到这个版本 | `/hq-plan --release MVP` |
+| | `--horizon <N>` | 规划几个版本 | `/hq-plan --horizon 3` |
+| | `--import` | 强制把已有的外来格式计划导入成 `backlog.json` | `/hq-plan --import` |
+| `/hq-blueprint` | `[产品描述]` | 一句想法；已有文档时可不写 | `/hq-blueprint 给独立开发者用的记账 App` |
+| | `--until <阶段>` | 跑到哪个阶段为止：`research`、`prd`、`design`、`arch`、`plan`（默认）、`build`（接着执行第一个版本） | `/hq-blueprint --until build` |
+| | `--from <阶段>` | 从这个阶段开始强制重跑，下游随之对齐 | `/hq-blueprint --from arch` |
+| | `--skip <阶段,…>` | 跳过的阶段 | `/hq-blueprint --skip design,research` |
+| | `--no-pause` | 需求阶段之后有待决定的大事也不停 | `/hq-blueprint --no-pause` |
+| | 各阶段参数 | 原样转给对应阶段 | `/hq-blueprint --n 6 --platform web --stack nextjs,postgres --release MVP` |
+| `/hq-launch` | `--release <版本>` | 检查哪个版本 | `/hq-launch --release R1` |
+| | `--market <地区>` | 目标市场，决定合规项怎么查 | `/hq-launch --market cn` |
+| | `--check-only` | 只检查，不起草材料 | `/hq-launch --check-only` |
+| 所有阶段 | `--ask` | 写之前先把待你决定的事问一次（`/hq-launch` 除外） | `/hq-prd --ask` |
+| | `--review-only` | 只评审已有产物，不改 | `/hq-arch --review-only` |
+| | `--rounds N` | 评审最多几轮，默认 2，上限 3 | `/hq-prd --rounds 3` |
+| | `--panel 角色,…` | 换评审角色。可选 `pm`、`designer`、`architect`、`engineer`、`qa`、`security`、`researcher`、`ops`、`legal`、`growth`、`business` | `/hq-prd --panel designer,architect,security` |
+
 ### 所有阶段共用的规则
 
 - **评审**：多个角色并行评审，意见分阻塞、重要、次要三级；默认最多 2 轮，第 2 轮只核对阻塞和重要问题，到上限还没解决的交给你确认，不会无限来回。角色卡在 `skills/hq/references/roles/`。
@@ -194,8 +270,8 @@ $hq --assist antigravity 给 api 加导出 CSV   # Codex
 
 写在项目的 `.hq/PLAYBOOK.md`“授权”区（第一次运行 `/hq` 时按模板 `skills/hq/references/playbook-template.md` 自动建好），一次设定、之后不再逐次询问：
 ```yaml
-merge_default: ask        # ask | auto-if-gates-pass：质量门槛都通过时是否自动合入默认分支
-open_pr: ask              # ask | auto
+merge_default: ask        # ask | auto-if-gates-pass | hq：合入哪个分支
+open_pr: ask              # ask | auto | never
 budget_usd: 20            # 单次运行的花费上限，超出前停下来问
 remote_concurrency: 4     # 远程子会话并发上限（默认 4）；只调并发，不影响档位
 max_subtasks: 12          # 单批最多派多少个子任务（默认 12）
@@ -205,6 +281,29 @@ runs_persist: off         # off | branch | commit：运行记录是否保存进�
 assist: …                 # 辅助执行者，见下一节；建议用命令配置
 cost_weight: …            # 各计费方的额度成本，影响拿不准难度时往上选多少
 ```
+
+直接编辑 `.hq/PLAYBOOK.md`，把对应的行改成下表里的写法即可（`assist` 例外，用[辅助执行者](#辅助执行者主模型主攻难点codex--kimi-承接中低难度)一节的命令写）。常见场景：
+
+| 你想要 | 在 PLAYBOOK 里写 |
+|---|---|
+| 质量门槛都通过就自动合入默认分支 | `merge_default: auto-if-gates-pass` |
+| 由主会话决定合到哪个分支（含 `main`），不开 PR | `merge_default: hq`<br>`open_pr: never` |
+| 合入后自动开 PR | `open_pr: auto` |
+| 单次运行最多花 20 美元，超出前停下来问 | `budget_usd: 20` |
+| 计划先给我确认再派发 | `autonomy: confirm-plan` |
+| 云端多开几个子会话 | `remote_concurrency: 8` |
+| 按计划清单整版推进，单批多派一些任务 | `max_subtasks: 20` |
+| 允许用 codex、claude 的 CLI 当 worker | `worker_clis: [codex, claude]` |
+| 检查优先走 GitHub Actions，而不是本地脚本 | `ci:`<br>`  prefer: github` |
+| 云端会话也能跨会话复盘 | `runs_persist: branch` |
+| 大批量分片：每片约 30 分钟，掉队自动再拆 | `scale_out:`<br>`  target_shard_min: 30`<br>`  auto_resplit: true` |
+| 改了共享组件和状态管理就让子会话跑全量测试 | `scale_out:`<br>`  shared_foundation: ["src/components/common/**", "src/store/**"]` |
+| 本项目默认开联邦模式（F 通道） | `federated:`<br>`  enabled: true` |
+| 外部会话自审通过后直推目标分支（不经 HQ 合入） | `federated:`<br>`  push_policy: direct` |
+| `package-lock.json`、迁移目录同一时刻只能一个会话改 | `federated:`<br>`  convergent_files: ["package-lock.json", "migrations/"]` |
+| 外部任务包没开工的预留延长到 48 小时 | `federated:`<br>`  pending_ttl_h: 48` |
+
+缩进的行写在同名区块下面（如 `ci:`、`scale_out:`、`federated:`），模板里这些区块已经有了，只改对应的那一行。
 
 ## 辅助执行者：主模型主攻难点，Codex / Kimi 承接中低难度
 
@@ -308,7 +407,7 @@ S=$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skill
 
 #### Codex
 
-前提：装好并登录 `codex` CLI（`codex login`）。模型可以不填，按本机 `codex debug models` 自动推荐；用 `python3 "$S" models` 看可用模型和支持的思考深度。
+前提：装好并登录 `codex` CLI（`codex login`）。模型可以不填，按本机 `codex debug models` 自动推荐；用 `python3 "$S" models` 看可用模型和支持的思考深度。思考深度可填 `low`、`medium`、`high`、`xhigh`、`max`，以及 Codex 的两个客户端模式 `ultra`（最高推理 + 自动分派子任务）和 `persistent`（长任务持续工作）；以该模型在目录里列出的为准，`max`、`ultra`、`persistent` 只在你确实需要时用。
 
 ```
 /hq --assist codex --save
@@ -451,7 +550,7 @@ assist:
 
 #### Antigravity（agy）
 
-已实机运行（agy 1.5.27）。前提：装好并登录 Antigravity CLI，`agy models` 能列出模型（`agy` 不在 PATH 时设 `HQ_AGY_BIN`；付费账号会列出 `gemini-4-hydrogen-*`、`gemini-4-carbon-*`、`gemini-4-neon-*`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*` 等多个模型族）。多数模型名自带思考深度后缀（`-low`、`-medium`、`-high`、`-xhigh`），这时不要再填 effort；也可以写不带后缀的 `gemini-4-hydrogen` 再填 effort。后端会自动传 `--new-project` 隔离当前 worktree 并在退出/stop 后清理临时项目 JSON。workspace-write 沙箱不联网，需要联网的任务不要交给它；服务端忙时会报 503，hq 会停用它、把剩下的任务交回主宿主。详见 `skills/hq/references/hosts/antigravity.md`。
+已实机运行（agy 1.5.27；思考深度在 1.5.30 上复核）。前提：装好并登录 Antigravity CLI，`agy models` 能列出模型（`agy` 不在 PATH 时设 `HQ_AGY_BIN`；付费账号会列出 `gemini-4-hydrogen-*`、`gemini-4-carbon-*`、`gemini-4-neon-*`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*` 等多个模型族）。多数模型名自带思考深度后缀（`-low`、`-medium`、`-high`、`-xhigh`），这时不要再填 effort；也可以写不带后缀的名字（如 `gemini-4-hydrogen`）再填 effort。各模型族能用的思考深度（agy 1.5.30 实测）：hydrogen、neon 为 low–xhigh；carbon、claude-opus、claude-sonnet 为 low–high；`gemini-pro-orchestrator*` 不能设；都没有 `none` 和 `max`。填了模型族没有的档位时，后端就近取档并记进 notes，不会让任务失败。后端会自动传 `--new-project` 隔离当前 worktree 并在退出/stop 后清理临时项目 JSON。workspace-write 沙箱不联网，需要联网的任务不要交给它；服务端忙时会报 503，hq 会停用它、把剩下的任务交回主宿主。详见 `skills/hq/references/hosts/antigravity.md`。
 
 ```
 /hq --assist antigravity --assist-models T0=gemini-4-hydrogen-low,T1=gemini-4-hydrogen-low,T2=gemini-4-hydrogen-medium --save
@@ -465,6 +564,10 @@ assist:
   profiles:
     antigravity:
       models: {T0: gemini-4-hydrogen-low, T1: gemini-4-hydrogen-low, T2: gemini-4-hydrogen-medium}
+```
+不带后缀、用 effort 指定思考深度的写法（效果和上面相同，T3 再交出去时用 `xhigh`）：
+```
+/hq --assist antigravity --assist-max T3 --assist-models T0=gemini-4-hydrogen,T1=gemini-4-hydrogen,T2=gemini-4-hydrogen,T3=gemini-4-hydrogen --assist-effort T0=low,T1=low,T2=medium,T3=xhigh --save
 ```
 
 #### 组合使用
@@ -505,6 +608,34 @@ assist:
 /hq --pack --model <模型名> <目标>  # 先规划这个目标，所有包都推荐用这个模型
 ```
 
+| 参数 | 作用 | 例子 |
+|---|---|---|
+| `N` | 最多几个包，默认 `min(5, 能零冲突并行的就绪任务数)`；正在做的和预留的包也计入 | `/hq --pack 3` |
+| `--model <名>` | 所有包都推荐这个模型；它弱于某个任务的档位时标 ⚠，不降档 | `/hq --pack --model gpt-6.2-sol` |
+| `--model auto` | 按难度逐包推荐模型，可以跨厂商 | `/hq --pack --model auto` |
+| `--push branch` | 执行端推到 `hq/<会话ID>`，由 HQ 审核合入（默认） | `/hq --pack --push branch` |
+| `--push direct` | 执行端自审、本地校验通过后 rebase 直推目标分支 | `/hq --pack 2 --push direct` |
+| `--sop lite` | 一个会话一个 worktree 的精简流程，提示词由脚本生成（默认） | `/hq --pack --sop lite` |
+| `--sop full` | 执行端在一个会话里再拆 4–6 路的完整流程（如 Antigravity 远程容器） | `/hq --pack 2 --sop full` |
+| `[目标]` | 先规划这个目标再打包；不写时取就绪队列、待办池或计划清单 | `/hq --pack 4 给 api 加导出 CSV 和权限校验` |
+
+**一次完整的流程**（以 2 个包为例）：
+
+1. 在主会话（HQ）输入：`/hq --pack 2 --model auto`。每个包显示包头（档位、推荐模型和思考深度、该执行端怎么设思考深度、预计用时），下面是“启动提示词”和“开工报备”两段。
+2. 打开执行端的新会话（任意模型、任意机器，同一个 git 仓库），按包头设好模型和思考深度，粘贴 S1 的启动提示词。S2 同样发给另一个会话。
+3. 执行端开工后，把它的【HQ 开工报备】贴回 HQ（自动当作 `/hq --lock`）。
+4. 执行端完工输出【HQ 同步汇报卡片】，贴回 HQ（自动当作 `/hq --sync`）：HQ 拉取分支、检查没有越界、审核合入、释放写锁，并自动给出下一批包。
+5. 某个包不做了，或执行端中途放弃：`/hq --unlock S2`，或把执行端输出的【HQ 释放锁报备】贴回 HQ。
+6. 换一个会话当 HQ：`/hq --handoff`，把输出的接班提示词发给新会话。
+
+**常驻的联邦模式**：一直由同一个 HQ 派包、收卡片、接力，用 `/hq --stay --fed`；要按计划清单推进就用 `/hq --stay --fed --backlog R1`。
+
+不进会话时，也可以在终端用计划文件重新生成提示词（先找到脚本目录 `$D`）：
+```bash
+D=$(dirname "$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skills" -path '*hq/scripts/federated-locks.py' 2>/dev/null | head -1)"); echo "$D"
+python3 "$D/federated-locks.py" render-prompt --file .hq/federated-locks.json --plan .hq/packs/<pack_id>/plan.json --out-dir .hq/packs/<pack_id> --markdown
+```
+
 每个包显示档位、推荐的模型和思考深度、预计用时，下面是两段可以直接复制的文字：
 1. **启动提示词**：发给任意模型的新会话。它由脚本按固定模板生成，不含任何模型名、厂商名或某个工具专有的命令，换模型也能直接用；推荐的模型和思考深度只写在包头，发之前在执行端界面里设好。提示词完全自包含：执行端不需要装 hq，自己在同一个 git 仓库里开 worktree，只改分到的文件，验证后推到 `hq/<会话ID>` 分支（不直推主分支），最后输出【HQ 同步汇报卡片】。
 2. **开工报备**：执行端开始干活后贴回主会话，主会话登记写锁。
@@ -515,10 +646,29 @@ assist:
 
 默认关闭。`skills/hq/scripts/cli-worker.sh` 在独立 git worktree（`.hq/worktrees/<id>`，分支 `hq/<id>`）里后台运行一个 CLI worker，任何有 shell 的宿主都能用：
 ```bash
-cli-worker.sh start --id t2 --cli codex|claude|opencode|cursor|dsh|antigravity|kimi --model <m> [--effort <e>] --brief <说明文件> [--sandbox read-only|workspace-write]
-cli-worker.sh status|stop|usage --id t2      # 输出 JSON
-cli-worker.sh list
+W=$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skills" -path '*hq/scripts/cli-worker.sh' 2>/dev/null | head -1); echo "$W"
+bash "$W" start --id t2 --cli codex --model gpt-6.2-sol --effort medium --brief .hq/briefs/t2.md   # 在 hq/t2 分支上后台开工
+bash "$W" status --id t2        # 状态（JSON）：running / done / failed
+bash "$W" usage --id t2         # 用量（JSON）：tokens、cost_usd
+bash "$W" stop --id t2          # 中止
+bash "$W" list                  # 所有 worker
 ```
+
+| 参数 | 作用 | 例子 |
+|---|---|---|
+| `--id <id>` | worker 编号；worktree 在 `.hq/worktrees/<id>`，分支 `hq/<id>` | `--id t2` |
+| `--cli <cli>` | 用哪个 CLI：`codex`、`claude`、`opencode`、`cursor`、`dsh`、`antigravity`、`kimi` | `--cli antigravity` |
+| `--model <模型>` | 模型名，按该 CLI 的写法 | `--model gpt-6.2-sol`<br>`--model gemini-4-hydrogen-high`<br>`--model sonnet` |
+| `--effort <深度>` | 思考深度；该 CLI 或模型不支持的会跳过或就近取档，并记进 `notes` | `--effort high` |
+| `--brief <文件>` | 任务说明文件（按 `brief-template.md` 写） | `--brief .hq/briefs/t2.md` |
+| `--base <分支或提交>` | 从哪里开 worktree，默认当前的 `HEAD` | `--base hq/integration` |
+| `--sandbox <模式>` | `read-only`（只读调研或审核）、`workspace-write`（默认）、`danger-full-access` | `--sandbox read-only` |
+| `--allow-dangerous` | 用 `danger-full-access` 时必须同时给，否则退出码 2 | `--sandbox danger-full-access --allow-dangerous` |
+| `--env-file <文件>` | 只注入这个 worker 的 `KEY=VALUE` 文件（权限必须是 600），值不写进日志 | `--env-file ~/.hq/env/kimi.env` |
+| `--label <名称>` | 辅助执行者的名字，记录时写成 `<名称>:<模型>` | `--label kimi` |
+| `codex-rules [路径…]` | 输出 Codex 放行规则（Codex 当主宿主时用） | `bash "$W" codex-rules "$W" > ~/.codex/rules/hq.rules` |
+
+退出码：0 成功；1 运行出错；2 参数不对；3 被宿主沙箱挡住（建不了 worktree），输出里有放行办法。
 - **开启**：用和宿主不同厂商的 CLI 做 worker（跨厂商），需要在 `.hq/PLAYBOOK.md` 授权区写 `worker_clis`（如 `[codex, claude]`）。宿主自己的 CLI（如 Cursor 宿主用 `--cli cursor`）不需要授权，这也是 Cursor 宿主让档位生效的方式。
 - **沙箱**：默认 `workspace-write`。`danger-full-access` 会关闭全部防护，**必须同时传 `--allow-dangerous`**，否则拒绝并以退出码 2 退出。
 - **提交**：worker 不用自己提交。除 `read-only` 外，CLI 正常退出后由 cli-worker 在 worker 沙箱外把改动提交到 `hq/<id>`（禁用钩子和签名）。所以 codex、dsh、antigravity 保留各自的 OS 沙箱，不为了提交放宽：这些沙箱把 `.git` 设为只读是有意的，防止 worker 改钩子或配置。
@@ -542,9 +692,9 @@ cli-worker.sh list
 ### 一行脚本（推荐，所有宿主通用）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.3/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.4/install.sh | bash -s -- --host auto
 ```
-不在仓库里运行时，脚本先用 git 把 `v0.24.3` 标签下载到 `~/.hq-orchestrator/v0.24.3`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
+不在仓库里运行时，脚本先用 git 把 `v0.24.4` 标签下载到 `~/.hq-orchestrator/v0.24.4`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
 
 **常用命令**
 
@@ -581,7 +731,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.3/ins
 
 | 变量 | 作用 | 例子 |
 |---|---|---|
-| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.24.3` | `HQ_REF=main` |
+| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.24.4` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | 下载缓存目录，默认 `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | 从哪个 git 仓库下载，默认本仓库 | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh 的主目录，默认 `~/.dsh` | `DSH_HOME=~/tools/dsh` |
@@ -670,7 +820,7 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 
 | 安装方式 | 升级方法 |
 |---|---|
-| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.3/install.sh \| bash -s -- --update --latest` |
+| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.4/install.sh \| bash -s -- --update --latest` |
 | 一行脚本（已 clone 仓库） | `./install.sh --update --latest`（或 `git pull` 后 `./install.sh --update`）；项目范围加 `--scope project --project-dir <路径>` |
 | Claude Code 插件 | `/plugin marketplace update hq-orchestrator-marketplace`，再在 `/plugin` 里更新 `hq-orchestrator`；本地路径添加的 marketplace 先在那个目录 `git pull`（详细步骤见表格下方） |
 | `npx skills add` | 重新运行一次同样的命令覆盖 |
@@ -703,6 +853,31 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 1. **记录**：每个任务结束、每次运行结束，主会话往 `.hq/runs/<run_id>.jsonl` 追加一行（格式见 `metrics-schema.md`，记录 `host`；本地运行时另存一份到 `~/.claude/hq/runs/`，Codex 宿主也用这个目录）。成本以 `cost_usd` 为主，`tokens` 不含缓存读取。
 2. **复盘**：累计约 5 次运行或 20 个任务时，主会话会提示你运行 `/hq-retro`。它用 `metrics.py` 出指标报告，先按 `CHANGELOG.md` 的验收指标核对上次改动，再交给独立子代理出有证据的建议（至少 3 个任务或 2 次运行出现才算）。只与本项目有关的经验直接写进 `.hq/PLAYBOOK.md`。上次改动是否达标，优先用 CHANGELOG 里的“验收判定”表达式由 `metrics.py --check-changelog` 按插件版本切分数据机器判定（带质量护栏）；报告还按版本、验证级别、规则标记（`flags`）和常驻推荐采纳率分组。
 3. **改插件**：涉及插件本身的建议由你把关。报告最后附一段提示词，你复制到 hq-orchestrator 仓库的会话里执行，它会改文件、跑测试、在 `CHANGELOG.md` 记一条“待验证”并升补丁版本号。下一次复盘再验证它，没达标就撤回。
+
+### 常用命令
+
+会话里：
+```text
+/hq-retro            # 复盘：指标报告 + 上次改动是否达标 + 有证据的建议 + 改插件的提示词
+/hq-retro --export   # 不复盘，只导出脱敏数据
+```
+
+终端里（`$D` 是 hq 技能的 `scripts/` 目录，找法见[跨模型外部任务包](#跨模型外部任务包一个主会话任意模型并行干活)最后一段）：
+
+| 场景 | 命令 |
+|---|---|
+| 看本项目的指标报告 | `python3 "$D/metrics.py" .hq/runs` |
+| 合并本项目、云端存档和本机所有项目的记录 | `python3 "$D/metrics.py" .hq/runs .hq/runs-archive ~/.claude/hq/runs` |
+| 只看最近 5 次运行 | `python3 "$D/metrics.py" .hq/runs --last 5` |
+| 只看某个项目（跨项目目录里） | `python3 "$D/metrics.py" ~/.claude/hq/runs --project my-app` |
+| 只看某个插件版本之后的运行 | `python3 "$D/metrics.py" .hq/runs --since-version 0.24.0` |
+| 只看某个版本之前的运行（做前后对比） | `python3 "$D/metrics.py" .hq/runs --before-version 0.24.0` |
+| 按 CHANGELOG 的“验收判定”判定待验证的改动 | `python3 "$D/metrics.py" .hq/runs --check-changelog CHANGELOG.md` |
+| 输出 JSON 给别的工具 | `python3 "$D/metrics.py" .hq/runs --format json` |
+| 导出脱敏数据（加逐条记录） | `python3 "$D/metrics.py" .hq/runs --export-anon --raw` |
+| 把运行记录存进专用分支 `hq/runs` 并推送 | `bash "$D/runs-persist.sh" save branch` |
+| 推不上 `hq/runs` 时改为提交到当前分支 | `bash "$D/runs-persist.sh" save commit` |
+| 取回 `hq/runs` 上的记录（到 `.hq/runs-archive/`） | `bash "$D/runs-persist.sh" fetch` |
 
 ### 保存运行记录
 
@@ -766,7 +941,7 @@ PLAYBOOK 的 `runs_persist`：
 
 ```
 插件与扩展清单
-  .claude-plugin/plugin.json             Claude Code 插件清单（v0.24.3）
+  .claude-plugin/plugin.json             Claude Code 插件清单（v0.24.4）
   .claude-plugin/marketplace.json        方便用 /plugin marketplace add 安装
 
 核心技能 /hq 与 /hq-retro

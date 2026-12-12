@@ -37,7 +37,7 @@ Handing a big goal to a single session tends to drift, run serially and fill the
 
 **Codex, OpenCode, Cursor, dsh, Antigravity** (one-line script that detects which tools you have):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.3/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.4/install.sh | bash -s -- --host auto
 ```
 
 Start a new session and give it a goal:
@@ -50,25 +50,27 @@ Other ways to install (in-project copies, cloud sessions, manual copying and mor
 
 ## Command cheat sheet
 
-| Command | What it does |
-|---|---|
-| `/hq <goal>` | Coordinate one goal (one batch) |
-| `/hq --stay [goal]` | Standing mode: this session keeps coordinating batch after batch until you say "exit standing mode" |
-| `/hq --fed` (e.g. `/hq --stay --fed`) | Federated multi-session mode (Channel F): global write-locks, paired startup packs (prompt + copy-ready check-in card), and automatic relay on sync |
-| `/hq --pack [N] [--model <name\|auto>]` | Works on any host: pulls a batch of parallel external task packs (default at most 5). Each pack = a self-contained startup prompt + a check-in card, tagged with a recommended model and reasoning effort by difficulty (model defaults to the current session's). You paste them into sessions of any model; their sync cards come back to HQ for review and merge. Packs not yet started reserve their write scope so the next pack cannot overlap |
-| `/hq --lock` / `/hq --sync` / `/hq --unlock <id>` | Register write-locks (`【HQ 开工报备】`), audit & auto-relay on completion (`【HQ 同步汇报卡片】`), or release aborted locks (`【HQ 释放锁报备】`) |
-| `/hq --handoff` | Update handoff doc and emit a zero-loss takeover prompt carrying active external locks & federated rules for a new HQ session |
-| `/hq --report [final]` | Read-only status / completion / termination report generator (never edits code or interrupts running work); external sessions emit copy-ready `【HQ 同步汇报卡片】` or `【HQ 释放锁报备】` |
-| `/hq --stop [--push\|--no-push\|--now]` | 6-step graceful drain & land: stop at nearest safe checkpoint, verify & commit/push per policy (unverified WIP never pushed straight to `main`, goes to `hq/wip-*`), update progress / clean worktrees, and emit the termination or sync card |
-| `/hq --backlog R1` | Execute one release from the backlog `/hq-plan` produced |
-| `/hq --update` | Upgrade hq in this project and your personal directory to the latest release and check for duplicate installs (for a plugin install it tells you how to update in `/plugin`) |
-| `/hq --assist codex <goal>` | Hand low- and mid-difficulty tasks to an assist worker for this run |
-| `/hq --assist codex --save` | Save the assist settings for every project without starting a run; `--save-project` for this project only |
-| `/hq --assist-show` | Show and validate the effective assist settings |
-| `/hq-retro` | Review run data and make evidence-backed suggestions; `--export` exports anonymized data |
-| `/hq-research`, `/hq-prd`, `/hq-design`, `/hq-arch`, `/hq-plan` | Stage skills: research, requirements, design, architecture, plan |
-| `/hq-blueprint` | Run the stages above in one go and write a project blueprint |
-| `/hq-launch` | Launch readiness check against a 46-item checklist |
+| Command | What it does | Examples (copy as is) |
+|---|---|---|
+| `/hq <goal>` | Coordinate one goal (one batch) | `/hq add CSV export to the api, with tests and docs` |
+| `/hq --stay [goal]` | Standing mode: this session keeps coordinating batch after batch until you say "exit standing mode"; with no goal it explores the project, recommends tasks and waits for your pick | `/hq --stay`<br>`/hq --stay finish the CSV export first` |
+| `/hq --backlog [backlog path] [release or tasks]` | Execute the backlog `/hq-plan` produced; with no release it takes the first one with open tasks | `/hq --backlog R1`<br>`/hq --backlog B-003,B-004`<br>`/hq --backlog docs/plan/backlog.json R2` |
+| `/hq --pack [N] [--model <name\|auto>] [--push branch\|direct] [--sop lite\|full] [goal]` | Works on any host: pulls a batch of parallel external task packs (default at most 5). Each pack = a model-neutral startup prompt + a check-in card. You paste them into sessions of any model; their sync cards come back to HQ for review and merge. Packs not yet started reserve their write scope so the next batch cannot overlap. See [Cross-model task packs](#cross-model-task-packs-one-coordinator-any-model-doing-the-work) | `/hq --pack`<br>`/hq --pack 3 --model auto`<br>`/hq --pack 2 --model gpt-6.2-sol add CSV export to the api` |
+| `/hq --fed` | Federated multi-session mode (Channel F): global write-locks, paired startup packs and automatic relay on sync; combines with `--stay` and `--backlog` | `/hq --stay --fed`<br>`/hq --fed --backlog R1` |
+| `/hq --lock` | Register an external session's write lock; pasting an `【HQ 开工报备】` check-in card also triggers it | `/hq --lock`, then paste the check-in card |
+| `/hq --sync` | Fetch an external session's commits, audit scope, review, merge and release the lock, then issue the next packs; pasting an `【HQ 同步汇报卡片】` sync card also triggers it | `/hq --sync`, then paste the sync card |
+| `/hq --unlock <session-id>` | Release the lock of an aborted external session, or cancel a reserved pack that never started; unfinished tasks go back to the ready queue | `/hq --unlock S2` |
+| `/hq --handoff` | Update the handoff doc and emit a takeover prompt for a new HQ session (with active external locks and all rules) | `/hq --handoff` |
+| `/hq --report [final]` | Read-only status report (never edits code or interrupts running work); `final` writes it as a completion or termination report; in an external session it emits a copy-ready card | `/hq --report`<br>`/hq --report final` |
+| `/hq --stop [--push\|--no-push\|--now]` | Graceful stop: halt at the nearest safe checkpoint → verify and commit/push per policy (unverified WIP never goes to `main`, it goes to `hq/wip-*`) → update progress, clean worktrees → emit a termination report. See [Status reports and graceful stop](#status-reports-and-graceful-stop) | `/hq --stop`<br>`/hq --stop --push`<br>`/hq --stop --no-push`<br>`/hq --stop --now` |
+| `/hq --update` | Upgrade hq in this project and your personal directory to the latest release and check for duplicate installs (for a plugin install it tells you how to update in `/plugin`) | `/hq --update` |
+| `/hq --assist <list> [--assist-max <tier>] <goal>` | Hand low- and mid-difficulty tasks to assist workers for this run; `off` turns them off for this run | `/hq --assist codex add CSV export to the api`<br>`/hq --assist codex,kimi --assist-max T3 <goal>`<br>`/hq --assist off <goal>` |
+| `/hq --assist … --save` / `--save-project` | Save assist settings (every project / this project only) without starting a run; takes `--assist-models`, `--assist-effort`, `--assist-cli`, `--assist-env-file`. See [Assist workers](#assist-workers-the-main-model-takes-the-hard-tasks-codex--kimi-take-the-easier-ones) | `/hq --assist codex --save`<br>`/hq --assist codex --assist-models T2=gpt-6.2-sol --assist-effort T2=high --save`<br>`/hq --assist off --save-project` |
+| `/hq --assist-show` | Show the effective assist settings (which layer each comes from) and validate them | `/hq --assist-show` |
+| `/hq-retro [--export]` | Review run data and make evidence-backed suggestions; `--export` only exports anonymized data | `/hq-retro`<br>`/hq-retro --export` |
+| `/hq-research`, `/hq-prd`, `/hq-design`, `/hq-arch`, `/hq-plan` | Stage skills: research, requirements, design, architecture, plan. Examples for every option: [Stage skill options](#stage-skill-options) | `/hq-research a budgeting app for indie developers`<br>`/hq-plan --release MVP` |
+| `/hq-blueprint` | Run the stages above in one go and write a project blueprint | `/hq-blueprint a budgeting app for indie developers` |
+| `/hq-launch` | Launch readiness check against a 46-item checklist | `/hq-launch --release R1` |
 
 Installed as a Claude Code plugin, the commands carry a prefix, such as `/hq-orchestrator:hq`.
 
@@ -137,6 +139,38 @@ Notes:
 - Sub-sessions cannot see the chat, so earlier progress goes into the ledger's takeover background. Even if you later have to open a new session, it can pick up by reading SKILL.md and the ledger.
 - Each batch still starts by deciding whether orchestration is worth it, and small goals are done directly; to force dispatching, add "dispatch this batch too" to the goal.
 
+### Status reports and graceful stop
+
+These two are control commands: they run at once and never plan new tasks or start new workers. They work in the HQ session, in external sessions and in ordinary sessions.
+
+| Situation | Type | What happens |
+|---|---|---|
+| See where things stand without interrupting anything | `/hq --report` | Read-only: goal progress, what is done (with branches and commits), what is running or blocked, active external locks, next steps |
+| Get a wrap-up or termination report to forward | `/hq --report final` | Same, written as a final report with the stop point and remaining risk of every unfinished item |
+| Hand in work from an external session (`S1`…) | `/hq --report` | Emits an 【HQ 同步汇报卡片】 sync card if commits were pushed, otherwise an 【HQ 释放锁报备】 release card; paste it into HQ |
+| Stop safely, commit and push per project policy | `/hq --stop` | Stop dispatching → let short in-flight steps reach a clean boundary → verify → commit and push as PLAYBOOK allows → update the ledger, clean worktrees → termination report |
+| Stop and push to the target branch (explicit approval for this time) | `/hq --stop --push` | Verified changes are fetched, rebased and pushed to the target branch; unverified WIP still only goes to `hq/wip-*` |
+| Stop with local commits only | `/hq --stop --no-push` | Commits locally, pushes nothing |
+| Stop right now, without waiting for running work | `/hq --stop --now` | Stops running workers immediately, then verifies, pushes and reports |
+| Continue after a stop | `/hq --stay` | The ledger and locks are kept; work resumes where it stopped |
+
+Plain words work too: "give me a report", "final report", "stop safely", "wrap up and push", "stop now".
+
+### Running a backlog
+
+Once `/hq-plan` has written `docs/plan/backlog.json`, `/hq --backlog` dispatches from it and writes status back as tasks finish:
+
+```text
+/hq --backlog                               # the first release with open tasks
+/hq --backlog R1                            # release R1
+/hq --backlog B-003,B-004                   # just these two tasks (unfinished dependencies come along)
+/hq --backlog docs/plan/backlog.json R2     # explicit backlog path and release
+/hq --stay --backlog R1                     # standing: after R1, wait for the next batch
+/hq --backlog R1 --assist codex             # hand low- and mid-difficulty tasks to codex
+```
+
+Saying "run R1" works too. If the backlog fails its check, nothing runs and you are told to run `/hq-plan` to fix it.
+
 ## Stage skills: from idea to launch
 
 `/hq` handles how to get the work done; stage skills handle what to make. They run on the same engine (ledger, tiers, dispatch, review and records are all shared). The overall design and roadmap are in `docs/design-stages.md` (in Chinese).
@@ -168,6 +202,48 @@ Notes:
 | `/hq-blueprint` | `docs/blueprint.md` | Runs the stages above in one go. It first uses `stage-status.py` to see, for each stage, whether its outputs are complete, whether checks find errors and whether the upstream it was built on has changed, and runs only what is needed; when an upstream stage is rerun, downstream stages are brought in line. Design and architecture run in parallel. Every stage has to pass a check gate before the next starts. After the requirements stage, if big decisions such as the business model or target market are still open, it asks you once (`--no-pause` skips this). It ends with a project index summarizing each stage's outputs, decisions waiting for you and next steps |
 | `/hq-launch` | `docs/launch/checklist.md` | 46 items across product completeness, quality, security, privacy and compliance, ops, growth, business and release. Anything a command can verify is actually run (full tests, build, dependency vulnerability audit, secret scan); every "pass" needs evidence, and an independent sub-session spot-checks 5 of them. The verdict follows fixed rules (go / go with conditions / no-go) and lists blockers and the items only you can confirm (company filings, store consoles, real payments). Missing materials are drafted: ops runbook, release notes, launch plan, store listing copy, and draft privacy policy, terms and refund policy (marked as needing review by a legal professional; not legal advice). It never deploys or publishes |
 
+### Stage skill options
+
+Each option works on its own or combined; with none, the skill works from the documents already in the project.
+
+| Skill | Option | What it does | Example |
+|---|---|---|---|
+| `/hq-research` | `[product description]` | The product to research; without it, the project's requirements are read | `/hq-research a budgeting app for indie developers` |
+| | `--n <count>` | How many competitors, default 10, at most 20 | `/hq-research --n 6` |
+| | `--deep <count>` | How many of them in depth, default 3, at most 5 | `/hq-research --n 6 --deep 2` |
+| | `--market <market>` | `cn`, `global` or a region | `/hq-research --market Japan` |
+| | `--offline` | You accept writing from model knowledge without network access (marked unverified) | `/hq-research --offline` |
+| `/hq-prd` | `[notes]` | Extra requirements or limits | `/hq-prd first release is iOS only, no social features` |
+| | `--from <file or dir>` | Inputs (idea doc, screenshots, old requirements); repeatable | `/hq-prd --from docs/idea.md --from screenshots/` |
+| | `--scope <module>` | Write or complete one module only | `/hq-prd --scope accounts` |
+| | `--no-research` | Skip the quick competitor scan when there is no research report (differentiation and pricing become assumptions) | `/hq-prd --no-research` |
+| | `--convert` | When existing requirements use another format, write a copy in this format | `/hq-prd --convert` |
+| `/hq-design` | `--platform web\|ios\|android\|mini` | Target platform (`mini` = mini program) | `/hq-design --platform ios` |
+| | `--explore N` | Try N style directions first, then build out the chosen one | `/hq-design --explore 3` |
+| | `--brand <file or notes>` | Brand assets: logo, main colors, fonts, existing designs | `/hq-design --brand assets/brand.md` |
+| | `--scope <module or page>` | Design or complete one module's pages only | `/hq-design --scope payments` |
+| | `--figma` | Push final screenshots to Figma when a Figma MCP is connected | `/hq-design --figma` |
+| | `--convert` | Rebuild an existing prototype in this format | `/hq-design --convert` |
+| `/hq-arch` | `--stack <preference>` | Tech-stack preference | `/hq-arch --stack nextjs,postgres` |
+| | `--only arch\|detailed` | Architecture only, or only the detailed design on top of an existing architecture | `/hq-arch --only detailed` |
+| | `--convert` | Rewrite an existing technical design in this format | `/hq-arch --convert` |
+| `/hq-plan` | `--release <name>` | Plan up to this release only | `/hq-plan --release MVP` |
+| | `--horizon <N>` | How many releases to plan | `/hq-plan --horizon 3` |
+| | `--import` | Force importing an existing plan in another format into `backlog.json` | `/hq-plan --import` |
+| `/hq-blueprint` | `[product description]` | A one-line idea; optional when documents exist | `/hq-blueprint a budgeting app for indie developers` |
+| | `--until <stage>` | Stop after `research`, `prd`, `design`, `arch`, `plan` (default) or `build` (also run the first release) | `/hq-blueprint --until build` |
+| | `--from <stage>` | Force a rerun from this stage; later stages follow | `/hq-blueprint --from arch` |
+| | `--skip <stages>` | Stages to skip | `/hq-blueprint --skip design,research` |
+| | `--no-pause` | Do not stop for open big decisions after the requirements stage | `/hq-blueprint --no-pause` |
+| | stage options | Passed through to the matching stage | `/hq-blueprint --n 6 --platform web --stack nextjs,postgres --release MVP` |
+| `/hq-launch` | `--release <release>` | Which release to check | `/hq-launch --release R1` |
+| | `--market <region>` | Target market, which decides the compliance checks | `/hq-launch --market cn` |
+| | `--check-only` | Check only, draft no documents | `/hq-launch --check-only` |
+| Every stage | `--ask` | Ask the decisions that are yours before writing (not `/hq-launch`) | `/hq-prd --ask` |
+| | `--review-only` | Review the existing output only, change nothing | `/hq-arch --review-only` |
+| | `--rounds N` | Review rounds, default 2, at most 3 | `/hq-prd --rounds 3` |
+| | `--panel roles` | Change the reviewers: `pm`, `designer`, `architect`, `engineer`, `qa`, `security`, `researcher`, `ops`, `legal`, `growth`, `business` | `/hq-prd --panel designer,architect,security` |
+
 ### Rules shared by every stage
 
 - **Review**: several roles review in parallel. Findings are blocker, major or minor; at most 2 rounds by default, the second only checks blockers and majors, and anything still open at the limit goes to you, so it never loops. Role cards are in `skills/hq/references/roles/`.
@@ -194,8 +270,8 @@ Notes:
 
 Set once in the "Authorization" section of the project's `.hq/PLAYBOOK.md` (created from `skills/hq/references/playbook-template.md` on the first `/hq` run); you are not asked again each time:
 ```yaml
-merge_default: ask        # ask | auto-if-gates-pass: auto-merge into the default branch when all quality gates pass
-open_pr: ask              # ask | auto
+merge_default: ask        # ask | auto-if-gates-pass | hq: where to merge
+open_pr: ask              # ask | auto | never
 budget_usd: 20            # spending cap per run; stops to ask before exceeding it
 remote_concurrency: 4     # cap on concurrent remote sessions (default 4); changes concurrency only, never tiers
 max_subtasks: 12          # max subtasks per batch (default 12)
@@ -205,6 +281,29 @@ runs_persist: off         # off | branch | commit: whether run records are saved
 assist: …                 # assist workers, see the next section; best set with commands
 cost_weight: …            # quota cost per billing party; decides how far to round up when difficulty is uncertain
 ```
+
+Edit `.hq/PLAYBOOK.md` directly and change the matching line to what the table shows (except `assist`: set it with the commands in [Assist workers](#assist-workers-the-main-model-takes-the-hard-tasks-codex--kimi-take-the-easier-ones)). Common cases:
+
+| You want | Write in PLAYBOOK |
+|---|---|
+| Merge into the default branch automatically when all quality gates pass | `merge_default: auto-if-gates-pass` |
+| Let HQ decide which branch to merge into (including `main`), no PRs | `merge_default: hq`<br>`open_pr: never` |
+| Open a PR automatically after merging | `open_pr: auto` |
+| Spend at most 20 USD per run, ask before going over | `budget_usd: 20` |
+| Confirm the plan before dispatch | `autonomy: confirm-plan` |
+| More cloud sessions at once | `remote_concurrency: 8` |
+| Run a whole backlog release, with more tasks per batch | `max_subtasks: 20` |
+| Allow the codex and claude CLIs as workers | `worker_clis: [codex, claude]` |
+| Prefer GitHub Actions over local scripts for checks | `ci:`<br>`  prefer: github` |
+| Retros across cloud sessions | `runs_persist: branch` |
+| Sharded batches: about 30 minutes per shard, re-split stragglers automatically | `scale_out:`<br>`  target_shard_min: 30`<br>`  auto_resplit: true` |
+| Full test run in a worker whenever shared components or state management change | `scale_out:`<br>`  shared_foundation: ["src/components/common/**", "src/store/**"]` |
+| Federated mode (Channel F) on by default in this project | `federated:`<br>`  enabled: true` |
+| External sessions push straight to the target branch after self-review (no HQ merge) | `federated:`<br>`  push_policy: direct` |
+| Only one session at a time may change `package-lock.json` or migrations | `federated:`<br>`  convergent_files: ["package-lock.json", "migrations/"]` |
+| Keep unstarted pack reservations for 48 hours | `federated:`<br>`  pending_ttl_h: 48` |
+
+Indented lines go under their block (`ci:`, `scale_out:`, `federated:`); the template already has these blocks, so change only the matching line.
 
 ## Assist workers: the main model takes the hard tasks, Codex / Kimi take the easier ones
 
@@ -308,7 +407,7 @@ Every example below can be copied as is; just swap in model names your account a
 
 #### Codex
 
-Needs: the `codex` CLI installed and logged in (`codex login`). Models may be left out and are then suggested from the local `codex debug models`; `python3 "$S" models` lists available models and supported efforts.
+Needs: the `codex` CLI installed and logged in (`codex login`). Models may be left out and are then suggested from the local `codex debug models`; `python3 "$S" models` lists available models and supported efforts. Effort can be `low`, `medium`, `high`, `xhigh`, `max`, or one of Codex's two client modes, `ultra` (top reasoning plus automatic task delegation) and `persistent` (keeps working on long tasks); use what the model's catalog entry lists, and `max`, `ultra`, `persistent` only when you really need them.
 
 ```
 /hq --assist codex --save
@@ -451,7 +550,7 @@ assist:
 
 #### Antigravity (agy)
 
-Run on a real machine (agy 1.5.27). Needs: the Antigravity CLI installed and logged in, with `agy models` listing models (set `HQ_AGY_BIN` if `agy` is not on PATH; paid accounts list multiple model families such as `gemini-4-hydrogen-*`, `gemini-4-carbon-*`, `gemini-4-neon-*`, `claude-sonnet-5-5-*`, `claude-opus-5-5-*`). Most model names carry their effort as a suffix (`-low`, `-medium`, `-high`, `-xhigh`), so leave effort out; or use the bare `gemini-4-hydrogen` and set effort. The backend passes `--new-project` to isolate the worktree and cleans up the temporary project JSON on exit/stop. The workspace-write sandbox has no network, so do not hand it tasks that need the network; when the service is busy it returns 503, and hq disables it and gives the remaining tasks back to the host. Details in `skills/hq/references/hosts/antigravity.md`.
+Run on a real machine (agy 1.5.27; efforts rechecked on 1.5.30). Needs: the Antigravity CLI installed and logged in, with `agy models` listing models (set `HQ_AGY_BIN` if `agy` is not on PATH; paid accounts list multiple model families such as `gemini-4-hydrogen-*`, `gemini-4-carbon-*`, `gemini-4-neon-*`, `claude-sonnet-5-5-*`, `claude-opus-5-5-*`). Most model names carry their effort as a suffix (`-low`, `-medium`, `-high`, `-xhigh`), so leave effort out; or use a bare name (such as `gemini-4-hydrogen`) and set effort. Efforts per model family (checked on agy 1.5.30): hydrogen and neon low–xhigh; carbon, claude-opus and claude-sonnet low–high; `gemini-pro-orchestrator*` none; no family has `none` or `max`. An effort the family lacks is moved to the nearest level and noted, so the task does not fail. The backend passes `--new-project` to isolate the worktree and cleans up the temporary project JSON on exit/stop. The workspace-write sandbox has no network, so do not hand it tasks that need the network; when the service is busy it returns 503, and hq disables it and gives the remaining tasks back to the host. Details in `skills/hq/references/hosts/antigravity.md`.
 
 ```
 /hq --assist antigravity --assist-models T0=gemini-4-hydrogen-low,T1=gemini-4-hydrogen-low,T2=gemini-4-hydrogen-medium --save
@@ -465,6 +564,10 @@ assist:
   profiles:
     antigravity:
       models: {T0: gemini-4-hydrogen-low, T1: gemini-4-hydrogen-low, T2: gemini-4-hydrogen-medium}
+```
+Bare names with effort instead (same result; `xhigh` when T3 is handed out too):
+```
+/hq --assist antigravity --assist-max T3 --assist-models T0=gemini-4-hydrogen,T1=gemini-4-hydrogen,T2=gemini-4-hydrogen,T3=gemini-4-hydrogen --assist-effort T0=low,T1=low,T2=medium,T3=xhigh --save
 ```
 
 #### Combining
@@ -505,6 +608,34 @@ Your machine can only run so many local sessions; a cloud session can only use i
 /hq --pack --model <model> <goal>  # plan this goal first, recommend that model for every pack
 ```
 
+| Option | What it does | Example |
+|---|---|---|
+| `N` | At most this many packs; default `min(5, ready tasks that can run in parallel without conflicts)`; packs in progress and reserved count too | `/hq --pack 3` |
+| `--model <name>` | Recommend this model for every pack; a pack whose tier needs more is marked ⚠, never downgraded | `/hq --pack --model gpt-6.2-sol` |
+| `--model auto` | Recommend a model per pack by difficulty, across vendors | `/hq --pack --model auto` |
+| `--push branch` | Executors push to `hq/<session-id>` and HQ reviews and merges (default) | `/hq --pack --push branch` |
+| `--push direct` | Executors self-review, verify locally, rebase and push to the target branch | `/hq --pack 2 --push direct` |
+| `--sop lite` | One worktree per session; the prompt is generated by a script (default) | `/hq --pack --sop lite` |
+| `--sop full` | The executor splits its pack 4–6 ways inside one session (e.g. Antigravity remote containers) | `/hq --pack 2 --sop full` |
+| `[goal]` | Plan this goal first, then pack it; without it, packs come from the ready queue, backlog pool or backlog | `/hq --pack 4 add CSV export and permission checks to the api` |
+
+**A complete round** (two packs):
+
+1. In the HQ session: `/hq --pack 2 --model auto`. Each pack shows a header (tier, recommended model and effort, how to set that effort in the executor, estimated time) and two blocks: the startup prompt and the check-in card.
+2. Open a new session in the executor (any model, any machine, same git repository), set the model and effort from the header, and paste S1's startup prompt. Send S2 to another session the same way.
+3. Once an executor starts, paste its 【HQ 开工报备】 check-in card into HQ (treated as `/hq --lock`).
+4. When it finishes it prints an 【HQ 同步汇报卡片】 sync card; paste it into HQ (treated as `/hq --sync`): HQ fetches the branch, checks scope, reviews, merges, releases the lock and issues the next packs.
+5. To drop a pack, or when an executor gives up: `/hq --unlock S2`, or paste the executor's 【HQ 释放锁报备】 release card into HQ.
+6. To move HQ to another session: `/hq --handoff`, then send the takeover prompt to the new session.
+
+**Standing federated mode**: to keep one HQ issuing packs, taking cards and relaying, use `/hq --stay --fed`; to work through a backlog, `/hq --stay --fed --backlog R1`.
+
+From a terminal you can regenerate the prompts from the saved plan (find the scripts directory `$D` first):
+```bash
+D=$(dirname "$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skills" -path '*hq/scripts/federated-locks.py' 2>/dev/null | head -1)"); echo "$D"
+python3 "$D/federated-locks.py" render-prompt --file .hq/federated-locks.json --plan .hq/packs/<pack_id>/plan.json --out-dir .hq/packs/<pack_id> --markdown
+```
+
 Each pack shows its tier, recommended model and reasoning effort, and estimated time, followed by two blocks ready to copy:
 1. **Startup prompt**: paste into a new session of any model. A script generates it from a fixed template with no model names, vendor names or tool-specific commands, so it works unchanged on whichever model you pick; the recommended model and reasoning effort appear only in the pack header, for you to set in the executor before sending. It is self-contained: the executor does not need hq installed. It opens its own worktree in the same git repository, edits only the files assigned to it, verifies, pushes to branch `hq/<session-id>` (never straight to the main branch), and ends with an 【HQ 同步汇报卡片】 sync card.
 2. **Check-in card**: paste back into HQ once the executor starts, so HQ records the write lock.
@@ -515,10 +646,29 @@ When the executor finishes, paste its sync card back into HQ: HQ checks the chan
 
 Off by default. `skills/hq/scripts/cli-worker.sh` runs a CLI worker in the background in a separate git worktree (`.hq/worktrees/<id>`, branch `hq/<id>`); any host with a shell can use it:
 ```bash
-cli-worker.sh start --id t2 --cli codex|claude|opencode|cursor|dsh|antigravity|kimi --model <m> [--effort <e>] --brief <brief file> [--sandbox read-only|workspace-write]
-cli-worker.sh status|stop|usage --id t2      # JSON output
-cli-worker.sh list
+W=$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skills" -path '*hq/scripts/cli-worker.sh' 2>/dev/null | head -1); echo "$W"
+bash "$W" start --id t2 --cli codex --model gpt-6.2-sol --effort medium --brief .hq/briefs/t2.md   # start in the background on branch hq/t2
+bash "$W" status --id t2        # state (JSON): running / done / failed
+bash "$W" usage --id t2         # usage (JSON): tokens, cost_usd
+bash "$W" stop --id t2          # abort
+bash "$W" list                  # all workers
 ```
+
+| Option | What it does | Example |
+|---|---|---|
+| `--id <id>` | Worker id; worktree `.hq/worktrees/<id>`, branch `hq/<id>` | `--id t2` |
+| `--cli <cli>` | Which CLI: `codex`, `claude`, `opencode`, `cursor`, `dsh`, `antigravity`, `kimi` | `--cli antigravity` |
+| `--model <model>` | Model name, as that CLI spells it | `--model gpt-6.2-sol`<br>`--model gemini-4-hydrogen-high`<br>`--model sonnet` |
+| `--effort <effort>` | Reasoning effort; a value the CLI or model lacks is skipped or moved to the nearest level, noted in `notes` | `--effort high` |
+| `--brief <file>` | The task brief (written from `brief-template.md`) | `--brief .hq/briefs/t2.md` |
+| `--base <branch or commit>` | Where the worktree starts, default the current `HEAD` | `--base hq/integration` |
+| `--sandbox <mode>` | `read-only` (research or review), `workspace-write` (default), `danger-full-access` | `--sandbox read-only` |
+| `--allow-dangerous` | Required together with `danger-full-access`, otherwise exit code 2 | `--sandbox danger-full-access --allow-dangerous` |
+| `--env-file <file>` | `KEY=VALUE` file injected into this worker only (must be mode 600); values never reach the logs | `--env-file ~/.hq/env/kimi.env` |
+| `--label <name>` | Assist worker name; records write the model as `<name>:<model>` | `--label kimi` |
+| `codex-rules [paths…]` | Print the Codex allow rules (for Codex as the host) | `bash "$W" codex-rules "$W" > ~/.codex/rules/hq.rules` |
+
+Exit codes: 0 success; 1 runtime error; 2 bad arguments; 3 blocked by the host sandbox (cannot create the worktree), with the fix in the output.
 - **Turning it on**: using a CLI from a different vendor than the host as a worker (cross-vendor) requires `worker_clis` (e.g. `[codex, claude]`) in the Authorization section of `.hq/PLAYBOOK.md`. The host's own CLI (e.g. `--cli cursor` on a Cursor host) needs no authorization, and is how Cursor hosts get tiers to apply.
 - **Sandbox**: defaults to `workspace-write`. `danger-full-access` disables all protection and **requires `--allow-dangerous` as well**; otherwise it is refused with exit code 2.
 - **Commits**: workers do not commit themselves. Except in `read-only`, once the CLI exits cleanly cli-worker commits the changes to `hq/<id>` from outside the worker sandbox, with hooks and signing turned off. So codex, dsh and antigravity keep their OS sandboxes and are not loosened just to commit. Those sandboxes keep `.git` read-only on purpose, so that a worker cannot plant hooks or config.
@@ -542,9 +692,9 @@ cli-worker.sh list
 ### One-line script (recommended, works for every host)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.3/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.4/install.sh | bash -s -- --host auto
 ```
-When not run from inside the repository, the script first uses git to download the `v0.24.3` tag to `~/.hq-orchestrator/v0.24.3`, then installs. With a clone of this repository, run `./install.sh` directly. Full help: `./install.sh --help`.
+When not run from inside the repository, the script first uses git to download the `v0.24.4` tag to `~/.hq-orchestrator/v0.24.4`, then installs. With a clone of this repository, run `./install.sh` directly. Full help: `./install.sh --help`.
 
 **Common commands**
 
@@ -581,7 +731,7 @@ When not run from inside the repository, the script first uses git to download t
 
 | Variable | What it does | Example |
 |---|---|---|
-| `HQ_REF` | Which tag or branch the one-line install downloads; defaults to `v0.24.3` | `HQ_REF=main` |
+| `HQ_REF` | Which tag or branch the one-line install downloads; defaults to `v0.24.4` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | Download cache directory; defaults to `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | Which git repository to download from; defaults to this one | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh's home directory; defaults to `~/.dsh` | `DSH_HOME=~/tools/dsh` |
@@ -670,7 +820,7 @@ Outside a session, first check what you have: `./install.sh --list` shows each i
 
 | Install method | How to upgrade |
 |---|---|
-| One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.3/install.sh \| bash -s -- --update --latest` |
+| One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.4/install.sh \| bash -s -- --update --latest` |
 | One-line script (cloned repository) | `./install.sh --update --latest` (or `git pull`, then `./install.sh --update`); for project scope add `--scope project --project-dir <path>` |
 | Claude Code plugin | `/plugin marketplace update hq-orchestrator-marketplace`, then update `hq-orchestrator` from `/plugin`; for a marketplace added from a local path, `git pull` in that directory first (steps below the table) |
 | `npx skills add` | Run the same command again to overwrite |
@@ -703,6 +853,31 @@ Notes:
 1. **Record**: when each task and each run ends, the main session appends a line to `.hq/runs/<run_id>.jsonl` (format in `metrics-schema.md`, including `host`; local runs also keep a copy in `~/.claude/hq/runs/`, which the Codex host uses too). Cost is measured mainly by `cost_usd`; `tokens` excludes cache reads.
 2. **Retro**: after roughly 5 runs or 20 tasks, the main session reminds you to run `/hq-retro`. It produces a metrics report with `metrics.py`, first checks earlier changes against their acceptance metrics in `CHANGELOG.md`, then has an independent sub-agent draft evidence-backed suggestions (a pattern must appear in at least 3 tasks or 2 runs). Project-specific lessons go straight into `.hq/PLAYBOOK.md`. Whether an earlier change met its target is decided, where possible, by `metrics.py --check-changelog` from the machine-checkable "验收判定" expressions in `CHANGELOG.md`, on data split by plugin version and with a quality guard; the report also groups results by version, verification level, rule flags (`flags`) and standing-mode recommendation acceptance.
 3. **Change the plugin**: suggestions about the plugin itself need your approval. The report ends with a prompt you copy into a session on the hq-orchestrator repository; it edits the files, runs the tests, adds a "pending verification" entry to `CHANGELOG.md` and bumps the patch version. The next retro verifies the change and reverts it if it missed its target.
+
+### Common commands
+
+In a session:
+```text
+/hq-retro            # retro: metrics report + did the last change meet its target + evidence-backed suggestions + a prompt to change the plugin
+/hq-retro --export   # no retro, just export anonymized data
+```
+
+In a terminal (`$D` is the hq skill's `scripts/` directory, found as shown at the end of [Cross-model task packs](#cross-model-task-packs-one-coordinator-any-model-doing-the-work)):
+
+| Situation | Command |
+|---|---|
+| Metrics report for this project | `python3 "$D/metrics.py" .hq/runs` |
+| Combine this project, the cloud archive and every local project | `python3 "$D/metrics.py" .hq/runs .hq/runs-archive ~/.claude/hq/runs` |
+| Only the last 5 runs | `python3 "$D/metrics.py" .hq/runs --last 5` |
+| One project from the cross-project directory | `python3 "$D/metrics.py" ~/.claude/hq/runs --project my-app` |
+| Only runs on or after a plugin version | `python3 "$D/metrics.py" .hq/runs --since-version 0.24.0` |
+| Only runs before a version (before/after comparison) | `python3 "$D/metrics.py" .hq/runs --before-version 0.24.0` |
+| Judge pending changes by their CHANGELOG verdict expressions | `python3 "$D/metrics.py" .hq/runs --check-changelog CHANGELOG.md` |
+| JSON for other tools | `python3 "$D/metrics.py" .hq/runs --format json` |
+| Export anonymized data (with per-record rows) | `python3 "$D/metrics.py" .hq/runs --export-anon --raw` |
+| Save run records to the `hq/runs` branch and push | `bash "$D/runs-persist.sh" save branch` |
+| Commit to the current branch when `hq/runs` cannot be pushed | `bash "$D/runs-persist.sh" save commit` |
+| Fetch records from `hq/runs` (into `.hq/runs-archive/`) | `bash "$D/runs-persist.sh" fetch` |
 
 ### Saving run records
 
@@ -766,7 +941,7 @@ Entirely voluntary, never uploaded automatically:
 
 ```
 Plugin and extension manifests
-  .claude-plugin/plugin.json             Claude Code plugin manifest (v0.24.3)
+  .claude-plugin/plugin.json             Claude Code plugin manifest (v0.24.4)
   .claude-plugin/marketplace.json        for installing with /plugin marketplace add
 
 Core skills /hq and /hq-retro

@@ -44,7 +44,7 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 
 ### 0.3 输出格式（聊天里展示，同时落盘）
 
-先给每包写好任务说明 `.hq/packs/<pack_id>/<id>.brief.md`（按 `brief-template.md` 的目标、背景与入口、范围、验收标准、验证几节写，**不写**分支与提交、交付格式、模型和思考深度，这些由脚本统一生成），再把本批写成计划 JSON（字段见第 5 节，带上 `title`、`tier`、`model`、`effort`、`est_min`、`brief`，顶层带 `repo`、`base_sha`、`push`），依次运行：
+先给每包写好任务说明 `.hq/packs/<pack_id>/<id>.brief.md`（按 `brief-template.md` 的目标、背景与入口、范围、验收标准、验证几节写，**不写**分支与提交、交付格式、模型和思考深度，这些由脚本统一生成），再把本批写成计划 JSON `.hq/packs/<pack_id>/plan.json`（之后要重新生成提示词或排查时直接复用；字段见第 5 节，带上 `title`、`tier`、`model`、`effort`、`est_min`、`brief`，顶层带 `repo`、`base_sha`、`push`），依次运行：
 1. `federated-locks.py check-plan --file <锁表> --plan <计划>`；
 2. `federated-locks.py render-prompt --file <锁表> --plan <计划> --out-dir .hq/packs/<pack_id> --markdown`：生成每包的包头和启动提示词，同时写进 `<id>.prompt.md`。有 `⚠` 警告（任务说明里出现了模型/厂商名、宿主专有的工具或命令写法、思考深度设置）时，先改任务说明再重新生成；确实是任务内容本身需要的（例如任务就是改某个模型的适配代码），保留并在包头说明；
 3. `federated-locks.py render-cards --file <锁表> --plan <计划> --reserve --pack-id <pack_id> --markdown`。`--reserve` 把这批登记为**预留**（pending），防止下一次 `--pack` 生成和它们写界重叠的包（见 0.5）。

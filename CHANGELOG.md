@@ -20,6 +20,27 @@
 
 ---
 
+## v0.24.4（2026-12-12）
+
+### README：每个参数、每种场景都给可复制的例子
+- **改动**（`README.md`、`README.zh-CN.md` 同步）：
+  - 命令速查表加“例子”一列，每个命令至少一条可直接复制的写法；补上原来没列出的 `--backlog` 的路径和任务编号写法、`--pack` 的 `--push`、`--sop`、`--fed` 的组合、`--lock`/`--sync`/`--unlock` 的触发方式、`--assist` 的 `off`、`--save-project` 和 `--assist-cli`/`--assist-env-file`、`/hq-retro --export`。
+  - 新增“状态汇报与安全停机”：`/hq --report`、`--report final`、`/hq --stop` 及 `--push`、`--no-push`、`--now` 各对应一个场景。
+  - 新增“按计划执行”：`/hq --backlog` 的 6 种写法。
+  - 新增“阶段技能的参数”：7 个阶段技能的全部参数（含共用的 `--ask`、`--review-only`、`--rounds`、`--panel` 和可选角色），每个参数一个例子。
+  - 授权配置：补上 `merge_default: hq`、`open_pr: never`，新增 16 个常见场景的 PLAYBOOK 写法（自动合入、预算、确认计划、并发、跨厂商 worker、CI、运行记录、分片、联邦模式等）。
+  - 跨模型外部任务包：参数表（`N`、`--model`、`--push`、`--sop`、目标），一次完整流程（打包 → 发执行端 → 开工报备 → 同步卡片 → 撤销 → 交接），常驻联邦模式，终端重新生成提示词的命令。
+  - W 通道：原来 `--cli codex|claude|…` 这种不能直接复制的写法换成真实命令，加全部参数表（含 `--base`、`--env-file`、`--label`、`--allow-dangerous`、`codex-rules`）和退出码。
+  - 复盘与数据：新增“常用命令”，`metrics.py` 的每个参数和 `runs-persist.sh` 的三种用法各一个场景。
+  - 辅助示例：Codex 写明可用的思考深度（含 `ultra`、`persistent`）；Antigravity 写明各模型族的思考深度，加不带后缀、用 effort 指定的完整例子。
+  - `federated-sessions.md` 0.3：计划文件固定存到 `.hq/packs/<pack_id>/plan.json`，README 里重新生成提示词的命令才能直接复用。
+- **原因/假设**：用户要求每个参数、每种场景都带例子，方便一键复制。原 README 的命令速查表没有例子；阶段技能 20 多个参数只出现在零散的示例里；PLAYBOOK 配置只有默认值，没有“想要 X 就写 Y”；W 通道的示例不能直接运行。假设：用户照 README 复制就能完成常见操作，不用再去翻技能文件。
+- **验收指标**：README 站内链接全部有效（脚本核对 28 个，0 个失效）；新加的配置命令在临时 `HQ_HOME` 下实际执行通过；用户反馈或 issue 里“不知道参数怎么写”的问题减少。
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+---
+
 ## v0.24.3（2026-12-12）
 
 ### Antigravity（agy）思考深度按模型族处理
