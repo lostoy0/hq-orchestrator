@@ -20,6 +20,25 @@
 
 ---
 
+## v0.23.0（2026-12-12）
+
+### Codex 作主宿主：W 通道与提交在沙箱外放行；cli-worker 代提交改为所有可写档位默认、禁用钩子；宿主沙箱提前以退出码 3 拒绝
+- **改动**：
+  - `skills/hq/scripts/cli-worker.sh`：
+    - 代提交改为默认：除 `read-only` 外的所有档位，CLI 退出码 0 后都由 cli-worker 在 worker 沙箱外提交剩余改动。原来只有 codex、dsh、antigravity、kimi 后端开启，claude、opencode、cursor 的改动可能留在 worktree 里没提交。代提交加 `-c core.hooksPath=/dev/null -c commit.gpgsign=false` 和 `--no-verify`，没配 git 身份时用 `hq-worker` 兜底。
+    - `start` 前先实际探测能否写主仓库 `.git`。写不了（在宿主沙箱里）就以新退出码 3 拒绝，不建分支和 worktree，并给出放行办法。只有 `CODEX_SANDBOX_NETWORK_DISABLED=1` 而 `.git` 可写时不拒绝，只写进 notes 提醒。
+    - 新增子命令 `codex-rules [<绝对路径>…]`，输出 Codex execpolicy 放行规则，放行范围：`bash <cli-worker.sh>`、`<cli-worker.sh>`、`git worktree add/remove/prune`、`git add/commit/merge/cherry-pick`、`git branch -d`。不放行 push、`branch -D`、rebase、checkout。
+  - `skills/hq/scripts/backends/{codex,dsh,antigravity,kimi}.sh` 去掉各自的 `BE_COMMIT=1`，改用 cli-worker 的默认值；`backends/README.md` 写明 `BE_COMMIT` 约定，以及“有 OS 沙箱的 CLI 保留沙箱，不为提交放宽”。
+  - `install.sh` 新增 `--with-codex-rules`（选择加入），写入 `~/.codex/rules/hq.rules`；`--scope project` 时写入 `<项目>/.codex/rules/hq.rules`；可用 `CODEX_RULES_DIR` 改目录。规则放行所有装了 hq 的目录里的 `cli-worker.sh`，支持 `--dry-run`，目标已存在时要加 `--force`。
+  - 文档：`skills/hq/references/hosts/codex.md` 新增第 7 节“Codex 作主宿主：沙箱与放行规则”，第 2、4、5 节同步；`runtimes.md` W 节写明代提交、退出码 3；`SKILL.md` 辅助执行者检查改为看退出码 3；`adapters/codex/README.md`、`README.md`、`README.zh-CN.md` 同步；`.claude/skills/` 同步。
+  - 测试：`tests/test_cli_worker.sh` 新增 11 项，覆盖 claude 默认代提交、read-only 不提交、代提交不执行钩子、`.git` 只读时退出码 3、只有禁网变量时照常运行并提醒、`codex-rules` 的输出与参数校验，以及本机装了 codex 时用 `codex execpolicy check` 核对匹配结果。`tests/test_install.sh` 新增 5 项。`fake-cli/claude` 支持 `FAKE_WRITE`。
+- **原因/假设**：2026-12-12 用 codex-cli 0.177.3 实测，`workspace-write` 沙箱把所有可写根目录下的 `.git` 设为只读，官方没有放开的配置，而且沙箱默认不联网。所以 Codex 当主宿主时，不只是 worker，宿主自己也建不了 worktree、提交不了，W 通道整体不可用。直接关掉沙箱（`danger-full-access`）代价过大。Codex 的 execpolicy 规则 `allow` 能让少数命令在沙箱外运行、不弹确认，其余仍在沙箱里：实测被放行的 `git commit` 成功，未放行的 `git tag` 仍被拒。worker 一侧保留沙箱并由 cli-worker 代提交是正确做法，`.git` 只读能防止 worker 写入钩子或配置后在沙箱外被执行，所以把代提交推广到所有后端，并禁用钩子堵住 `.husky` 这类仓库内钩子目录的绕过。端到端已实测（同日，codex-cli 0.177.3）：没装规则时退出码 3；装上规则后，Codex 宿主经 `cli-worker.sh` 派出 Codex worker，worker 连上模型接口，cli-worker 代提交到 `hq/e1`，宿主 `git merge`、`git worktree remove`、`git branch -d` 全部成功。实测还发现，经规则在沙箱外运行的命令仍继承 `CODEX_SANDBOX_NETWORK_DISABLED=1`，所以这个变量只提醒、不拒绝。假设：装了规则后，Codex 宿主在真实 hq 运行中能经 W 通道派出 worker、按 `hq/<id>` 交付并合入，`assist_unavailable` 中因宿主沙箱停用的比例降到 0。
+- **验收指标**：Codex 宿主上开启辅助执行者的运行里，因宿主沙箱停用（台账 `host_sandbox`）的次数为 0（人工核对台账）；W 任务交付时 worktree 里有未提交改动的次数为 0。
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+---
+
 ## v0.22.0（2026-12-12）
 
 ### `/hq --pack` 升级为任意宿主可用的跨模型外部任务包（按难度推荐模型与思考深度、默认最多 5 个、预留锁）

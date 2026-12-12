@@ -11,6 +11,11 @@
 #   默认 sandbox 为 workspace-write。danger-full-access 必须同时加 --allow-dangerous，否则报错退出（码 2）。
 #   cli-worker.sh status|stop|usage --id <id>
 #   cli-worker.sh list
+#   cli-worker.sh codex-rules [<cli-worker.sh 路径>…]   输出 Codex 放行规则（见下方“宿主沙箱”）
+# 代提交：除 read-only 外，CLI 退出码 0 时由 cli-worker 在 worker 沙箱外把 worktree 里剩余的改动提交到 hq/<id>
+#   （禁用钩子和签名，后端可设 BE_COMMIT=0 关闭）。worker 不需要、也不应该写 .git。
+# 宿主沙箱：start 先实际探测能否写主仓库 .git；在 Codex 等宿主的沙箱里写不了（建不了 worktree，通常也不能联网），
+#   以退出码 3 拒绝并给出放行办法。Codex 宿主用 codex-rules 生成规则放进 ~/.codex/rules/。
 # 状态目录 .hq/workers/<id>/: out.jsonl log cmd pid exit_code started_at ended_at cli notes
 # worktree: .hq/worktrees/<id>，分支 hq/<id>。只依赖 bash、coreutils、git、python3。
 set -u
@@ -27,6 +32,8 @@ usage() {
   cli-worker.sh stop --id <id>
   cli-worker.sh usage --id <id>
   cli-worker.sh list
+  cli-worker.sh codex-rules [<cli-worker.sh 路径>…]
+退出码：0 成功；1 运行错误；2 参数非法或后端不支持；3 宿主沙箱阻止（写不了主仓库 .git）
 U
   exit 2
 }
@@ -34,6 +41,34 @@ die() { echo "cli-worker: $*" >&2; exit 1; }
 
 [ $# -ge 1 ] || usage
 CMD=$1; shift
+
+# Codex 宿主的放行规则（execpolicy .rules）：匹配的命令在 Codex 沙箱外运行、不弹确认。
+# 参数是要放行的 cli-worker.sh 绝对路径（可多个），默认本脚本自己的路径。
+do_codex_rules() {
+  local self p paths="" first=1
+  self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+  [ $# -gt 0 ] || set -- "$self"
+  for p in "$@"; do
+    case $p in /*) ;; *) echo "cli-worker: codex-rules 只接受绝对路径: $p" >&2; exit 2;; esac
+    case $p in *'"'*|*'\'*) echo "cli-worker: 路径含引号或反斜杠: $p" >&2; exit 2;; esac
+    if [ $first = 1 ]; then paths="\"$p\""; first=0; else paths="$paths, \"$p\""; fi
+  done
+  cat <<EOF
+# hq-orchestrator：让 Codex 宿主在沙箱外运行 W 通道和 hq 收口用到的 git 写操作。由 \`cli-worker.sh codex-rules\` 生成。
+# 为什么要放行：Codex 的 workspace-write 沙箱把 .git 设为只读、默认不联网。不放行时宿主建不了 worktree、
+# 提交不了 hq/<id>，W 通道的 worker 也连不上模型接口。放行的只有下面这些命令，其余照旧在沙箱里。
+# worker 本身仍按 cli-worker.sh --sandbox 隔离（默认 workspace-write），改动由 cli-worker 在沙箱外代提交（禁用钩子）。
+# 规则按命令参数前缀精确匹配：调用时写字面路径，如 bash /绝对路径/cli-worker.sh start …、git commit -m …；
+# 用变量、\$(…)、重定向或 git -C 的写法不匹配，会回到沙箱里执行（cli-worker 以退出码 3 提示）。
+# 撤销：删除本文件。核对：codex execpolicy check --pretty --rules <本文件> -- git commit -m x
+prefix_rule(pattern=["bash", [$paths]], decision="allow", justification="hq W 通道：建 worktree、启动和管理 worker、代提交")
+prefix_rule(pattern=[[$paths]], decision="allow", justification="hq W 通道：建 worktree、启动和管理 worker、代提交")
+prefix_rule(pattern=["git", "worktree", ["add", "remove", "prune"]], decision="allow", justification="hq：为任务建、删 worktree")
+prefix_rule(pattern=["git", ["add", "commit", "merge", "cherry-pick"]], decision="allow", justification="hq：提交和合入审核通过的任务")
+prefix_rule(pattern=["git", "branch", "-d"], decision="allow", justification="hq：删除已合入的 hq/<id> 分支（-D 强删仍需确认）")
+EOF
+}
+if [ "$CMD" = codex-rules ]; then do_codex_rules "$@"; exit 0; fi
 ID=""; CLI=""; MODEL=""; EFFORT=""; BRIEF=""; BASE=""; SANDBOX="workspace-write"; ALLOW_DANGER=0; ENV_FILE=""; LABEL=""
 while [ $# -gt 0 ]; do
   if [ "$1" = --allow-dangerous ]; then ALLOW_DANGER=1; shift; continue; fi
@@ -79,6 +114,30 @@ print(json.dumps({"id":i,"state":state,"pid":int(pid) if pid else None,"exit_cod
 PY
 }
 
+# 宿主沙箱探测：在 Codex 等宿主的沙箱里，主仓库 .git 只读（建不了 worktree），通常也不能联网（worker 连不上模型接口）。
+# 以实际写探测为准，写不了就以退出码 3 拒绝，不留半截 worktree，并说明怎么放行；
+# 只有禁网环境变量时不拒绝（经放行规则在沙箱外运行的命令可能仍继承该变量），写进 notes 提醒。
+host_sandbox_check() {
+  local gd probe why=""
+  gd=$(git -C "$ROOT" rev-parse --git-common-dir 2>/dev/null) || gd=.git
+  case $gd in /*) ;; *) gd="$ROOT/$gd";; esac
+  probe="$gd/hq-probe.$$"
+  if ( : > "$probe" ) 2>/dev/null; then rm -f "$probe"; else why="写不了 ${gd}（建不了 worktree、提交不了 hq/<id>）"; fi
+  if [ -z "$why" ]; then
+    [ "${CODEX_SANDBOX_NETWORK_DISABLED:-}" = 1 ] && NOTES="${NOTES}环境变量 CODEX_SANDBOX_NETWORK_DISABLED=1：若 worker 连不上模型接口，说明 cli-worker 仍在宿主沙箱里；"
+    return 0
+  fi
+  [ "${CODEX_SANDBOX_NETWORK_DISABLED:-}" = 1 ] && why="${why}；沙箱也不能联网（worker 连不上模型接口）"
+  local self; self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+  {
+    echo "cli-worker: 当前在宿主沙箱里${CODEX_SANDBOX:+（CODEX_SANDBOX=${CODEX_SANDBOX}）}：${why}。W 通道要在宿主沙箱外运行 cli-worker.sh："
+    echo "  Codex 宿主：生成放行规则 bash $self codex-rules > ~/.codex/rules/hq.rules（或 install.sh --host codex --with-codex-rules），"
+    echo "              重开 Codex 会话后用字面路径调用：bash $self start …；交互会话里也可以批准本命令在沙箱外运行一次。"
+    echo "  其他宿主：按宿主文档申请在沙箱外执行本命令；做不到就把这些任务改为宿主原生子代理或主会话亲自执行。"
+  } >&2
+  exit 3
+}
+
 do_start() {
   need_id
   [ -n "$CLI" ] && [ -n "$MODEL" ] && [ -n "$BRIEF" ] || usage
@@ -101,12 +160,15 @@ do_start() {
   fi
   [ -n "$BASE" ] || BASE=HEAD
   # 先拼好命令（后端可能拒绝某些组合），再建 worktree，避免失败时留下分支
-  local -a argv; STDIN_SRC=brief; NOTES=""; BE_COMMIT=0
+  local -a argv; STDIN_SRC=brief; NOTES=""
+  # 代提交默认开启（read-only 除外）；后端确认 worker 一定自己提交干净时可设 BE_COMMIT=0
+  BE_COMMIT=1; [ "$SANDBOX" = read-only ] && BE_COMMIT=0
   # shellcheck source=/dev/null
   . "$BE_DIR/$CLI.sh"
   be_argv || { echo "cli-worker: $CLI 不支持 --sandbox $SANDBOX 的组合${NOTES:+：$NOTES}" >&2; exit 2; }
   local stdin_file=$BRIEF; [ "$STDIN_SRC" = null ] && stdin_file=/dev/null
   local br="hq/$ID" wt="$ROOT/.hq/worktrees/$ID" d="$WDIR/$ID"
+  host_sandbox_check
   git -C "$ROOT" show-ref --verify --quiet "refs/heads/$br" && die "分支 $br 已存在"
   [ -e "$wt" ] && die "worktree 已存在: $wt"
   [ -e "$d" ] && die "worker 目录已存在: $d"
@@ -141,9 +203,13 @@ if [ -n "$envf" ]; then set -a; . "$envf" || { echo 126 > "$d/exit_code"; date -
 cd "$wt" || { echo 127 > "$d/exit_code"; date -u +%Y-%m-%dT%H:%M:%SZ > "$d/ended_at"; exit 127; }
 "$@" < "$brief" > "$d/out.jsonl" 2> "$d/log"
 ec=$?
-# 后端沙箱不能写 .git 时（BE_COMMIT=1），CLI 正常退出后在沙箱外代提交剩余改动；失败只记日志，不改退出码
+# CLI 正常退出后在沙箱外代提交剩余改动（BE_COMMIT=1，read-only 不提交）；失败只记日志，不改退出码
+# 代提交在 worker 沙箱外运行：禁用钩子（core.hooksPath 可能指向 worker 能改的仓库内目录，如 .husky）和签名（后台无法输入口令）；
+# 没配身份时用 hq-worker 兜底
 if [ "$ec" = 0 ] && [ "$commit" = 1 ] && [ -n "$(git status --porcelain 2>/dev/null)" ]; then
-  { git add -A && git commit -q -m "$(basename "$d"): worker 交付（cli-worker 代提交）"; } >> "$d/log" 2>&1 \
+  gc=(git -c core.hooksPath=/dev/null -c commit.gpgsign=false)
+  git config user.email >/dev/null 2>&1 || gc+=(-c user.name=hq-worker -c user.email=hq-worker@localhost)
+  { "${gc[@]}" add -A && "${gc[@]}" commit -q --no-verify -m "$(basename "$d"): worker 交付（cli-worker 代提交）"; } >> "$d/log" 2>&1 \
     || echo "cli-worker: 代提交失败，改动留在 worktree 未提交" >> "$d/log"
 fi
 cleanup_be

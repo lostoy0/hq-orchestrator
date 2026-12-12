@@ -15,8 +15,7 @@ be_argv() {
       NOTES="${NOTES}kimi 打印模式一律自动放行文件和命令（-p 不能和 --plan 同用），无法保证只读；"
       return 2;;
     workspace-write)
-      # worker 自己能提交；没提交的剩余改动在退出码 0 时由 cli-worker 代提交，保证交付落在 hq/<id>
-      BE_COMMIT=1
+      # worker 自己能提交；没提交的剩余改动在退出码 0 时由 cli-worker 代提交（默认行为），保证交付落在 hq/<id>
       NOTES="${NOTES}kimi 没有沙箱：打印模式按 auto 放行全部文件和命令（含工作区以外、联网、git），隔离只靠 worktree 和任务说明；退出码 0 时未提交的改动由 cli-worker 代提交；";;
     danger-full-access) ;;
   esac

@@ -7,8 +7,8 @@ be_argv() {
   argv+=(-s "$SANDBOX" --json -)
   if [ "$SANDBOX" = workspace-write ]; then
     # 实测：workspace-write 沙箱把 .git 当受保护路径（worktree 的 git 目录在主仓库 .git/worktrees/<id>），
-    # git add 建不了 index.lock；--add-dir 主仓库 .git 也无效。改由 cli-worker 在沙箱外代提交。
-    BE_COMMIT=1
+    # git add 建不了 index.lock；--add-dir 主仓库 .git 也无效，且官方没有放开 .git 的配置（防止 worker 改钩子/配置后在沙箱外执行）。
+    # 保留沙箱，由 cli-worker 在沙箱外代提交（cli-worker 对所有可写档位默认代提交）。
     NOTES="${NOTES}codex 沙箱不能写 .git，worker 无法自行提交：退出码 0 时由 cli-worker 在沙箱外把 worktree 改动提交到 hq/<id>；"
   fi
   STDIN_SRC=brief

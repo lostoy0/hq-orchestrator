@@ -11,6 +11,7 @@
 - 也可以用仓库根目录的 `./install.sh --host codex --with-agents [--scope project --project-dir <项目>]`（旧写法 `--with-codex-agents`），按范围自动放到上面两处之一。
 - 安装时直接填模型（推荐）：加 `--model-map 'T0=<模型>,T1=<模型>,T2=<模型>,T3=<模型>,T4=<模型>'`，会现场生成带真实模型名的模板，不用再手改占位符；没填的档位仍是占位符。
 - 本机装了 codex 时可以写 `--model-map auto`：读 `codex debug models` 的模型目录，按模型说明（小而便宜 / 日常主力 / 最强）推荐 T0–T4，安装时打印推荐结果。先看推荐可运行 `python3 skills/hq/scripts/assist-config.py suggest`。
+- Codex 当主宿主、要用 W 通道或让 hq 自己提交时，再装放行规则：`./install.sh --host codex --with-codex-rules`（写 `~/.codex/rules/hq.rules`，只放行装好的 `cli-worker.sh` 和 hq 用到的几种 git 写操作；删掉文件即撤销）。原因和范围见 `skills/hq/references/hosts/codex.md` 第 7 节。
 - hq 技能本身另行复制到 `~/.agents/skills/` 或仓库 `.agents/skills/`（install.sh 会做）。
 
 ## 替换占位符

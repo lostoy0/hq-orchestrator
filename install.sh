@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# hq-orchestrator 安装脚本：只复制文件，不修改任何用户配置。
+# hq-orchestrator 安装脚本：只复制文件，不修改任何用户配置（唯一例外：显式 --with-codex-rules 时写一个 Codex 规则文件）。
 # 兼容 bash 3.2（macOS 自带），不使用关联数组。
 # 一行安装：curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v<版本>/install.sh | bash -s -- --host auto
 set -u
-HQ_VERSION=0.22.0
+HQ_VERSION=0.23.0
 SKILLS=(hq hq-retro hq-plan hq-prd hq-research hq-arch hq-design hq-blueprint hq-launch)  # 安装的技能目录（skills/<名>）；新增技能加在这里
 HQ_REPO_URL_DEFAULT=https://github.com/lostoy0/hq-orchestrator.git
 
 usage() {
   cat <<U
 hq-orchestrator 安装脚本 v${HQ_VERSION}
-把 /hq 和各阶段技能复制到 AI 编程工具会读取的目录。只复制文件，不改任何配置。
+把 /hq 和各阶段技能复制到 AI 编程工具会读取的目录。只复制文件，不改任何配置（--with-codex-rules 除外）。
 
 用法
   install.sh --host <宿主> [选项]    安装
@@ -61,6 +61,13 @@ hq-orchestrator 安装脚本 v${HQ_VERSION}
   --with-codex-agents    旧写法：只装 Codex 模板，不管 --host 是什么
                          例：--host claude --with-codex-agents
 
+━━ Codex 宿主放行规则（Codex 当主宿主、要用 W 通道时需要）━━
+  --with-codex-rules     写 hq.rules 到 ~/.codex/rules/（--scope project 时写 <项目>/.codex/rules/，项目需被 Codex 信任）。
+                         只放行刚装好的 cli-worker.sh 和 git worktree add/remove/prune、add、commit、merge、
+                         cherry-pick、branch -d，这些命令在 Codex 沙箱外运行，其余照旧；删掉该文件即撤销。
+                         这是本脚本唯一会写入工具配置目录的选项，不加就不写
+                         例：--host codex --with-codex-rules
+
 ━━ 版本 ━━
   --latest               先查仓库最新的发布标签（vX.Y.Z），比本脚本新就下载那个版本再执行，否则用本脚本；
                          常配合 --update、--list。需要 git 和网络；不能和 HQ_REF 同时用
@@ -82,6 +89,7 @@ hq-orchestrator 安装脚本 v${HQ_VERSION}
                          例：HQ_REPO_URL=https://example.com/fork.git bash install.sh --host auto
   DSH_HOME=<目录>        dsh 的主目录，默认 ~/.dsh
                          例：DSH_HOME=~/tools/dsh ./install.sh --host dsh
+  CODEX_RULES_DIR=<目录>  改放 Codex 放行规则的目录（--with-codex-rules）
   CODEX_AGENTS_DIR、OPENCODE_AGENTS_DIR=<目录>
                          改放子代理模板的目录
                          例：CODEX_AGENTS_DIR=~/tmp/agents ./install.sh --host codex --with-agents
@@ -144,7 +152,7 @@ if [ -n "$boot_ref" ] || [ -z "$ROOT" ] || [ ! -f "$ROOT/skills/hq/SKILL.md" ]; 
 fi
 
 # ---------- 参数 ----------
-action=install; host=""; scope="user"; pdir=""; layout="minimal"; agents=0; codex_agents=0; mmap=""; force=0; dry=0
+action=install; host=""; scope="user"; pdir=""; layout="minimal"; agents=0; codex_agents=0; codex_rules=0; mmap=""; force=0; dry=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --host) [ $# -ge 2 ] || die2 "--host 缺少值"; host=$2; shift 2;;
@@ -153,6 +161,7 @@ while [ $# -gt 0 ]; do
     --layout) [ $# -ge 2 ] || die2 "--layout 缺少值"; layout=$2; shift 2;;
     --with-agents) agents=1; shift;;
     --with-codex-agents) codex_agents=1; shift;;
+    --with-codex-rules) codex_rules=1; shift;;
     --model-map) [ $# -ge 2 ] || die2 "--model-map 缺少值"; mmap=$2; shift 2;;
     --force) force=1; shift;;
     --dry-run) dry=1; shift;;
@@ -365,7 +374,7 @@ EOF
   done
   [ -n "$first" ] && write_skill_path "$first"
   [ "$action" = update ] && { dup_notes; echo "完成（v${HQ_VERSION}）。重开会话后生效（Claude Code 也可运行 /reload-skills）；项目里的副本记得提交，云端会话才用得上。"; }
-  [ "$action" = uninstall ] && echo "完成。子代理模板（如装过）不会自动删除：~/.codex/agents/hq-t*.toml、~/.config/opencode/agents/hq-t*.md，或项目里的 .codex/agents/、.opencode/agents/。"
+  [ "$action" = uninstall ] && echo "完成。Codex 放行规则（如装过）不会自动删除：~/.codex/rules/hq.rules 或项目里的 .codex/rules/hq.rules。子代理模板（如装过）不会自动删除：~/.codex/agents/hq-t*.toml、~/.config/opencode/agents/hq-t*.md，或项目里的 .codex/agents/、.opencode/agents/。"
   exit 0
 fi
 
@@ -421,6 +430,14 @@ for i in ${FMTS[@]+"${FMTS[@]}"}; do
 done
 if [ $agents -eq 1 ] && [ ${#FMTS[@]} -eq 0 ]; then AG_NOTE+=("提示: 所选宿主（${HOSTS[*]}）没有子代理模板，--with-agents 不起作用"); fi
 
+# Codex 放行规则（--with-codex-rules）：装完技能后用装好的 cli-worker.sh 生成，放行所有装了 hq 的目录里的 cli-worker.sh
+RULES_DST=""
+if [ $codex_rules -eq 1 ]; then
+  if [ -n "${CODEX_RULES_DIR:-}" ]; then RULES_DST="$CODEX_RULES_DIR/hq.rules"
+  elif [ "$scope" = user ]; then RULES_DST="$HOME/.codex/rules/hq.rules"
+  else RULES_DST="$pdir/.codex/rules/hq.rules"; fi
+fi
+
 echo "宿主: ${HOSTS[*]}  范围: $scope  布局: $layout"
 # 先检查所有目标（技能和 agent 模板），避免装一半
 for k in "${KEYS[@]}"; do base=$(dir_path "$k")
@@ -430,7 +447,7 @@ for k in "${KEYS[@]}"; do base=$(dir_path "$k")
     fi
   done
 done
-for dst in ${AG_DST[@]+"${AG_DST[@]}"}; do
+for dst in ${AG_DST[@]+"${AG_DST[@]}"} ${RULES_DST:+"$RULES_DST"}; do
   if [ -e "$dst" ] && [ $force -eq 0 ]; then
     echo "错误: 目标已存在: $dst ；如需覆盖请加 --force" >&2; exit 3
   fi
@@ -461,6 +478,16 @@ for i in ${AG_SRC[@]+"${!AG_SRC[@]}"}; do
   echo "安装子代理模板 -> ${AG_DST[$i]}"
 done
 for m in ${AG_NOTE[@]+"${AG_NOTE[@]}"}; do echo "$m"; done
+if [ -n "$RULES_DST" ]; then
+  RW=(); for k in "${KEYS[@]}"; do RW+=("$(dir_path "$k")/hq/scripts/cli-worker.sh"); done
+  if [ $dry -eq 1 ]; then echo "[dry-run] 生成 Codex 放行规则 -> ${RULES_DST}（放行 ${RW[*]}）"
+  else
+    mkdir -p "$(dirname "$RULES_DST")" && bash "$ROOT/skills/hq/scripts/cli-worker.sh" codex-rules "${RW[@]}" >"$RULES_DST" \
+      || { echo "错误: 写不了 $RULES_DST" >&2; exit 2; }
+    echo "安装 Codex 放行规则 -> ${RULES_DST}（重开 Codex 会话生效；删除该文件即撤销）"
+    [ "$scope" = project ] && [ -z "${CODEX_RULES_DIR:-}" ] && echo "注意: 项目级规则只在 Codex 信任该项目时加载（codex 里信任项目，或 codex exec --trust）"
+  fi
+fi
 
 echo "完成（v${HQ_VERSION}）。下一步:"
 for h in "${HOSTS[@]}"; do i=$(host_idx "$h"); echo "  ${H_NOTE[$i]}"; done

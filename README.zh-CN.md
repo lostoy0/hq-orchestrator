@@ -37,7 +37,7 @@
 
 **Codex、OpenCode、Cursor、dsh、Antigravity**（一行脚本，自动检测本机装了哪些工具）：
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.22.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.23.0/install.sh | bash -s -- --host auto
 ```
 
 装好后重开会话，给它一个目标：
@@ -521,6 +521,8 @@ cli-worker.sh list
 ```
 - **开启**：用和宿主不同厂商的 CLI 做 worker（跨厂商），需要在 `.hq/PLAYBOOK.md` 授权区写 `worker_clis`（如 `[codex, claude]`）。宿主自己的 CLI（如 Cursor 宿主用 `--cli cursor`）不需要授权，这也是 Cursor 宿主让档位生效的方式。
 - **沙箱**：默认 `workspace-write`。`danger-full-access` 会关闭全部防护，**必须同时传 `--allow-dangerous`**，否则拒绝并以退出码 2 退出。
+- **提交**：worker 不用自己提交。除 `read-only` 外，CLI 正常退出后由 cli-worker 在 worker 沙箱外把改动提交到 `hq/<id>`（禁用钩子和签名）。所以 codex、dsh、antigravity 保留各自的 OS 沙箱，不为了提交放宽：这些沙箱把 `.git` 设为只读是有意的，防止 worker 改钩子或配置。
+- **宿主沙箱**：cli-worker 自己必须在宿主沙箱外运行，因为建 worktree 要写 `.git`，worker 也要联网。在沙箱里调用时 `start` 以退出码 3 拒绝，并给出放行办法。Codex 当主宿主时装一次放行规则即可：`./install.sh --host codex --with-codex-rules`，见 `skills/hq/references/hosts/codex.md` 第 7 节。
 - **各 CLI**：命令和沙箱映射见 `skills/hq/references/runtimes.md` 的 W 节。opencode、cursor 两个后端只按文档和源码写成、用假 CLI 测过，**未实机运行**；opencode 和 cursor 没有“只限工作区”的沙箱，`workspace-write` 也会放开 shell。dsh 后端已实机运行，`workspace-write` 是真正的文件沙箱（不限网络）；桌面版不把 `dsh` 放进 PATH 时，后端自动找 app 自带的 CLI（也可用 `HQ_DSH_BIN` 指定）。antigravity 后端已实机运行，传 `--new-project` 隔离当前 worktree（退出/stop 后自动清理临时项目 JSON），`workspace-write` 用 `agy --sandbox`（能写文件，命令不能写 `.git`、不联网，由 cli-worker 代提交）。kimi 后端（Kimi Code CLI）已实机核实 CLI 行为：打印模式没有沙箱，按 auto 放行全部文件、命令和网络，不支持 `read-only`（退出码 2）。
 - **用量**：`usage` 按统一口径算 tokens（input + output + cache_write，不含 cache_read）。
 
@@ -540,9 +542,9 @@ cli-worker.sh list
 ### 一行脚本（推荐，所有宿主通用）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.22.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.23.0/install.sh | bash -s -- --host auto
 ```
-不在仓库里运行时，脚本先用 git 把 `v0.22.0` 标签下载到 `~/.hq-orchestrator/v0.22.0`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
+不在仓库里运行时，脚本先用 git 把 `v0.23.0` 标签下载到 `~/.hq-orchestrator/v0.23.0`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
 
 **常用命令**
 
@@ -567,6 +569,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.22.0/ins
 | `--with-agents` | 同时安装子代理档位模板 `hq-t0…hq-t4`（codex、opencode 有模板） | `--host codex --with-agents` |
 | `--model-map <映射>` | 生成模板时填入模型，只能配合一个宿主；codex 写模型名，opencode 写 `provider/model[#思考深度]`；codex 可写 `auto` | `--model-map auto`<br>`--model-map 'T0=<模型>,T3=<模型>'` |
 | `--with-codex-agents` | 旧写法：只装 Codex 模板，不管 `--host` 是什么 | `--host claude --with-codex-agents` |
+| `--with-codex-rules` | Codex 当主宿主时用：写 `~/.codex/rules/hq.rules`（项目范围写 `<项目>/.codex/rules/`），让装好的 `cli-worker.sh` 和 hq 用到的几种 git 写操作在 Codex 沙箱外运行；不加就不写，删掉文件即撤销 | `--host codex --with-codex-rules` |
 | `--dry-run` | 只打印将要做的事，不写入 | `--host auto --dry-run` |
 | `--force` | 目标已存在时覆盖（默认不覆盖，退出码 3） | `--host claude --force` |
 | `--list` | 显示检测结果、已装副本和安装计划，不写入 | `--list --scope project` |
@@ -578,11 +581,12 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.22.0/ins
 
 | 变量 | 作用 | 例子 |
 |---|---|---|
-| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.22.0` | `HQ_REF=main` |
+| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.23.0` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | 下载缓存目录，默认 `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | 从哪个 git 仓库下载，默认本仓库 | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh 的主目录，默认 `~/.dsh` | `DSH_HOME=~/tools/dsh` |
 | `CODEX_AGENTS_DIR`、`OPENCODE_AGENTS_DIR` | 改放子代理模板的目录 | `CODEX_AGENTS_DIR=~/tmp/agents` |
+| `CODEX_RULES_DIR` | 改放 Codex 放行规则的目录 | `CODEX_RULES_DIR=~/tmp/rules` |
 
 **会装到哪里**：`--host auto` 按命令（`claude`、`codex`、`opencode`、`cursor-agent`）或配置目录（`~/.claude`、`~/.codex`、`~/.dsh`、`~/.config/opencode`、`~/.cursor`）检测本机装了哪些工具。很多工具会读同一个目录，默认只装到能覆盖所选工具的最少目录，同一工具不会读到两份；全部工具时只装两处：
 
@@ -600,7 +604,7 @@ OpenCode 同时读前两个目录，Claude Code 和 Codex 都装时它会看到�
 ./install.sh --host opencode --with-agents --model-map 'T0=<p/小模型>,T1=<p/中档>,T2=<p/中档>,T3=<p/最强>,T4=<p/最强>'
 ```
 
-**安装记录与退出码**：只复制文件，不改任何配置；会先检查所有目标，不会装一半。每个副本里写 `.hq-install.json`（版本、来源、宿主），个人范围另写 `~/.hq/skill-path` 供技能找到自己的脚本。退出码：0 成功；2 参数错误；3 目标已存在（加 `--force` 覆盖，或用 `--update`）；4 没有可操作的对象（未检测到工具、没有可更新或卸载的副本）；5 下载失败。
+**安装记录与退出码**：只复制文件，不改任何配置（唯一例外是显式加 `--with-codex-rules` 时写一个规则文件）；会先检查所有目标，不会装一半。每个副本里写 `.hq-install.json`（版本、来源、宿主），个人范围另写 `~/.hq/skill-path` 供技能找到自己的脚本。退出码：0 成功；2 参数错误；3 目标已存在（加 `--force` 覆盖，或用 `--update`）；4 没有可操作的对象（未检测到工具、没有可更新或卸载的副本）；5 下载失败。
 
 **装好后**：Codex 的调用方式见 `hosts/codex.md`；dsh 的首次运行步骤见 `hosts/dsh.md`；OpenCode 见 `hosts/opencode.md`；Antigravity 见 `hosts/antigravity.md` 第 4 节；Cursor 见 `hosts/generic.md`。
 
@@ -666,7 +670,7 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 
 | 安装方式 | 升级方法 |
 |---|---|
-| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.22.0/install.sh \| bash -s -- --update --latest` |
+| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.23.0/install.sh \| bash -s -- --update --latest` |
 | 一行脚本（已 clone 仓库） | `./install.sh --update --latest`（或 `git pull` 后 `./install.sh --update`）；项目范围加 `--scope project --project-dir <路径>` |
 | Claude Code 插件 | `/plugin marketplace update hq-orchestrator-marketplace`，再在 `/plugin` 里更新 `hq-orchestrator`；本地路径添加的 marketplace 先在那个目录 `git pull`（详细步骤见表格下方） |
 | `npx skills add` | 重新运行一次同样的命令覆盖 |
@@ -731,7 +735,7 @@ PLAYBOOK 的 `runs_persist`：
 | 宿主 | 宿主文档 | 状态 |
 |---|---|---|
 | Claude Code（本地 CLI、云端会话、桌面端、IDE） | `hosts/claude-code.md` | 主要宿主，v0.2 起实际使用 |
-| Codex CLI | `hosts/codex.md` + `adapters/codex/` | agent 格式和目录已按官方文档核对；`codex exec` 和模型目录已实机核实，原生子代理**未实机运行** |
+| Codex CLI | `hosts/codex.md` + `adapters/codex/` | agent 格式和目录已按官方文档核对；`codex exec` 和模型目录已实机核实，原生子代理**未实机运行**；当主宿主时沙箱不让写 `.git`，W 通道和提交需要装放行规则（`--with-codex-rules`，第 7 节），装上后派 worker、代提交、合入已实机跑通 |
 | **DeepSeek Harness（dsh）· DeepSeek 推荐路径** | `hosts/dsh.md` | 原生宿主：`subagent` 逐次指定 provider/model/思考深度；**只读过官方文档，未实机运行** |
 | DeepSeek 后端 · 路径二：Claude Code 接 DeepSeek | `hosts/deepseek.md` | 档位压成 flash/pro 两档；云端子会话（B）仍用 Claude 模型 |
 | DeepSeek 后端 · 路径三：Codex 接 DeepSeek | `hosts/deepseek.md` + `hosts/codex.md` | 配置示例来自官方摘要，待实测 |
@@ -762,7 +766,7 @@ PLAYBOOK 的 `runs_persist`：
 
 ```
 插件与扩展清单
-  .claude-plugin/plugin.json             Claude Code 插件清单（v0.22.0）
+  .claude-plugin/plugin.json             Claude Code 插件清单（v0.23.0）
   .claude-plugin/marketplace.json        方便用 /plugin marketplace add 安装
 
 核心技能 /hq 与 /hq-retro

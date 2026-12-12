@@ -315,6 +315,17 @@ bash "$INST" --bogus >"$T/out" 2>&1; rc=$?
 # 33. macOS 自带 bash 3.2 在 UTF-8 locale 下会把非 ASCII 字节当成变量名的一部分（如 $ 后跟 s 再跟全角括号，会被读成变量 s\xEF…，set -u 下报 unbound variable）；
 #     所以紧跟非 ASCII 字符的变量必须写成 ${var}
 ROOTD="$(dirname "$INST")"
+# v0.23.0 --with-codex-rules：放行装好的 cli-worker.sh；不加不写；已存在需 --force；dry-run 不写
+fresh; HOME="$T/h" bash "$INST" --host codex >"$T/out" 2>&1; [ ! -e "$T/h/.codex/rules" ] && ok "默认不写 Codex 规则" || bad "rules default" "written"
+fresh; HOME="$T/h" bash "$INST" --host codex --with-codex-rules >"$T/out" 2>&1; rc=$?
+[ $rc = 0 ] && grep -qF "\"bash\", [\"$T/h/.agents/skills/hq/scripts/cli-worker.sh\"]" "$T/h/.codex/rules/hq.rules" && ok "--with-codex-rules 写 ~/.codex/rules/hq.rules 并放行装好的 cli-worker" || bad "rules user" "rc=$rc $(cat "$T/out")"
+HOME="$T/h" bash "$INST" --host codex --with-codex-rules >"$T/out" 2>&1; rc=$?
+[ $rc = 3 ] && ok "规则已存在不加 --force -> 3" || bad "rules exists" "rc=$rc"
+fresh; HOME="$T/h" bash "$INST" --host codex --scope project --project-dir "$T/p" --with-codex-rules >"$T/out" 2>&1; rc=$?
+[ $rc = 0 ] && grep -qF "$T/p/.agents/skills/hq/scripts/cli-worker.sh" "$T/p/.codex/rules/hq.rules" && grep -q '信任' "$T/out" && ok "--with-codex-rules 项目范围写 <项目>/.codex/rules" || bad "rules project" "rc=$rc"
+fresh; HOME="$T/h" bash "$INST" --host codex --with-codex-rules --dry-run >"$T/out" 2>&1; rc=$?
+[ $rc = 0 ] && [ ! -e "$T/h/.codex/rules" ] && grep -q 'dry-run.*放行规则' "$T/out" && ok "--with-codex-rules --dry-run 不写" || bad "rules dry-run" "rc=$rc"
+
 hits=$(cd "$ROOTD" && find install.sh adapters skills tests -name '*.sh' -exec perl -ne 'print "$ARGV:$.: $_" if /(?<!\\)\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]/; close ARGV if eof' {} +)
 [ -z "$hits" ] && ok "紧跟非 ASCII 的变量都带花括号（兼容 bash 3.2）" || bad "bash 3.2 多字节变量名" "$hits"
 

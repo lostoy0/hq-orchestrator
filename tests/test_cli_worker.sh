@@ -199,6 +199,45 @@ chmod 644 "$T/kimi.env"
 W start --id kp --cli claude --model m --env-file "$T/kimi.env" --brief "$T/brief.md" >/dev/null 2>&1; rc=$?
 [ $rc -eq 2 ] && [ ! -e .hq/worktrees/kp ] && ok "env-file readable by others -> exit 2, nothing created" || bad "env-file perms" "rc=$rc"
 
+# 10 v0.23.0 代提交对所有可写档位默认开启，且在沙箱外禁用钩子；宿主沙箱探测；Codex 放行规则
+FAKE_WRITE=out.txt W start --id cl1 --cli claude --model m --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state cl1 done); [ "$s" = done ] && git show hq/cl1:out.txt >/dev/null 2>&1 && [ -z "$(git -C .hq/worktrees/cl1 status --porcelain)" ] && ok "claude workspace-write: leftover changes proxy-committed (default for all backends)" || bad "claude proxy commit" "$s $(cat .hq/workers/cl1/log)"
+FAKE_WRITE=out.txt W start --id cl2 --cli claude --model m --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state cl2 done); [ "$s" = done ] && ! git show hq/cl2:out.txt >/dev/null 2>&1 && ok "read-only: no proxy commit" || bad "read-only no commit" "$s"
+# 钩子：core.hooksPath 指向仓库内目录（如 husky），worker 能改；代提交必须不执行它
+mkdir -p "$T/hooks"; printf '#!/bin/sh\ntouch "%s/HOOK_RAN"\nexit 1\n' "$T" > "$T/hooks/pre-commit"; cp "$T/hooks/pre-commit" "$T/hooks/post-commit"; chmod +x "$T/hooks/"*
+git config core.hooksPath "$T/hooks"
+FAKE_WRITE=out.txt W start --id hk1 --cli codex --model m --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state hk1 done); [ "$s" = done ] && git show hq/hk1:out.txt >/dev/null 2>&1 && [ ! -e "$T/HOOK_RAN" ] && ok "proxy commit skips hooks (pre/post-commit not run)" || bad "proxy commit hooks" "$s hook=$( [ -e "$T/HOOK_RAN" ] && echo ran) $(cat .hq/workers/hk1/log)"
+git config --unset core.hooksPath
+# 宿主沙箱：.git 写不了、或沙箱禁网 -> 退出码 3，什么都不建
+gcd=$(cd "$(git rev-parse --git-common-dir)" && pwd)
+chmod a-w "$gcd"
+W start --id sb1 --cli codex --model m --brief "$T/brief.md" >"$T/sb1.out" 2>&1; rc=$?
+chmod u+w "$gcd"
+[ $rc -eq 3 ] && ! git show-ref --verify --quiet refs/heads/hq/sb1 && [ ! -e .hq/worktrees/sb1 ] && [ ! -e .hq/workers/sb1 ] && grep -q 'codex-rules' "$T/sb1.out" && ! ls "$gcd"/hq-probe.* >/dev/null 2>&1 && ok "unwritable .git -> exit 3 with fix hint, nothing created" || bad "host sandbox .git" "rc=$rc $(cat "$T/sb1.out")"
+chmod a-w "$gcd"
+CODEX_SANDBOX=seatbelt CODEX_SANDBOX_NETWORK_DISABLED=1 W start --id sb2 --cli codex --model m --brief "$T/brief.md" >"$T/sb2.out" 2>&1; rc=$?
+chmod u+w "$gcd"
+[ $rc -eq 3 ] && [ ! -e .hq/worktrees/sb2 ] && grep -q '不能联网' "$T/sb2.out" && grep -q 'seatbelt' "$T/sb2.out" && ok "sandboxed + no network -> exit 3 naming both" || bad "host sandbox net" "rc=$rc $(cat "$T/sb2.out")"
+# 只有禁网变量、.git 可写（经放行规则在沙箱外运行）：不拒绝，只在 notes 提醒
+CODEX_SANDBOX_NETWORK_DISABLED=1 W start --id sb3 --cli codex --model m --brief "$T/brief.md" >/dev/null 2>&1; rc=$?
+s=$(wait_state sb3 done); [ $rc -eq 0 ] && [ "$s" = done ] && grep -q 'CODEX_SANDBOX_NETWORK_DISABLED' .hq/workers/sb3/notes && ok "network env only -> runs, warns in notes" || bad "net env only" "rc=$rc $s"
+# codex-rules：默认放行本脚本的绝对路径；只收绝对路径
+r=$(W codex-rules); [ $? -eq 0 ] && grep -qF "\"bash\", [\"$SCRIPT\"]" <<<"$r" && grep -q '"git", "worktree"' <<<"$r" && ! grep -q '"push"' <<<"$r" && ok "codex-rules default: own path, git writes, no push" || bad "codex-rules" "$r"
+r=$(W codex-rules /x/cli-worker.sh "/y z/cli-worker.sh"); grep -qF '["/x/cli-worker.sh", "/y z/cli-worker.sh"]' <<<"$r" && ok "codex-rules multiple paths" || bad "codex-rules multi" "$r"
+chk3() { W codex-rules "$@" >/dev/null 2>&1; [ $? -eq 2 ] && ok "codex-rules rejects: $*" || bad "codex-rules rejects: $*" "rc!=2"; }
+chk3 rel/cli-worker.sh; chk3 '/a"b/cli-worker.sh'
+# PATH 前面是假 codex：找真的 codex（跳过 fixtures 目录）
+real_codex() { local p IFS=:; for p in $PATH; do [ "$p" = "$HERE/tests/fixtures/fake-cli" ] && continue; [ -x "$p/codex" ] && { echo "$p/codex"; return; }; done; }
+RC=$(real_codex)
+if [ -n "$RC" ] && "$RC" execpolicy --help >/dev/null 2>&1 </dev/null; then
+  W codex-rules /x/cli-worker.sh > "$T/hq.rules"
+  d() { "$RC" execpolicy check --rules "$T/hq.rules" -- "$@" 2>/dev/null </dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("decision","none"))' 2>/dev/null; }
+  [ "$(d bash /x/cli-worker.sh start --id a)" = allow ] && [ "$(d git commit -m x)" = allow ] && [ "$(d git worktree add -b hq/a x HEAD)" = allow ] && [ "$(d git push)" = none ] && [ "$(d git branch -D x)" = none ] \
+    && ok "codex execpolicy accepts rules and matches as intended" || bad "codex execpolicy" "$("$RC" execpolicy check --rules "$T/hq.rules" -- git commit 2>&1 | head -3)"
+else echo "SKIP: codex 未安装，跳过 execpolicy 实测"; fi
+
 # 7 非法参数 → 2
 chk() { local name=$1; shift; W "$@" >/dev/null 2>&1; local rc=$?; [ $rc -eq 2 ] && ok "invalid args exit 2: $name" || bad "invalid args exit 2: $name" "rc=$rc"; }
 chk "no command"

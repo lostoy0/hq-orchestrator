@@ -37,7 +37,7 @@ Handing a big goal to a single session tends to drift, run serially and fill the
 
 **Codex, OpenCode, Cursor, dsh, Antigravity** (one-line script that detects which tools you have):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.22.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.23.0/install.sh | bash -s -- --host auto
 ```
 
 Start a new session and give it a goal:
@@ -521,6 +521,8 @@ cli-worker.sh list
 ```
 - **Turning it on**: using a CLI from a different vendor than the host as a worker (cross-vendor) requires `worker_clis` (e.g. `[codex, claude]`) in the Authorization section of `.hq/PLAYBOOK.md`. The host's own CLI (e.g. `--cli cursor` on a Cursor host) needs no authorization, and is how Cursor hosts get tiers to apply.
 - **Sandbox**: defaults to `workspace-write`. `danger-full-access` disables all protection and **requires `--allow-dangerous` as well**; otherwise it is refused with exit code 2.
+- **Commits**: workers do not commit themselves. Except in `read-only`, once the CLI exits cleanly cli-worker commits the changes to `hq/<id>` from outside the worker sandbox, with hooks and signing turned off. So codex, dsh and antigravity keep their OS sandboxes and are not loosened just to commit. Those sandboxes keep `.git` read-only on purpose, so that a worker cannot plant hooks or config.
+- **Host sandbox**: cli-worker itself must run outside the host's sandbox, because creating a worktree writes `.git` and workers need network. Called from inside a sandbox, `start` refuses with exit code 3 and says how to allow it. With Codex as the main host, install the allow rules once: `./install.sh --host codex --with-codex-rules` (see section 7 of `skills/hq/references/hosts/codex.md`).
 - **Per CLI**: commands and sandbox mapping are in the W section of `skills/hq/references/runtimes.md`. The opencode and cursor backends are written from docs and source and tested only with fake CLIs, **not run on a real machine**; opencode and cursor have no workspace-only sandbox, so `workspace-write` also allows shell. The dsh backend has been run on a real machine; its `workspace-write` is a real file sandbox (network is not restricted). When the desktop app has not put `dsh` on PATH, the backend finds the CLI bundled in the app (or set `HQ_DSH_BIN`). The antigravity backend has been run on a real machine; it passes `--new-project` to isolate the worktree (cleaning up the temporary project JSON on exit/stop), and its `workspace-write` uses `agy --sandbox` (files can be written; commands cannot write `.git` and have no network, so cli-worker commits for it). The kimi backend (Kimi Code CLI) has its CLI behavior verified on a real machine: print mode has no sandbox, allows every file, command and network access as `auto`, and does not support `read-only` (exit code 2).
 - **Usage**: `usage` computes tokens with the common definition (input + output + cache_write, excluding cache_read).
 
@@ -540,9 +542,9 @@ cli-worker.sh list
 ### One-line script (recommended, works for every host)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.22.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.23.0/install.sh | bash -s -- --host auto
 ```
-When not run from inside the repository, the script first uses git to download the `v0.22.0` tag to `~/.hq-orchestrator/v0.22.0`, then installs. With a clone of this repository, run `./install.sh` directly. Full help: `./install.sh --help`.
+When not run from inside the repository, the script first uses git to download the `v0.23.0` tag to `~/.hq-orchestrator/v0.23.0`, then installs. With a clone of this repository, run `./install.sh` directly. Full help: `./install.sh --help`.
 
 **Common commands**
 
@@ -567,6 +569,7 @@ When not run from inside the repository, the script first uses git to download t
 | `--with-agents` | Also install the tier sub-agent templates `hq-t0…hq-t4` (codex and opencode have templates) | `--host codex --with-agents` |
 | `--model-map <map>` | Fill in models while generating templates, for one host only; codex takes model names, opencode takes `provider/model[#effort]`; codex accepts `auto` | `--model-map auto`<br>`--model-map 'T0=<model>,T3=<model>'` |
 | `--with-codex-agents` | Old spelling: install only the Codex templates, whatever `--host` says | `--host claude --with-codex-agents` |
+| `--with-codex-rules` | For Codex as the main host: writes `~/.codex/rules/hq.rules` (project scope: `<project>/.codex/rules/`) so that the installed `cli-worker.sh` and the few git write commands hq uses run outside the Codex sandbox. Nothing is written without this flag; delete the file to undo | `--host codex --with-codex-rules` |
 | `--dry-run` | Print what would be done, write nothing | `--host auto --dry-run` |
 | `--force` | Overwrite existing targets (by default it refuses, exit code 3) | `--host claude --force` |
 | `--list` | Show detected tools, installed copies and the install plan; writes nothing | `--list --scope project` |
@@ -578,11 +581,12 @@ When not run from inside the repository, the script first uses git to download t
 
 | Variable | What it does | Example |
 |---|---|---|
-| `HQ_REF` | Which tag or branch the one-line install downloads; defaults to `v0.22.0` | `HQ_REF=main` |
+| `HQ_REF` | Which tag or branch the one-line install downloads; defaults to `v0.23.0` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | Download cache directory; defaults to `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | Which git repository to download from; defaults to this one | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh's home directory; defaults to `~/.dsh` | `DSH_HOME=~/tools/dsh` |
 | `CODEX_AGENTS_DIR`, `OPENCODE_AGENTS_DIR` | Where to put the sub-agent templates instead | `CODEX_AGENTS_DIR=~/tmp/agents` |
+| `CODEX_RULES_DIR` | Where to put the Codex allow rules instead | `CODEX_RULES_DIR=~/tmp/rules` |
 
 **Where it installs**: `--host auto` detects installed tools by command (`claude`, `codex`, `opencode`, `cursor-agent`) or config directory (`~/.claude`, `~/.codex`, `~/.dsh`, `~/.config/opencode`, `~/.cursor`). Many tools read the same directory, so by default the skills go only into the fewest directories that cover the chosen tools, and no tool sees two copies; for all tools that is just two:
 
@@ -600,7 +604,7 @@ OpenCode reads both of the first two, so with Claude Code and Codex both install
 ./install.sh --host opencode --with-agents --model-map 'T0=<p/small>,T1=<p/mid>,T2=<p/mid>,T3=<p/best>,T4=<p/best>'
 ```
 
-**Install records and exit codes**: it only copies files and changes no config; all targets are checked first, so it never installs halfway. Each copy gets a `.hq-install.json` (version, source, hosts); personal scope also writes `~/.hq/skill-path` so the skill can find its scripts. Exit codes: 0 success; 2 invalid arguments; 3 target exists (add `--force`, or use `--update`); 4 nothing to act on (no tool detected, nothing to update or remove); 5 download failed.
+**Install records and exit codes**: it only copies files and changes no config (the one exception: an explicit `--with-codex-rules` writes one rules file); all targets are checked first, so it never installs halfway. Each copy gets a `.hq-install.json` (version, source, hosts); personal scope also writes `~/.hq/skill-path` so the skill can find its scripts. Exit codes: 0 success; 2 invalid arguments; 3 target exists (add `--force`, or use `--update`); 4 nothing to act on (no tool detected, nothing to update or remove); 5 download failed.
 
 **After installing**: Codex usage in `hosts/codex.md`; dsh first-run steps in `hosts/dsh.md`; OpenCode in `hosts/opencode.md`; Antigravity in section 4 of `hosts/antigravity.md`; Cursor in `hosts/generic.md`.
 
@@ -666,7 +670,7 @@ Outside a session, first check what you have: `./install.sh --list` shows each i
 
 | Install method | How to upgrade |
 |---|---|
-| One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.22.0/install.sh \| bash -s -- --update --latest` |
+| One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.23.0/install.sh \| bash -s -- --update --latest` |
 | One-line script (cloned repository) | `./install.sh --update --latest` (or `git pull`, then `./install.sh --update`); for project scope add `--scope project --project-dir <path>` |
 | Claude Code plugin | `/plugin marketplace update hq-orchestrator-marketplace`, then update `hq-orchestrator` from `/plugin`; for a marketplace added from a local path, `git pull` in that directory first (steps below the table) |
 | `npx skills add` | Run the same command again to overwrite |
@@ -731,7 +735,7 @@ Entirely voluntary, never uploaded automatically:
 | Host | Host doc | Status |
 |---|---|---|
 | Claude Code (local CLI, cloud sessions, desktop, IDE) | `hosts/claude-code.md` | Primary host, used in practice since v0.2 |
-| Codex CLI | `hosts/codex.md` + `adapters/codex/` | Agent format and directories checked against official docs; `codex exec` and the model catalog verified on a real machine; native sub-agents **not run on a real machine** |
+| Codex CLI | `hosts/codex.md` + `adapters/codex/` | Agent format and directories checked against official docs; `codex exec` and the model catalog verified on a real machine; native sub-agents **not run on a real machine**; as the main host its sandbox keeps `.git` read-only, so the W channel and commits need the allow rules (`--with-codex-rules`, section 7); with them, dispatching a worker, the proxy commit and the merge have been run on a real machine |
 | **DeepSeek Harness (dsh) · recommended DeepSeek path** | `hosts/dsh.md` | Native host: `subagent` sets provider/model/reasoning effort per call; **only the official docs were read, not run on a real machine** |
 | DeepSeek backend · path 2: Claude Code with DeepSeek | `hosts/deepseek.md` | Tiers collapse to flash/pro; cloud sub-sessions (B) still use Claude models |
 | DeepSeek backend · path 3: Codex with DeepSeek | `hosts/deepseek.md` + `hosts/codex.md` | Config example from official summaries, to be tested |
@@ -762,7 +766,7 @@ Entirely voluntary, never uploaded automatically:
 
 ```
 Plugin and extension manifests
-  .claude-plugin/plugin.json             Claude Code plugin manifest (v0.22.0)
+  .claude-plugin/plugin.json             Claude Code plugin manifest (v0.23.0)
   .claude-plugin/marketplace.json        for installing with /plugin marketplace add
 
 Core skills /hq and /hq-retro

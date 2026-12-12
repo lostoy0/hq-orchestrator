@@ -12,7 +12,7 @@
 
 | 能力 | 怎么做 | 不支持时的降级 |
 |---|---|---|
-| spawn_worker | 优先 Codex 原生子代理：按档位选 `hq-tN` agent，可并行。其次 W 通道：`cli-worker.sh start --cli codex --model <m> --effort <e> --brief <文件>`，模型和深度逐任务指定 | 都不可用则降级为主会话串行亲自执行 |
+| spawn_worker | 优先 Codex 原生子代理：按档位选 `hq-tN` agent，可并行。其次 W 通道：`cli-worker.sh start --cli codex --model <m> --effort <e> --brief <文件>`，模型和深度逐任务指定 | Codex 当宿主时 W 通道要先装放行规则（第 7 节），否则 `start` 退出码 3；都不可用则降级为主会话串行亲自执行 |
 | monitor | 原生子代理：用 Codex 自带的线程/子代理状态查看（具体命令待核实）。W 通道：`cli-worker.sh status --id <id>`，输出 `out.jsonl` 看进度 | 主会话定期 `cli-worker.sh list` |
 | message_worker | 原生子代理：向运行中的子代理补充信息的方式待核实。W 通道不支持 | `stop` 后带补充信息重新 `start`（新 id）|
 | stop_worker | 原生：由主线程中止子代理（待核实）。W 通道：`cli-worker.sh stop --id <id>`（TERM，10 秒后 KILL，worktree 保留）| 等它自然结束，不合并其结果 |
@@ -44,6 +44,7 @@
 - 调用：在 Codex 会话里用 `$` 点名技能（如 `$hq <目标>`、`$hq --stay`、`$hq-retro`），或输入 `/skills` 从列表里选；描述匹配时模型也会自动选用（按官方文档整理，未实机运行）。
 - agent 模板：复制 `adapters/codex/agents/hq-t*.toml` 到 `~/.codex/agents/`（个人）或 `<项目>/.codex/agents/`（项目），或用 `./install.sh --host codex --with-agents`（按 `--scope` 自动选目录；旧写法 `--with-codex-agents` 仍可用）；然后替换模型占位符，见 `adapters/codex/README.md`。也可以安装时直接填模型：`--with-agents --model-map 'T0=<模型>,…,T4=<模型>'`（思考深度按档位写入），本机装了 codex 时写 `--model-map auto` 按模型目录自动推荐。
 - 辅助执行者：在别的宿主（如 Claude Code）上用 Codex 当辅助，一条命令配好并对所有项目生效：`python3 <hq 技能目录>/scripts/assist-config.py set --scope user --use codex --auto-models`（或在会话里 `/hq --assist codex --save`）；`assist-config.py check` 校验模型和思考深度。
+- Codex 当主宿主时的放行规则：`./install.sh --host codex --with-codex-rules`，或 `bash <hq 技能目录>/scripts/cli-worker.sh codex-rules > ~/.codex/rules/hq.rules`；见第 7 节。
 - W 通道：`bash skills/hq/scripts/cli-worker.sh start --id t2 --cli codex --model <m> --brief <文件>`；简报经 stdin 传入。sandbox 默认 `workspace-write`；`danger-full-access` 必须另加 `--allow-dangerous`，否则拒绝（退出码 2）。
 
 ## 5. 已知限制与待核实项
@@ -54,9 +55,9 @@
 4. 原生子代理的监控、补充信息、中止、用量取法待核实。
 5. 是否有定时唤醒能力待核实，暂按没有处理。
 6. `codex cloud` 的 model/effort 可能不生效。思考深度按模型而定：codex-cli 0.172.0 的 `codex debug models` 每个模型带 `supported_reasoning_levels`（2026-11-26 实测多数为 low–ultra，个别只到 max 或 xhigh），`assist-config.py check` 会校验配置的深度是否被支持。
-7. W 通道 sandbox 默认 workspace-write。**实测沙箱不能写 `.git`**：worktree 的 git 目录在主仓库 `.git/worktrees/<id>`，`git add` 建不了 `index.lock`，worker 自己提交会失败；用 `--add-dir` 把主仓库 `.git` 加为可写目录也无效（Codex 把 `.git` 当受保护路径）。因此 `backends/codex.sh` 在 workspace-write 下让 cli-worker 在 Codex 正常退出（退出码 0）后、沙箱外把 worktree 里的改动提交到 `hq/<id>`（提交信息“<id>: worker 交付（cli-worker 代提交）”，失败只写进 `log`）。read-only 和失败的 worker 不代提交。简报里可以写“不必自己提交”，省掉一次失败的尝试。
+7. W 通道 sandbox 默认 workspace-write。**实测沙箱不能写 `.git`**：worktree 的 git 目录在主仓库 `.git/worktrees/<id>`，`git add` 建不了 `index.lock`，worker 自己提交会失败；用 `--add-dir` 把主仓库 `.git` 加为可写目录也无效。官方文档把可写根目录下的 `.git` 列为只读保护路径，没有放开的配置项。这是有意的：worker 能改钩子或 git 配置的话，之后在沙箱外运行 git 时就会执行它写的代码。所以**保留沙箱，提交交给 cli-worker**：Codex 正常退出（退出码 0）后，cli-worker 在沙箱外把 worktree 里的改动提交到 `hq/<id>`（提交信息“<id>: worker 交付（cli-worker 代提交）”；禁用钩子和签名；失败只写进 `log`）。v0.23.0 起所有后端的可写档位都默认这样代提交。read-only 和失败的 worker 不代提交。简报里可以写“不必自己提交”，省掉一次失败的尝试。
 8. 旧名 `agents.max_threads` 与新名并存的行为待核实。
-9. **Codex 作主宿主、开启 `assist` 时**（2026-11-25 实测：codex-cli 0.172.0，`codex exec --approve-for-me`，即 workspace-write 加自动审核）：
+9. **Codex 作主宿主、开启 `assist` 时**（2026-11-25 实测：codex-cli 0.172.0，`codex exec --approve-for-me`，即 workspace-write 加自动审核。下面 W 通道和提交两条已由第 7 节的放行规则解决，保留原记录供对照）：
    - `assist.use` 里的 `codex` 与主宿主相同，按 `calibration.md` 规则 10 跳过（`assist_skip:codex:same_as_host`）；想用更便宜的 Codex 模型，直接按第 3 节映射派自己的子代理。
    - **W 通道用不了**：沙箱禁止写 `.git`，`git worktree add` 建不了 worktree，辅助一个都派不出去，按“不可用”停用（实测记为 `unavailable:git_worktree_protected`），剩余任务全部由 Codex 自己做，没有停下来问用户。
    - **主宿主自己也提交不了**：改动留在当前工作区未提交，`hq/<id>` 分支流程走不通；自动审核（`--approve-for-me`）没有为写 `.git` 申请权限。交互运行时用户批准写 `.git` 能否解决，待核实。
@@ -76,3 +77,40 @@
 | request_purchase | 只说明，不代买 |
 
 **权限被拒时怎么放行**：交互会话里用户输入 `/permissions`（“choose what Codex is allowed to do”）切换权限档位；启动参数是 `--sandbox`/`-s`（`read-only` / `workspace-write` / `danger-full-access`）和 `--ask-for-approval`/`-a`（`on-request` / `never`，**只有交互式 `codex` 有，`codex exec` 不认 `-a`**，要写成 `-c approval_policy="on-request"`）；要写工作区外的目录用 `--add-dir <DIR>`。推荐只放行需要的那一项（如加 `--add-dir` 或只开网络），或在本地另开会话执行；不建议 `danger-full-access` 或 `--dangerously-bypass-approvals-and-sandbox`，除非用户明确授权。
+
+## 7. Codex 作主宿主：沙箱与放行规则（v0.23.0）
+
+**问题**：Codex 的 `workspace-write` 沙箱把**所有**可写根目录下的 `.git` 设为只读，而且默认不联网。宿主会话自己也受这条限制，不只是 worker。2026-12-12 用 codex-cli 0.177.3 的 `codex sandbox` 实测，以下三件事都失败（`Operation not permitted`）：worktree 里 `git add`/`git commit`、主仓库里 `git worktree add`、主仓库里 `git commit`。由此带来三个后果：
+- W 通道派不出去：`cli-worker.sh start` 建不了 worktree。即使建得了，worker 进程继承宿主沙箱，也连不上模型接口。
+- hq 的 `hq/<id>` 分支、合入、清理流程走不通。
+- Codex 原生子代理（`hq-tN`）同样在沙箱里，改动只能留在工作区。
+
+**为什么不直接关掉沙箱**：`danger-full-access` 或 `--dangerously-bypass-approvals-and-sandbox` 会让宿主和所有子代理的每一条命令都失去隔离，只为解决少数几条 git 命令不划算。Codex 自带的机制正好够用：execpolicy 规则（`~/.codex/rules/*.rules`）里 `decision="allow"` 的命令**在沙箱外运行、不弹确认**，其余命令照旧在沙箱里。2026-12-12 实测：`approval_policy=never` 下，被放行的 `git commit` 成功，没放行的 `git tag` 仍被沙箱拒绝。
+
+**怎么装**：
+- 推荐：`./install.sh --host codex --with-codex-rules`。写入 `~/.codex/rules/hq.rules`，放行刚装好的 `cli-worker.sh` 的绝对路径。`--scope project` 时写入 `<项目>/.codex/rules/hq.rules`，只在 Codex 信任该项目时加载。
+- 手动：`bash <hq 技能目录>/scripts/cli-worker.sh codex-rules > ~/.codex/rules/hq.rules`。可以带多个绝对路径参数，一次放行多个安装位置。
+- 装完要重开 Codex 会话才生效。核对：`codex execpolicy check --pretty --rules ~/.codex/rules/hq.rules -- git commit -m x`。撤销：删掉该文件。
+
+**端到端实测**（2026-12-12，codex-cli 0.177.3，macOS）：
+- **对照组**：没装规则时，在 Codex 沙箱里调用 `cli-worker.sh start`，退出码 3，什么都没建。
+- **装上规则后**：用 `codex exec -s workspace-write -c approval_policy=never` 当宿主，依次执行 `bash <绝对路径>/cli-worker.sh start --cli codex --model gpt-6-luna …`，轮询 `status`，再执行 `git merge --no-edit hq/e1`、`git worktree remove`、`git branch -d`。结果：
+  - 全部退出码 0；
+  - worker 正常连上模型接口，约 30 秒完成；
+  - cli-worker 把改动代提交到 `hq/e1`，宿主快进合入。
+- **环境变量**：经规则在沙箱外运行的命令**仍会继承** `CODEX_SANDBOX_NETWORK_DISABLED=1`，但实际能联网。所以 cli-worker 只把这个变量写进 notes 提醒，不据此拒绝。
+
+**放行范围**（只有这些，`git push`、`git branch -D`、`git rebase`、`git checkout` 等仍走沙箱或确认）：
+| 命令前缀 | 用途 |
+|---|---|
+| `bash <cli-worker.sh>`、`<cli-worker.sh>` | 建 worktree、启动和管理 worker、代提交；worker 本身仍按 `--sandbox` 隔离 |
+| `git worktree add/remove/prune` | 为任务建、删 worktree |
+| `git add`、`git commit`、`git merge`、`git cherry-pick` | 提交、合入审核通过的任务 |
+| `git branch -d` | 删除已合入的 `hq/<id>` 分支 |
+
+**调用要求**：规则按命令参数前缀精确匹配。要写字面路径，如 `bash /Users/me/.agents/skills/hq/scripts/cli-worker.sh start …`、`git commit -m …`，并且在仓库根目录执行。用变量（`"$S"`）、`$(…)`、重定向或 `git -C <目录>` 的写法匹配不上，会回到沙箱里执行；这时 cli-worker 以退出码 3 提示。
+
+**没装规则时**：`cli-worker.sh start` 退出码 3，W 通道和辅助执行者按“不可用”处理，任务由原生子代理或主会话执行，改动留在工作区不提交。汇报里给出上面的安装命令，提交留给用户。交互会话里，用户逐条批准宿主的提权请求也能临时解决。
+
+**风险说明**：被放行的 `git commit`/`git merge` 在沙箱外运行，会执行仓库自己的钩子，等同于用户自己在终端里提交。cli-worker 的代提交禁用了钩子，因为 worker 改得了 `.husky` 之类仓库内的钩子目录。
+

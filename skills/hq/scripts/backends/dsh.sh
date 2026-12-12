@@ -30,7 +30,6 @@ be_argv() {
   if [ -n "${ENV_FILE:-}" ]; then patch=dsh-envfile.patch.yml; NOTES="${NOTES}给了 --env-file，dsh 不用桌面端保存的凭据，以 env 文件为准；"; fi
   argv+=("$bin" headless --patch "$BE_DIR/$patch" --json --permission-mode "$SANDBOX" --approval-policy never -)
   if [ "$SANDBOX" = workspace-write ]; then
-    BE_COMMIT=1
     NOTES="${NOTES}dsh 沙箱不能写主仓库 .git，worker 无法自行提交：退出码 0 时由 cli-worker 在沙箱外把 worktree 改动提交到 hq/<id>；"
   fi
   STDIN_SRC=brief

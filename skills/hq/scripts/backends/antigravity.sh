@@ -18,7 +18,6 @@ be_argv() {
     read-only) argv+=(--mode plan)
       NOTES="${NOTES}antigravity read-only 用 --mode plan：不改工作区、不能跑命令，结论只在 out.jsonl 的 result.response 里；";;
     workspace-write) argv+=(--sandbox)
-      BE_COMMIT=1
       NOTES="${NOTES}antigravity 沙箱不能写 .git、不联网，worker 无法自行提交：退出码 0 时由 cli-worker 在沙箱外把 worktree 改动提交到 hq/<id>；";;
     danger-full-access) argv+=(--dangerously-skip-permissions);;
   esac
