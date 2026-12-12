@@ -1040,7 +1040,9 @@ EFFORT_HINTS = [
     # (模型名里包含的关键词, 该执行端设置思考深度的方法)；只用于包头，不进提示词
     (("claude", "opus", "sonnet", "haiku", "fable"), "在 Claude 的 effort / thinking 里选同名档位"),
     (("gpt", "codex", "o1", "o3", "o4"), "在 Codex 里设 model_reasoning_effort 为同名档位"),
-    (("gemini", "antigravity"), "thinking level：low 选 low，medium 及以上选 high"),
+    (("gemini-pro-orchestrator",), "Antigravity 的 orchestrator 模型不能设思考深度，用默认"),
+    (("gemini-4-carbon",), "在 Antigravity 里选同名后缀的模型（carbon 最高 high，xhigh 选 high）"),
+    (("gemini", "antigravity"), "在 Antigravity 里选同名后缀的模型（如 -xhigh）；只有思考等级开关的界面：low 选 low，其余选 high"),
     (("kimi", "moonshot", "deepseek", "qwen", "glm"), "只有思考开/关时：low 关思考，其余开思考"),
 ]
 

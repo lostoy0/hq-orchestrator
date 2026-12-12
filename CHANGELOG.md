@@ -20,6 +20,26 @@
 
 ---
 
+## v0.24.3（2026-12-12）
+
+### Antigravity（agy）思考深度按模型族处理
+- **改动**：
+  - `backends/antigravity.sh`：不带后缀的模型名只传该模型族有的 `--effort`（新增 `agy_efforts`、`agy_fit_effort`）。hydrogen、neon 为 low–xhigh；carbon、claude-opus/sonnet 为 low–high。想要的档位没有时，取不高于它的最高一档（`max`→`xhigh`、carbon 上 `xhigh`→`high`），都更高时取最低一档（`none`→`low`），记入 notes。不认识的模型族原样传，由 agy 校验。
+  - `hosts/antigravity.md` 7.2 新增各模型族的思考深度表并重写后端处理说明；补上新模型 `gemini-pro-orchestrator-argon`；`runtimes.md` 的 W 表同步。
+  - `federated-sessions.md` 0.2 对照表拆成 Antigravity（选同名后缀的模型，carbon/Claude 最高 high，orchestrator 不能设）和只有思考等级开关的 Gemini 两行；`render-prompt` 包头提示同步。
+  - 测试：`test_cli_worker.sh`、`test_federated_locks.py` 各补 agy 用例。
+- **原因/假设**：2026-12-12 在 agy 1.5.30 上实测：
+  - 不带后缀的名字配 `max`、`none`，以及 carbon、Claude 配 `xhigh`，都报 `has no "<档>" effort`、退出码 1。原文档说 `none`–`max` 都可用，后端原样传，worker 会直接失败。
+  - 带后缀的名字配同名 `--effort` 可以，配不同的才冲突。
+  - 原对照表“medium 及以上选 high”是 Gemini 思考等级开关的规则；Antigravity 按带后缀的模型选，hydrogen/neon 推荐 `xhigh` 时会被少选一档。
+  
+  假设：agy worker 不再因思考深度不被支持而失败，推荐的档位和实际用的一致。
+- **验收指标**：`assist_unavailable` / FAILED 的 antigravity worker 里，没有因 `has no "<档>" effort` 失败的；notes 里的“改用”记录可追溯。
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+---
+
 ## v0.24.2（2026-12-12）
 
 ### 修复：项目 PLAYBOOK 的模板默认思考深度盖住用户级设置

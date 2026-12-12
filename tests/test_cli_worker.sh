@@ -162,6 +162,15 @@ W start --id ag7 --cli antigravity --model gemini-pro-orchestrator-neon --effort
 s=$(wait_state ag7 done); [ "$s" = done ] && ! grep -q -- '--effort' .hq/workers/ag7/out.jsonl && grep -q '不支持 --effort' .hq/workers/ag7/notes && ok "antigravity orchestrator model drops --effort" || bad "antigravity orchestrator effort" "$(head -1 .hq/workers/ag7/out.jsonl) $(cat .hq/workers/ag7/notes 2>&1)"
 W start --id ag8 --cli antigravity --model gemini-x --effort none --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state ag8 done); [ "$s" = done ] && grep -q -- '--effort none' .hq/workers/ag8/out.jsonl && ok "antigravity accepts --effort none" || bad "antigravity effort none" "$(head -1 .hq/workers/ag8/out.jsonl)"
+# 已知模型族只传它有的档位（agy 1.5.30 实测：hydrogen/neon low–xhigh，carbon/claude low–high），就近取档并记 notes
+W start --id ag8b --cli antigravity --model gemini-4-hydrogen --effort max --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+W start --id ag8c --cli antigravity --model claude-opus-5-5 --effort xhigh --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+W start --id ag8d --cli antigravity --model gemini-4-carbon --effort medium --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+wait_state ag8b done >/dev/null; wait_state ag8c done >/dev/null; s=$(wait_state ag8d done)
+grep -q -- '--effort xhigh -p' .hq/workers/ag8b/out.jsonl && grep -q 'effort max 改用 xhigh' .hq/workers/ag8b/notes \
+  && grep -q -- '--effort high -p' .hq/workers/ag8c/out.jsonl && grep -q 'low|medium|high，--effort xhigh 改用 high' .hq/workers/ag8c/notes \
+  && grep -q -- '--effort medium -p' .hq/workers/ag8d/out.jsonl && ! grep -q '改用' .hq/workers/ag8d/notes 2>/dev/null \
+  && ok "antigravity fits --effort to the model family" || bad "antigravity effort fit" "$(cat .hq/workers/ag8b/notes .hq/workers/ag8c/notes 2>&1)"
 FAKE_INTERRUPTED=1 FAKE_NO_USAGE=1 FAKE_EXIT=143 W start --id ag9 --cli antigravity --model m --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state ag9 failed); u=$(W usage --id ag9); [ "$s" = failed ] && [ "$(jget "$u" tokens)" = null ] && [ "$(jget "$u" source)" = null ] && ok "antigravity interrupted 0-usage ERROR -> usage null" || bad "antigravity interrupted null" "$s $u"
 FAKE_INTERRUPTED=1 FAKE_EXIT=143 W start --id ag10 --cli antigravity --model m --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1

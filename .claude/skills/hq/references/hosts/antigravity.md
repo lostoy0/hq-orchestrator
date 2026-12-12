@@ -52,7 +52,7 @@ nproc; free -g 2>/dev/null || true
 
 ### 1.3 核实状态
 
-- **形态 B（本地）已实机核实（2026-12-09，agy 1.5.27 + Antigravity 桌面端，macOS，付费账号）**：技能发现（`.agents/skills`、`~/.agents/skills`、`~/.gemini/config/skills`）；斜杠调用（`/hq` 及带 `disable-model-invocation: true` 的 `/hq-plan`）；`define_subagent`（同名重复定义报错 `already exists`）+ `invoke_subagent`（`inherit`/`flash_lite`/`flash`/`pro`、`Workspace="inherit"/"branch"/"share"`）；`send_message`；`manage_subagents list/kill`（`kill` 删除 worktree 和 `subagent-*` 分支，保留 `hq/<id>` 与 `transcript.jsonl`）；`schedule`/`manage_task`；子代理 `transcript.jsonl` 底层模型名与逐轮 token 读取；W 通道（含 `--new-project`、`be_cleanup`、`--dangerously-skip-permissions`、`--mode auto`、付费多模型族）。
+- **形态 B（本地）已实机核实（2026-12-09，agy 1.5.27 + Antigravity 桌面端，macOS，付费账号；W 通道思考深度 2026-12-12 在 agy 1.5.30 上复核，见 7.2）**：技能发现（`.agents/skills`、`~/.agents/skills`、`~/.gemini/config/skills`）；斜杠调用（`/hq` 及带 `disable-model-invocation: true` 的 `/hq-plan`）；`define_subagent`（同名重复定义报错 `already exists`）+ `invoke_subagent`（`inherit`/`flash_lite`/`flash`/`pro`、`Workspace="inherit"/"branch"/"share"`）；`send_message`；`manage_subagents list/kill`（`kill` 删除 worktree 和 `subagent-*` 分支，保留 `hq/<id>` 与 `transcript.jsonl`）；`schedule`/`manage_task`；子代理 `transcript.jsonl` 底层模型名与逐轮 token 读取；W 通道（含 `--new-project`、`be_cleanup`、`--dangerously-skip-permissions`、`--mode auto`、付费多模型族）。
 - **形态 A（远程云端 devbox）已实机核实（2026-12，Linux `2 vCPU / 7.8 GiB` 容器实践）**：仅支持 `Workspace: "inherit"`（需手动 `git worktree add`）、无 `agy` CLI、单会话子 Agent 生命周期上限 20、纯代码 5–6 路 / 重构建与 Docker 4–5 路甜点、`flock` 串行 Docker 集成测试与禁 `docker volume prune`、联邦多会话（F 通道）零冲突线性加速。
 
 ---
@@ -95,7 +95,7 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 | T4 | `pro` | `gemini-4-hydrogen-xhigh`（或付费账号的 `gemini-4-neon-xhigh` / `claude-opus-5-5-high`） |
 
 - 显式分档模式下 A 通道 T3 与 T4 都是 `pro`（升档无效）：形态 B（本地）需要更强且无需联网时可改走 W 通道的 `gemini-4-hydrogen-xhigh` / 付费强模型；形态 A（云端无 W）按 `calibration.md` 规则 5 的“升档无效”处理，由主会话接手或拆小。
-- 本地 W 列的模型名以本机 `agy models` 为准（基础账号可能只列 `gemini-4-hydrogen-*` 四档，付费账号可列出 20 个左右模型，涵盖 `gemini-4-neon-*`、`gemini-4-carbon-*`、`gemini-4-hydrogen-*`、`gemini-pro-orchestrator*`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*`）。
+- 本地 W 列的模型名以本机 `agy models` 为准（基础账号可能只列 `gemini-4-hydrogen-*` 四档，付费账号可列出 20 个左右模型，涵盖 `gemini-4-neon-*`、`gemini-4-carbon-*`、`gemini-4-hydrogen-*`、`gemini-pro-orchestrator`（Carbon）/`-neon`/`-argon`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*`）。各模型族的思考深度见 7.2 的表。
 - `gemini-pro-orchestrator*` 不支持 `--effort`（后端自动跳过并记入 notes）；若本机启用了含 Perl 负向前瞻正则（如 `(?!`）的第三方 MCP 工具（实测如某些 Cloudflare MCP 工具），`gemini-4-neon-*` 构筑工具箱时可能报 Go 正则校验失败（退出码 3），此时改用 `hydrogen`/`carbon`/`claude-*`。
 - `max` 只在用户明确要求时使用（`SKILL.md` 铁律第 7 条）。
 
@@ -167,7 +167,20 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 | T3（需授权） | `gemini-4-hydrogen-high`（或 `gemini-4-neon-high` / `claude-opus-5-5-medium`） | 同上 |
 | T4（需授权） | `gemini-4-hydrogen-xhigh`（或 `gemini-4-neon-xhigh` / `claude-opus-5-5-high`） | 同上 |
 
-- 思考深度有两种写法，二选一：模型名带后缀（如上表，`effort` 不填）；或模型名不带后缀（如 `gemini-4-hydrogen`）、在 `effort` 里填 `none|low|medium|high|xhigh|max`。两者同时给时 agy 会报 `conflicts with --effort`，`gemini-pro-orchestrator*` 也不支持 `--effort`，所以后端在这两种情况下都会跳过 `--effort` 并记入 notes。
+- **各模型族的思考深度**（已实机核实，agy 1.5.30，2026-12-12，`agy models` 加逐个 `--effort` 实测）：
+
+  | 模型族 | 思考深度 |
+  |---|---|
+  | `gemini-4-hydrogen`、`gemini-4-neon` | low / medium / high / xhigh |
+  | `gemini-4-carbon`、`claude-opus-5-5`、`claude-sonnet-5-5` | low / medium / high（**没有 xhigh**） |
+  | `gemini-pro-orchestrator`、`-neon`、`-argon` | 不能设置 |
+
+  所有模型族都**没有 `none` 和 `max`**；`agy --help` 列的 `none|low|medium|high|xhigh|max` 是所有模型的总集合，不代表每个模型都支持。
+- 思考深度有两种写法，二选一：模型名带后缀（如上表，`effort` 不填），或模型名不带后缀（如 `gemini-4-hydrogen`）、在 `effort` 里填该模型族有的档位。后端的处理：
+  - 带后缀时不传 `--effort`（同名档位 agy 接受，不同的报 `conflicts with --effort`），和后缀不同时记入 notes；
+  - `gemini-pro-orchestrator*` 不传 `--effort`，记入 notes；
+  - 上表里的已知模型族，只传它有的档位：想要的没有时，取不高于它的最高一档（`max` 在 hydrogen 上用 `xhigh`，`xhigh` 在 carbon/Claude 上用 `high`），都更高时取最低一档（`none` 用 `low`），记入 notes。原样传过去 agy 会报 `has no "<档>" effort`、退出码 1，worker 直接失败；
+  - 不认识的模型族原样传，由 agy 校验。
 - 列表里只有一个模型族时，T3、T4 和 T2 的差别只有思考深度；按 `calibration.md` 规则 5，升档无效时不在这里重试，由主宿主接手。
 
 ### 7.3 配置（在别的宿主上把 Antigravity 当辅助）

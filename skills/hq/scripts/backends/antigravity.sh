@@ -1,4 +1,4 @@
-# antigravity 后端：Antigravity CLI（agy）打印模式。已实机核实（agy 1.5.27，macOS，2026-12-09）：
+# antigravity 后端：Antigravity CLI（agy）打印模式。已实机核实（agy 1.5.27，macOS，2026-12-09；思考深度部分 agy 1.5.30，2026-12-12）：
 #   - 提示词必须是 -p 的值（-p 不读 stdin，后面紧跟别的参数会被当成提示词并报错），所以简报作为 -p 的值传入；
 #   - 必须传 --new-project，否则 agy 会加载 ~/.gemini/config/projects/default-cli-project.json 里的历史项目，
 #     忽略当前 worktree 并把文件改动落到无关仓库；退出或 stop 后由 be_cleanup 删除 --new-project 建出的临时项目 JSON；
@@ -7,9 +7,11 @@
 #   - workspace-write → --sandbox：能写工作区文件，命令在沙箱里跑，不能写 .git（index.lock: Operation not permitted），
 #     不联网（curl 退出码 6/7）；无界面模式下需要提权的命令被自动拒绝；
 #   - danger-full-access → --dangerously-skip-permissions：已实机核实，可无提示写文件并执行 git commit；
-#   - `agy models` 列出的多数模型 ID 带思考深度后缀（如 gemini-4-hydrogen-high），再传 --effort 会报
-#     "conflicts with --effort"；gemini-pro-orchestrator* 模型不支持 --effort（退出码 1）；
-#     不带后缀的模型名（如 gemini-4-hydrogen）加 --effort none|low|medium|high|xhigh|max 可用；
+#   - `agy models` 列出的多数模型 ID 带思考深度后缀（如 gemini-4-hydrogen-high）；再传不同的 --effort 报
+#     "conflicts with --effort"（同名的可以），所以带后缀时一律不传；gemini-pro-orchestrator* 不支持 --effort（退出码 1）；
+#   - 不带后缀的模型名（如 gemini-4-hydrogen）可加 --effort，但只接受该模型族有的档位，其他的报
+#     "has no \"<档>\" effort"、退出码 1：hydrogen / neon 为 low–xhigh，carbon 和 claude-opus/sonnet 为 low–high，
+#     都没有 none 和 max（agy --help 列的 none|…|max 是总集合）。已知模型族按下面 agy_efforts 就近取档，未知的原样传；
 #   - --mode auto 对测试付费账号仍不可用（告警并退回默认模式），不使用；服务端容量不足时报 503、退出码 3，可稍后重试；
 #   - 被 stop 中断时 agy 输出 status="ERROR" 且 usage 全 0 的 result 事件，be_usage 忽略该 0 值，退回已完成的 step_update 或 null。
 be_argv() {
@@ -22,19 +24,47 @@ be_argv() {
     danger-full-access) argv+=(--dangerously-skip-permissions);;
   esac
   if [ -n "$EFFORT" ]; then
+    local sup fit
+    sup=$(agy_efforts "$MODEL")
     if [[ $MODEL =~ -(low|medium|high|xhigh|max)$ ]]; then
       [ "${BASH_REMATCH[1]}" = "$EFFORT" ] || NOTES="${NOTES}antigravity 模型名 ${MODEL} 已含思考深度，忽略 --effort ${EFFORT}（要换深度请换模型名或用不带后缀的名字）；"
     elif [[ $MODEL == gemini-pro-orchestrator* ]]; then
       NOTES="${NOTES}antigravity 模型 ${MODEL} 不支持 --effort，忽略 --effort ${EFFORT}；"
     else
       case $EFFORT in
-        none|low|medium|high|xhigh|max) argv+=(--effort "$EFFORT");;
+        none|low|medium|high|xhigh|max)
+          if [ -n "$sup" ]; then
+            fit=$(agy_fit_effort "$EFFORT" "$sup")
+            [ "$fit" = "$EFFORT" ] || NOTES="${NOTES}antigravity 模型 ${MODEL} 只有思考深度 ${sup// /|}，--effort ${EFFORT} 改用 ${fit}；"
+            argv+=(--effort "$fit")
+          else
+            argv+=(--effort "$EFFORT")
+          fi;;
         *) NOTES="${NOTES}antigravity 只支持思考深度 none|low|medium|high|xhigh|max，忽略 --effort ${EFFORT}；";;
       esac
     fi
   fi
   argv+=(-p "$(cat "$BRIEF")")
   STDIN_SRC=null
+}
+# 不带后缀的模型名能用哪些 --effort（agy 1.5.30 实测）；未知模型族输出空串，由 agy 自己校验。
+agy_efforts() {
+  case $1 in
+    gemini-4-hydrogen|gemini-4-neon) echo "low medium high xhigh";;
+    gemini-4-carbon|claude-opus-*|claude-sonnet-*) echo "low medium high";;
+    *) echo "";;
+  esac
+}
+# 在支持的档位里取不高于想要的最高一档；没有就取最低一档。
+agy_fit_effort() {
+  local want=$1 order="none low medium high xhigh max" e i=0 wi=0 best="" lowest=""
+  for e in $order; do i=$((i+1)); [ "$e" = "$want" ] && wi=$i; done
+  i=0
+  for e in $order; do
+    i=$((i+1))
+    case " $2 " in *" $e "*) [ -z "$lowest" ] && lowest=$e; [ $i -le $wi ] && best=$e;; esac
+  done
+  echo "${best:-$lowest}"
 }
 be_cleanup() {
   local wt=$1 pdir="${HQ_AGY_PROJECTS_DIR:-$HOME/.gemini/config/projects}"
