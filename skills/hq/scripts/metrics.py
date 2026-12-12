@@ -750,7 +750,7 @@ EXPORT_FLAGS = {"bias:+1(tier)", "bias:+1(effort)", "rate_limited", "assist_auto
                 "escalation:noop"}
 EXPORT_FLAG_SUFFIXES = {
     "billing": {"deepseek", "kimi", "moonshot", "codex", "openai", "anthropic", "claude", "gemini", "other"},
-    "effort_env": {"minimal", "low", "medium", "high", "xhigh", "max"},
+    "effort_env": {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"},
     "assist_unavailable": {"rate_limited", "cli_missing", "cli_unavailable", "no_key", "missing_key", "auth",
                            "quota", "timeout", "network", "same_as_host", "other"},
     "pack_model": {"current", "param", "auto", "other"},  # /hq --pack model source (v0.22.0)
@@ -1537,7 +1537,7 @@ ENUMS = {
     "review_outcome": {"pass", "pass_with_fixes", "rework", "failed"},
 }
 SEVERITY = {"none", "minor", "major"}
-EFFORTS = {"minimal", "low", "medium", "high", "xhigh", "max", "none"}
+EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"}
 TOKEN_RE = re.compile(r"^[A-Za-z0-9._:/@+-]{1,64}$")  # model / effort names
 TASK_NUMS = ("tier_score", "est_min", "actual_min", "tokens", "cost_usd", "attempts", "handoffs",
              "derived_tasks", "checkpoints", "user_corrections",

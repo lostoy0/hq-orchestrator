@@ -204,6 +204,22 @@ class AssistConfigTest(unittest.TestCase):
         self.run_("set", "--scope", "user", "--use", "codex", "--max-tier", "T3", "--profile", "codex",
                   "--models", "T3=m-small", "--effort", "T3=xhigh", "--auto-models", "--catalog", CATALOG, rc=1)
 
+    def test_codex_client_mode_efforts_follow_catalog(self):
+        # ultra / persistent are Codex client modes (codex-cli 0.177.3): accepted only where the catalog lists them.
+        cat = os.path.join(self.tmp, "cat-modes.json")
+        lv = lambda *e: [{"effort": x} for x in e]
+        with open(cat, "w") as fh:
+            json.dump({"models": [
+                {"slug": "m-astra", "visibility": "list", "description": "Our most capable model.",
+                 "supported_reasoning_levels": lv("low", "medium", "high", "xhigh", "max", "ultra", "persistent")},
+                {"slug": "m-luna", "visibility": "list", "description": "Fast and affordable model for easier tasks.",
+                 "supported_reasoning_levels": lv("low", "medium", "high", "xhigh", "max")}]}, fh)
+        self.run_("set", "--scope", "user", "--use", "codex", "--max-tier", "T3", "--profile", "codex",
+                  "--models", "T3=m-astra", "--effort", "T3=persistent", "--auto-models", "--catalog", cat)
+        r = self.run_("set", "--scope", "user", "--use", "codex", "--max-tier", "T3", "--profile", "codex",
+                      "--models", "T3=m-luna", "--effort", "T3=ultra", "--auto-models", "--catalog", cat, rc=1)
+        self.assertIn("T3 的模型 m-luna 不支持思考深度 ultra", r.stderr)
+
     def test_t3_auto_models_picks_strong_model_for_codex(self):
         self.run_("set", "--scope", "user", "--use", "codex", "--max-tier", "T3", "--auto-models", "--catalog", CATALOG)
         p = self.js("show", "--project", self.proj)["effective"]["profiles"]["codex"]

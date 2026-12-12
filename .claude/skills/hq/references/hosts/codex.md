@@ -37,6 +37,8 @@
 | T3 | 最强模型 | medium |
 | T4 | 最强模型 | high（必要时 xhigh；是否支持看模型目录的 `supported_reasoning_levels`） |
 
+思考深度的准确取值见第 6 条。HQ 派活只用 `low`–`xhigh`；`max`、`ultra`、`persistent` 只在用户明确要求时用。
+
 跨厂商记录：task 的 `model` 写成 `codex:<模型名>`。
 
 ## 4. 安装与调用
@@ -55,7 +57,13 @@
 3. usage 字段已实机核实：`turn.completed.usage` 含 `input_tokens`、`cached_input_tokens`、`cache_write_input_tokens`、`output_tokens`、`reasoning_output_tokens`，`be_usage` 的口径（input − cached + output）不变；恢复会话（`exec resume`）时 usage 是累计值，cli-worker.sh 不处理 resume，用到时需自行做差。
 4. 原生子代理的监控、补充信息、中止、用量取法已实机核实，见第 2 节和第 8 节。
 5. 是否有定时唤醒能力待核实，暂按没有处理。
-6. `codex cloud` 的 model/effort 可能不生效。思考深度按模型而定：codex-cli 0.172.0 的 `codex debug models` 每个模型带 `supported_reasoning_levels`（2026-11-26 实测多数为 low–ultra，个别只到 max 或 xhigh），`assist-config.py check` 会校验配置的深度是否被支持。
+6. `codex cloud` 的 model/effort 可能不生效。思考深度按模型而定：`codex debug models` 每个模型带 `supported_reasoning_levels`，`assist-config.py check` 会校验配置的深度是否被支持。
+   **已实机核实**（codex-cli 0.177.3，2026-12-12；查了程序里的枚举、模型目录，并用 `codex exec` 逐个级别实测）：
+   - `model_reasoning_effort` 一共 9 个合法值，由低到高：`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`ultra`、`persistent`。写别的值会被服务端拒绝。
+   - **`none`–`max` 是服务端的推理档位**。服务端报错列出的全部合法值只有这 7 个，每个模型只接受其中一部分：gpt-6.3-astra、gpt-6.2-sol 接受 `low`–`max`，拒绝 `none` 和 `minimal`；gpt-6-luna 接受 `none`、`low`–`max`，拒绝 `minimal`。
+   - **`ultra` 和 `persistent` 是 Codex 客户端模式**，不是更高的推理档位。按模型目录的说明，`ultra` 是“最高推理 + 自动分派子任务”，`persistent` 是“长任务持续工作”（需要 0.177.0 以上）。目录里 `ultra` 列在大多数 gpt-6.x 模型下，luna 系和隐藏模型没有；`persistent` 目前只有 gpt-6.3-astra。
+   - 客户端不按目录拦截：目录没列的模型用 `ultra` / `persistent` 也能跑（实测 gpt-6-luna + ultra、gpt-6.2-sol + persistent 都返回了结果），但效果没有保证。运行记录 `turn_context.effort` 只记客户端的名字，看不到实际发给服务端的档位。
+   - 所以推荐级别只用该模型目录列出的值；目录没列的 `none`、`minimal` 不推荐（即使个别模型的服务端接受）。
 7. W 通道 sandbox 默认 workspace-write。**实测沙箱不能写 `.git`**：worktree 的 git 目录在主仓库 `.git/worktrees/<id>`，`git add` 建不了 `index.lock`，worker 自己提交会失败；用 `--add-dir` 把主仓库 `.git` 加为可写目录也无效。官方文档把可写根目录下的 `.git` 列为只读保护路径，没有放开的配置项。这是有意的：worker 能改钩子或 git 配置的话，之后在沙箱外运行 git 时就会执行它写的代码。所以**保留沙箱，提交交给 cli-worker**：Codex 正常退出（退出码 0）后，cli-worker 在沙箱外把 worktree 里的改动提交到 `hq/<id>`（提交信息“<id>: worker 交付（cli-worker 代提交）”；禁用钩子和签名；失败只写进 `log`）。v0.23.0 起所有后端的可写档位都默认这样代提交。read-only 和失败的 worker 不代提交。简报里可以写“不必自己提交”，省掉一次失败的尝试。
 8. 旧名 `agents.max_threads` 与新名并存的行为待核实；不设置时默认最多 3 个并发子代理（实测）。
 9. **Codex 作主宿主、开启 `assist` 时**（2026-11-25 实测：codex-cli 0.172.0，`codex exec --approve-for-me`，即 workspace-write 加自动审核。下面 W 通道和提交两条已由第 7 节的放行规则解决，保留原记录供对照）：

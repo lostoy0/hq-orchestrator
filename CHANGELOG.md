@@ -20,6 +20,27 @@
 
 ---
 
+## v0.24.1（2026-12-12）
+
+### Codex 思考级别对齐实测结果
+- **改动**：
+  - `federated-locks.py`、`assist-config.py`、`metrics.py` 的思考级别列表统一为 9 个：`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`ultra`、`persistent`。原来三处各不相同：`federated-locks.py` 缺 `ultra` 和 `persistent`（计划里写了会被 `check-plan` 判为非法），`assist-config.py` 缺 `none` 和 `persistent`，`metrics.py` 缺 `ultra` 和 `persistent`（脱敏导出时被改写成 `other`）。
+  - `render-prompt` 包头提示：推荐 `ultra` / `persistent` 时注明它们是 Codex 客户端模式，并提醒先确认模型目录列出了它；执行端不是 Codex 时按 `max` 设置。
+  - `hosts/codex.md` 第 6 条写入实测结论，T4 行下补一句派活只用 `low`–`xhigh`；`federated-sessions.md` 0.2 对照表的 Codex 行补充两个客户端模式，并加一行“非 Codex 执行端按 `max`”。
+  - 测试：`test_federated_locks.py`、`test_assist_config.py` 各新增 1 个用例。
+- **原因/假设**：2026-12-12 在 codex-cli 0.177.3 上核实（程序里的枚举、模型目录、`codex exec` 逐级实测）：
+  - 客户端认 9 个值，乱写的值会被服务端拒绝；
+  - 服务端推理档位只有 `none`–`max` 7 个，每个模型只接受一部分（gpt-6.3-astra 拒绝 `none` 和 `minimal`）；
+  - `ultra`（最高推理 + 自动分派子任务）和 `persistent`（长任务持续工作，需 0.177.0 以上）是客户端模式，不是更高的推理档位；
+  - 客户端不按模型目录拦截，目录没列的模型用这两个也能跑，但效果没有保证。
+  
+  假设：插件按模型目录推荐级别以后，不会再出现合法级别被校验拒绝、或在脱敏导出时变成 `other` 的情况。
+- **验收指标**：计划里写 `ultra` / `persistent` 时 `check-plan` 通过；`assist-config.py check` 只接受模型目录列出的级别；`metrics.py --export-anon` 保留这两个值。
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+---
+
 ## v0.24.0（2026-12-12）
 
 ### `/hq --pack` 启动提示词改为脚本生成、模型中立

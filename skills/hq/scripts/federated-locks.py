@@ -36,7 +36,12 @@ DEFAULT_HQ_EXCLUSIVE = [".hq/LEDGER.md", ".hq/federated-locks.json", "BOARD.md"]
 VALID_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 WILD_CHARS = set("*?[")
 VALID_TIER_RE = re.compile(r"^T[0-4]$")
-VALID_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "none")
+# none–max 是服务端推理档位；ultra / persistent 是 Codex 客户端模式（2026-12-12 codex-cli 0.177.3 实测，见 hosts/codex.md）
+VALID_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
+CODEX_CLIENT_MODES = {
+    "ultra": "Codex 客户端模式：最高推理 + 自动分派子任务",
+    "persistent": "Codex 客户端模式：长任务持续工作，需 codex-cli 0.177.0 以上",
+}
 TS_FMT = "%Y-%m-%dT%H:%M:%SZ"
 DEFAULT_PENDING_TTL_H = 24
 
@@ -1044,10 +1049,19 @@ def effort_hint(model, effort):
     if not effort:
         return ""
     m = (model or "").lower()
-    for keys, hint in EFFORT_HINTS:
+    hint = "按执行端界面选同名思考深度；不能设置就用默认"
+    codex = False
+    for keys, h in EFFORT_HINTS:
         if any(k in m for k in keys):
-            return hint
-    return "按执行端界面选同名思考深度；不能设置就用默认"
+            hint, codex = h, "model_reasoning_effort" in h
+            break
+    mode = CODEX_CLIENT_MODES.get(effort)
+    if mode:
+        # 只有 Codex 认 ultra / persistent；其他执行端按 max 设置
+        if codex:
+            return "在 Codex 里设 model_reasoning_effort 为 %s（%s；先确认该模型的目录列出了它）" % (effort, mode)
+        return "%s 只有 Codex 认（%s），这个执行端按 max 设置：%s" % (effort, mode, hint)
+    return hint
 
 
 def lint_pack_text(text):

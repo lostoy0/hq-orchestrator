@@ -35,10 +35,11 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 | 执行端 | 设置方法 |
 |---|---|
 | Claude（Claude Code / claude.ai） | effort 或 thinking 选同名档位 |
-| Codex（CLI / 云端） | `model_reasoning_effort` 选同名档位 |
+| Codex（CLI / 云端） | `model_reasoning_effort` 选同名档位。`ultra`（最高推理 + 自动分派子任务）、`persistent`（长任务持续工作）是 Codex 客户端模式，不是更高的推理档位，只在模型目录列出时推荐 |
 | Gemini / Antigravity | thinking level：low→low，medium/high/xhigh→high |
 | Kimi、DeepSeek 等只有“思考开/关”的 | `low` 关思考，其余开思考 |
 | 不能设置的 | 忽略，用默认 |
+| 推荐的是 `ultra` / `persistent` 而执行端不是 Codex | 按 `max` 设置 |
 
 ### 0.3 输出格式（聊天里展示，同时落盘）
 

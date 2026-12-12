@@ -449,6 +449,20 @@ class FederatedLocksTest(unittest.TestCase):
         self.assertIn("推荐 gpt-6.2-sol / medium（在 Codex 里设 model_reasoning_effort", md)
         self.assertIn("预计 40 分钟", md)
 
+    def test_codex_client_mode_efforts_accepted_and_hinted(self):
+        plan = self.write_plan([{"id": "S1", "writes": ["a/**"], "model": "gpt-6.3-astra", "effort": "persistent"},
+                                {"id": "S2", "writes": ["b/**"], "model": "claude-opus-5-5", "effort": "ultra"}], "modes.json")
+        self.run_cli("init", "--file", self.lockfile)
+        self.run_cli("check-plan", "--file", self.lockfile, "--plan", plan)
+        bad = self.write_plan([{"id": "S1", "writes": ["a/**"], "effort": "turbo"}], "bad-effort.json")
+        self.run_cli("check-plan", "--file", self.lockfile, "--plan", bad, rc=2)
+        mod = __import__("importlib").util
+        spec = mod.spec_from_file_location("fl", SCRIPT); fl = mod.module_from_spec(spec); spec.loader.exec_module(fl)
+        self.assertIn("model_reasoning_effort 为 persistent", fl.effort_hint("gpt-6.3-astra", "persistent"))
+        h = fl.effort_hint("claude-opus-5-5", "ultra")
+        self.assertIn("按 max 设置", h); self.assertIn("Claude", h)
+        self.assertEqual(fl.effort_hint("gpt-6-luna", "high"), "在 Codex 里设 model_reasoning_effort 为同名档位")
+
     def test_render_prompt_flags_model_specific_brief(self):
         plan = self._prompt_plan("## 目标\n用 Claude 的 Agent 工具审查，思考深度设为 high，再运行 /hq --report 和 spawn_agent。\n")
         out = self.run_json("render-prompt", "--plan", plan, "--id", "S1")

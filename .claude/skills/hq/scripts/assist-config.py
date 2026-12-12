@@ -36,7 +36,8 @@ ASSIST_TIERS = TIERS              # max_tier may be any of T0–T4
 BASE_TIERS = TIERS[:3]            # tiers listed / filled even when max_tier is lower
 HIGH_TIERS = TIERS[3:]            # T3, T4: only when max_tier reaches them (opt-in)
 DEFAULT_MAX_TIER = "T2"
-EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+# 由低到高；none–max 是服务端推理档位，ultra / persistent 是 Codex 客户端模式（2026-12-12 实测）
+EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
 # Default thinking depth per tier, same as adapters/tiers.tsv.
 TIER_EFFORT = {"T0": "low", "T1": "low", "T2": "medium", "T3": "medium", "T4": "high"}
 KNOWN_CLIS = ["codex", "claude", "opencode", "cursor", "dsh", "antigravity", "kimi"]
