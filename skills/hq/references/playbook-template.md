@@ -40,7 +40,7 @@ assist:                   # 辅助执行者（calibration.md 规则 10），默�
     codex:
       cli: codex          # W 通道用哪个 CLI：codex | claude | opencode | cursor | dsh | antigravity | kimi
       models: {T0: <模型>, T1: <模型>, T2: <模型>}
-      effort: {T0: low, T1: low, T2: medium}
+      effort: {T0: <low>, T1: <low>, T2: <medium>}   # <…> = 沿用用户级，没有就按档位默认；要本项目单独设，写成不带尖括号的值
     kimi:
       cli: claude         # 经 claude CLI 接 Kimi 的 Anthropic 兼容接口，见 references/hosts/kimi.md
       env_file: ~/.hq/env/kimi.env   # 只写路径；文件里放 ANTHROPIC_BASE_URL、ANTHROPIC_AUTH_TOKEN，chmod 600

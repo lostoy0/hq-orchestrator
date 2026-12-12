@@ -279,6 +279,35 @@ class AssistConfigTest(unittest.TestCase):
         self.assertTrue(any("max_tier: T1 覆盖了用户级的 T3" in w for w in d["warnings"]))
         self.assertIn("覆盖了用户级", self.run_("show", "--project", self.proj).stdout)
 
+    def test_template_does_not_pin_effort(self):
+        # New template: <low>/<medium> placeholders; PLAYBOOKs from the old template carry concrete defaults
+        # right under placeholder models. Neither may hide the user-level efforts.
+        self.run_("set", "--scope", "user", "--use", "codex", "--profile", "codex",
+                  "--models", "T0=m-main,T1=m-main,T2=m-main", "--effort", "T0=medium,T1=high,T2=xhigh", "--catalog", CATALOG)
+        want = {"T0": "medium", "T1": "high", "T2": "xhigh"}
+        os.makedirs(os.path.join(self.proj, ".hq"))
+        pb = os.path.join(self.proj, ".hq", "PLAYBOOK.md")
+        shutil.copy(TEMPLATE, pb)
+        self.assertEqual(self.js("show", "--project", self.proj)["effective"]["profiles"]["codex"]["effort"], want)
+        with open(TEMPLATE, encoding="utf-8") as f:
+            old = re.sub(r"(?m)^      effort: \{T0: <low>.*$", "      effort: {T0: low, T1: low, T2: medium}", f.read())
+        self.assertIn("      effort: {T0: low, T1: low, T2: medium}\n", old)
+        with open(pb, "w", encoding="utf-8") as f:
+            f.write(old)
+        d = self.js("check", "--project", self.proj, "--catalog", CATALOG)
+        self.assertEqual(d["effective"]["profiles"]["codex"]["effort"], want)
+        self.assertFalse(any("覆盖了用户级" in w for w in d["warnings"]))
+        out = self.run_("show", "--project", self.proj).stdout
+        self.assertRegex(out, r"T1\s+m-main\s+high\s+用户级")
+        # The same values set on purpose (models filled in too) are a choice: they win, and show/check say so.
+        self.run_("set", "--scope", "project", "--project", self.proj, "--profile", "codex", "--effort", "T1=low",
+                  "--catalog", CATALOG)
+        d = self.js("check", "--project", self.proj, "--catalog", CATALOG)
+        self.assertEqual(d["effective"]["profiles"]["codex"]["effort"]["T1"], "low")
+        self.assertTrue(any("思考深度覆盖了用户级：T1=low（用户级 high）" in w for w in d["warnings"]))
+        out = self.run_("show", "--project", self.proj).stdout
+        self.assertRegex(out, r"T1\s+m-main\s+low\s+模型：用户级，思考深度：项目级")
+
     # ---------- T4 opt-in (v0.16.0) ----------
 
     def test_set_and_check_accept_t4(self):

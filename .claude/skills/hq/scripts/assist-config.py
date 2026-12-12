@@ -49,6 +49,10 @@ OLD_WORDS = ("legacy", "previous generation", "deprecated")
 PLACEHOLDER = re.compile(r"^<.*>$")
 # `max_tier: T2` with the comment of playbook-template.md before v0.15.0: the untouched template default, not a choice.
 LEGACY_MAX_TIER = re.compile(r"^\s*max_tier:\s*T2\s+#\s*辅助最多承接到哪一档，只能是 T0、T1 或 T2\s*$")
+# The codex profile of playbook-template.md before v0.24.2: placeholder models followed by concrete default efforts.
+# Untouched, that effort line is the template default, not a choice, and must not hide user-level efforts.
+LEGACY_MODELS = re.compile(r"^\s*models:\s*\{T0:\s*<模型>,\s*T1:\s*<模型>,\s*T2:\s*<模型>\}\s*$")
+LEGACY_EFFORT = re.compile(r"^\s*effort:\s*\{T0:\s*low,\s*T1:\s*low,\s*T2:\s*medium\}\s*$")
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE = os.path.join(SCRIPT_DIR, "..", "references", "playbook-template.md")
 
@@ -230,7 +234,9 @@ def load_project(project):
     span = _assist_span(lines)
     if not span:
         return {}
-    block = [l for l in lines[span[0]:span[1]] if not LEGACY_MAX_TIER.match(l)]
+    raw = lines[span[0]:span[1]]
+    block = [l for i, l in enumerate(raw) if not LEGACY_MAX_TIER.match(l)
+             and not (LEGACY_EFFORT.match(l) and i > 0 and LEGACY_MODELS.match(raw[i - 1]))]
     return normalize(parse_yaml("\n".join(block)).get("assist"))
 
 
@@ -430,6 +436,9 @@ def cmd_show(args):
             e = p.get("effort", {}).get(t)
             if m:
                 s = name.get(src.get("profiles.%s.models.%s" % (n, t)), "")
+                se = name.get(src.get("profiles.%s.effort.%s" % (n, t)), "")
+                if e and se and se != s:
+                    s = "模型：%s，思考深度：%s" % (s, se)
                 print("  %s    %-20s %-9s %s" % (t, m, e or "未设", s))
             else:
                 hint = "运行时按模型目录推荐" if cli in CATALOG_CLIS else "运行时按 hosts/%s.md 第 3 节" % cli
@@ -448,6 +457,14 @@ def override_warnings(project):
     if "max_tier" in u and "max_tier" in p and u["max_tier"] != p["max_tier"]:
         out.append("项目 PLAYBOOK 的 max_tier: %s 覆盖了用户级的 %s；要用用户级的，删掉 PLAYBOOK 里这一行或改成 <T2>，"
                    "或用 set --scope project --max-tier %s" % (p["max_tier"], u["max_tier"], u["max_tier"]))
+    for name, up in (u.get("profiles") or {}).items():
+        pp = (p.get("profiles") or {}).get(name) or {}
+        for k, label in (("models", "模型"), ("effort", "思考深度")):
+            diff = ["%s=%s（用户级 %s）" % (t, pp[k][t], v) for t, v in sorted((up.get(k) or {}).items())
+                    if t in (pp.get(k) or {}) and pp[k][t] != v]
+            if diff:
+                out.append("项目 PLAYBOOK 里 %s 的%s覆盖了用户级：%s；要用用户级的，把 PLAYBOOK 里这几项改成 <占位符> 或删掉"
+                           % (name, label, "、".join(diff)))
     return out
 
 
