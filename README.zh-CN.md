@@ -37,7 +37,7 @@
 
 **Codex、OpenCode、Cursor、dsh、Antigravity**（一行脚本，自动检测本机装了哪些工具）：
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.21.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.22.0/install.sh | bash -s -- --host auto
 ```
 
 装好后重开会话，给它一个目标：
@@ -55,7 +55,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.21.0/ins
 | `/hq <目标>` | 统筹完成一个目标（一批） |
 | `/hq --stay [目标]` | 常驻模式：本会话一批接一批地统筹，直到你说“退出常驻” |
 | `/hq --fed`（如 `/hq --stay --fed`） | 联邦多会话常驻模式（F 通道）：开启全局写锁、成对启动包（提示词 + 可 1 秒复制的开工报备）与收口自动接力 |
-| `/hq --pack [N]` | 只做 DAG 依赖与写锁校验，输出 `N` 组零冲突外部会话成对启动包（含单项/多批组合开工报备） |
+| `/hq --pack [N] [--model <名\|auto>]` | 任意宿主可用：拉出一批可并行的外部任务包（默认最多 5 个），每包 = 自包含启动提示词 + 开工报备，按难度标推荐模型和思考深度（模型默认当前会话模型）；你手动发给任意模型的会话执行，完工卡片贴回 HQ 审核归并。没开工的包会预留写界，下次打包不重叠 |
 | `/hq --lock` / `/hq --sync` / `/hq --unlock <id>` | 登记外部写锁（自动识别 `【HQ 开工报备】`）、拉取零越界审计并自动接力（`【HQ 同步汇报卡片】`）、异常释锁（`【HQ 释放锁报备】`） |
 | `/hq --handoff` | 更新交接手册并输出含最新活跃外部锁与完整规约的新 HQ 一键接班提示词 |
 | `/hq --report [final]` | 只读生成当前状态/完工/终止汇报文案（不改代码、不中断在跑任务）；外部会话直接输出可复制的 `【HQ 同步汇报卡片】`/`【HQ 释放锁报备】` |
@@ -495,6 +495,22 @@ assist:
       models: {T0: kimi-code/kimi-for-coding-highspeed, T1: kimi-code/k3, T2: kimi-code/k3}
 ```
 
+## 跨模型外部任务包：一个主会话，任意模型并行干活
+
+本机内存和 CPU 撑不住太多本地会话；云端会话只能用自己的模型，调不了别家的 agent；单个模型的额度也有限。`/hq --pack` 让任何模型当主会话时，一条命令拉出一批可以并行的任务，由你手动发给任意模型的会话去做：
+
+```text
+/hq --pack                     # 默认最多 5 个包，模型用当前会话的模型
+/hq --pack 3 --model auto      # 3 个包，按难度逐包推荐模型（可以跨厂商）
+/hq --pack --model <模型名> <目标>  # 先规划这个目标，所有包都推荐用这个模型
+```
+
+每个包显示档位、推荐的模型和思考深度、预计用时，下面是两段可以直接复制的文字：
+1. **启动提示词**：发给任意模型的新会话。它完全自包含：执行端不需要装 hq，自己在同一个 git 仓库里开 worktree，只改分到的文件，验证后推到 `hq/<会话ID>` 分支（不直推主分支），最后输出【HQ 同步汇报卡片】。
+2. **开工报备**：执行端开始干活后贴回主会话，主会话登记写锁。
+
+执行端完工后，把同步卡片贴回主会话：主会话检查改动没有越界、审核、合并、更新状态，再补上下一个包。档位只看任务难度，不因为包多就降档；指定的模型弱于任务需要时会标 ⚠ 提醒。包也保存在 `.hq/packs/` 里，提示词太长时直接打开文件复制。没开工的包会预留它的文件范围（默认 24 小时），下次打包不会和它重叠；不打算做的用 `/hq --unlock <会话ID>` 撤销。完整协议见 `skills/hq/references/federated-sessions.md` 第 0 节。
+
 ## W 通道与跨厂商 worker
 
 默认关闭。`skills/hq/scripts/cli-worker.sh` 在独立 git worktree（`.hq/worktrees/<id>`，分支 `hq/<id>`）里后台运行一个 CLI worker，任何有 shell 的宿主都能用：
@@ -524,9 +540,9 @@ cli-worker.sh list
 ### 一行脚本（推荐，所有宿主通用）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.21.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.22.0/install.sh | bash -s -- --host auto
 ```
-不在仓库里运行时，脚本先用 git 把 `v0.21.0` 标签下载到 `~/.hq-orchestrator/v0.21.0`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
+不在仓库里运行时，脚本先用 git 把 `v0.22.0` 标签下载到 `~/.hq-orchestrator/v0.22.0`，再执行安装。已 clone 本仓库的直接运行 `./install.sh`。完整说明用 `./install.sh --help` 查看。
 
 **常用命令**
 
@@ -562,7 +578,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.21.0/ins
 
 | 变量 | 作用 | 例子 |
 |---|---|---|
-| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.21.0` | `HQ_REF=main` |
+| `HQ_REF` | 一行安装时下载哪个标签或分支，默认 `v0.22.0` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | 下载缓存目录，默认 `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | 从哪个 git 仓库下载，默认本仓库 | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh 的主目录，默认 `~/.dsh` | `DSH_HOME=~/tools/dsh` |
@@ -650,7 +666,7 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 
 | 安装方式 | 升级方法 |
 |---|---|
-| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.21.0/install.sh \| bash -s -- --update --latest` |
+| 一行脚本 | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.22.0/install.sh \| bash -s -- --update --latest` |
 | 一行脚本（已 clone 仓库） | `./install.sh --update --latest`（或 `git pull` 后 `./install.sh --update`）；项目范围加 `--scope project --project-dir <路径>` |
 | Claude Code 插件 | `/plugin marketplace update hq-orchestrator-marketplace`，再在 `/plugin` 里更新 `hq-orchestrator`；本地路径添加的 marketplace 先在那个目录 `git pull`（详细步骤见表格下方） |
 | `npx skills add` | 重新运行一次同样的命令覆盖 |
@@ -746,7 +762,7 @@ PLAYBOOK 的 `runs_persist`：
 
 ```
 插件与扩展清单
-  .claude-plugin/plugin.json             Claude Code 插件清单（v0.21.0）
+  .claude-plugin/plugin.json             Claude Code 插件清单（v0.22.0）
   .claude-plugin/marketplace.json        方便用 /plugin marketplace add 安装
 
 核心技能 /hq 与 /hq-retro

@@ -1,6 +1,6 @@
 ---
 name: hq
-description: 司令部模式（HQ）。把当前会话变成总指挥：先判断值不值得编排，再拆解规划任务、按难度给子会话选“能一次做对前提下最省”的模型和思考深度、决定在云端还是本地执行、按资源控制并发，自主推进、监控、审核归并，并记录用量数据供复盘。用户输入 /hq、说“司令部模式”“总指挥”“帮我统筹/编排/并行推进”，或给出需要拆成多个子任务的较大目标时使用；`/hq --stay`、“常驻司令部”“常驻 HQ”时进入常驻模式；`/hq --fed`（可与 `--stay`/`--backlog` 组合，如 `/hq --stay --fed`）或“联邦模式”“联邦司令部”启用多会话联邦并行（F 通道），支持 `/hq --pack [N]`、`/hq --lock`、`/hq --sync`、`/hq --unlock <id>`、`/hq --handoff` 及自动识别粘贴的【HQ 开工报备】/【HQ 同步汇报卡片】/【HQ 释放锁报备】；`/hq --report`（含 `final`、“出汇报”“生成状态汇报”“出同步卡片”“出终止汇报”）只读生成当前状态/完工/终止汇报文案；`/hq --stop`（含 `--push`/`--no-push`/`--now`、“安全停下”“做到这就停”“收口并推送”“停止并汇报”）在最近安全边界停下、更新进度并分级提交推送后输出终止/同步汇报文案；`/hq --backlog [版本]` 按 /hq-plan 产出的计划清单执行；`/hq --update` 或“升级 hq”时把本项目和个人目录里的 hq 升级到最新发布版本。一两步就能做完的小事不要用。
+description: 司令部模式（HQ）。把当前会话变成总指挥：先判断值不值得编排，再拆解规划任务、按难度给子会话选“能一次做对前提下最省”的模型和思考深度、决定在云端还是本地执行、按资源控制并发，自主推进、监控、审核归并，并记录用量数据供复盘。用户输入 /hq、说“司令部模式”“总指挥”“帮我统筹/编排/并行推进”，或给出需要拆成多个子任务的较大目标时使用；`/hq --stay`、“常驻司令部”“常驻 HQ”时进入常驻模式；`/hq --fed`（可与 `--stay`/`--backlog` 组合，如 `/hq --stay --fed`）或“联邦模式”“联邦司令部”启用多会话联邦并行（F 通道）；`/hq --pack [N] [--model <名|auto>]`（“拉一批并行任务”“出几个外部任务包”）在任意宿主拉出一批可并行任务包（启动提示词 + 开工报备成对展示，按难度标推荐模型和思考深度，默认最多 5 个），供用户手动发给任意模型的会话执行；另支持 `/hq --lock`、`/hq --sync`、`/hq --unlock <id>`、`/hq --handoff` 及自动识别粘贴的【HQ 开工报备】/【HQ 同步汇报卡片】/【HQ 释放锁报备】；`/hq --report`（含 `final`、“出汇报”“生成状态汇报”“出同步卡片”“出终止汇报”）只读生成当前状态/完工/终止汇报文案；`/hq --stop`（含 `--push`/`--no-push`/`--now`、“安全停下”“做到这就停”“收口并推送”“停止并汇报”）在最近安全边界停下、更新进度并分级提交推送后输出终止/同步汇报文案；`/hq --backlog [版本]` 按 /hq-plan 产出的计划清单执行；`/hq --update` 或“升级 hq”时把本项目和个人目录里的 hq 升级到最新发布版本。一两步就能做完的小事不要用。
 license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orchestrator/blob/main/LICENSE)"
 ---
 
@@ -21,7 +21,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 5. **状态全部写进台账 `.hq/LEDGER.md`**：每次派发、状态变化、审核、决策之后都更新。上下文被压缩或会话恢复时，先读台账再继续。`.hq/` 不提交到仓库（加进 `.gitignore` 或 `.git/info/exclude`）。
 6. **权限边界**：推送 `hq/*` 分支、合并到集成分支 `hq/integration` 默认自动。合入默认分支、开 PR 按 PLAYBOOK“授权”区（默认都要问）。删除数据或分支、部署、强制推送、对外发布、改权限或配置，没有事先授权就不做。
 7. **思考深度 `max` 只在用户明确要求时使用。** 例外：宿主文档第 3 节档位表里写了 `max` 并注明是用户决定（附日期）的档位（如 `hosts/dsh.md` 的 T3、T4），视为用户已要求；没注明的、PLAYBOOK“选档偏好”（hq 自己写入）都不算。
-8. **档位只看难度，不看并发数**：不管用户要求开多少并发、拆多少任务，每个子会话的模型和思考深度都只按任务难度选（拿不准照样往上选）；资源或额度不够就少开、排队，不降档。只有用户明确说“为了多开可以用低一点的模型/思考深度”才降（`calibration.md` 规则 11）。
+8. **档位只看难度，不看并发数**：不管用户要求开多少并发、拆多少任务，每个子会话的模型和思考深度都只按任务难度选（拿不准照样往上选）；资源或额度不够就少开、排队，不降档。只有用户明确说“为了多开可以用低一点的模型/思考深度”才降（`calibration.md` 规则 11）。`/hq --pack` 的外部任务包同样适用：包数 N 和用户指定的模型都不改变档位判断，指定模型弱于档位时只标 ⚠ 提醒。
 
 ## 辅助执行者（可选，默认关闭）
 
@@ -94,18 +94,22 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 ## 联邦多会话模式与快捷命令（可选，F 通道）
 
-当宿主无法派生独立云端容器（如 Antigravity 远程云端 devbox，无 B 通道、单容器受限且单会话子 Agent 上限 20），或需要 1 个 HQ + N 个用户开启的独立容器外部会话零冲突并行时启用。完整协议、全局写锁与公共收敛文件矩阵、外部会话自闭环 8 步 SOP 与三张卡片模板见 `references/federated-sessions.md`。所有写锁校验、越界审计与报备卡片生成一律调 `scripts/federated-locks.py`（不靠肉眼比对）。
+两种用法：
+- **跨模型外部任务包（`/hq --pack`，任意宿主，不用先开 `--fed`）**：本机资源有限开不了太多会话、云端会话调不了其他厂商的模型、单个模型额度不够时，HQ 一条命令拉出一批可并行的任务包，用户手动发给任意厂商、任意机器上的会话执行（同一个 git 仓库，各自开 worktree），执行端完工后输出同步卡片贴回 HQ，由 HQ 审核归并。协议见 `references/federated-sessions.md` 第 0 节。
+- **联邦司令部（`/hq --fed`）**：宿主无法派生独立云端容器（如 Antigravity 远程云端 devbox，无 B 通道、单容器受限且单会话子 Agent 上限 20），或需要 1 个 HQ + N 个用户开启的独立容器外部会话零冲突常驻并行时启用。
+
+完整协议、全局写锁与公共收敛文件矩阵、外部会话自闭环 8 步 SOP 与三张卡片模板见 `references/federated-sessions.md`。所有写锁校验、越界审计与报备卡片生成一律调 `scripts/federated-locks.py`（不靠肉眼比对）。
 
 | 命令 / 触发方式 | 中文短句 / 卡片自动触发 | 行为 |
 |---|---|---|
 | `/hq --fed`（等价 `--federated`，可与 `--stay`/`--backlog` 组合，如 `/hq --stay --fed`） | “进入联邦司令部模式”“开启联邦并行”“联邦模式” | 启用联邦司令部模式：开启全局写锁（默认 `.hq/federated-locks.json`）、成对下发（启动提示词 + 可 1 秒复制的【HQ 开工报备】单项版 & 多批组合版）、以及收口自动接力（`auto_relay: true`） |
-| `/hq --pack [N]` | “打包 N 组启动包”“生成外部会话包”“出 N 批并发提示词” | 仅做 DAG 依赖与写锁分析，运行 `federated-locks.py check-plan` 与 `render-cards`，立即输出 $N$ 组零冲突外部会话成对启动包（每组 = 自闭环启动提示词 + 单项/组合【HQ 开工报备】） |
-| `/hq --lock` | 直接粘贴 `【HQ 开工报备】` / “开工报备”“登记外部锁” | 运行 `federated-locks.py lock` 核查零重叠与公共收敛文件唯一归属，落盘写锁并更新台账（按项目约定推送），**不打断 HQ 自身正在运行的子 Agent** |
-| `/hq --sync` | 直接粘贴 `【HQ 同步汇报卡片】` / “同步外部会话”“收口接力” | `git fetch/pull` → 运行 `federated-locks.py audit` 对 `git diff --name-only` 做零越界审计 → 零越界则释锁（`收口状态: DONE` 用 `unlock --reason done`；`收口状态: PARTIAL` 用 `unlock --reason partial`，已完成任务标 `DONE`、未完成任务回流 `READY` 队列）并更新看板与 `channel: "F"` 记录 → **`auto_relay: true` 时不等用户追问，自动分析 DAG 新解锁任务直接输出下一批可顶替空位的成对启动包** |
-| `/hq --unlock <id>` | 直接粘贴 `【HQ 释放锁报备】` / “释放锁”“外部会话中止” | 运行 `federated-locks.py unlock` 释放异常/中止外部会话的写锁，将未完成任务回流就绪队列 |
+| `/hq --pack [N] [--model <名\|auto>] [--push branch\|direct] [--sop lite\|full] [目标]` | “拉一批并行任务”“出 N 个外部任务包”“打包 N 组启动包”“生成外部会话包”“打包几个任务给别的模型做，用 <模型>” | **任意宿主可用**（锁表不存在就先 `init`）。带目标先规划，不带就取 READY 队列/待办池/backlog。N 默认 `min(5, 零冲突可并行就绪数)`，活跃锁和预留包计入。每包按难度打分选档：模型默认当前会话模型（`--model <名>` 全部指定，`--model auto` 按映射逐包推荐，可跨厂商），思考深度按档位；**不因 N 降档**。运行 `check-plan` 与 `render-cards --reserve` 后逐包输出：包头（档位、推荐模型/深度、预计用时、理由）+ 自包含启动提示词（默认 `lite`：一个会话一个 worktree，推 `hq/<id>`，不直推目标分支）+ 单项【HQ 开工报备】，末尾附组合版；同时落盘 `.hq/packs/<pack_id>/`。详见 `federated-sessions.md` 第 0 节 |
+| `/hq --lock` | 直接粘贴 `【HQ 开工报备】` / “开工报备”“登记外部锁” | 运行 `federated-locks.py lock` 核查零重叠与公共收敛文件唯一归属（同 ID 的预留包转为活跃锁，卡片里的 `执行模型` 用 `--model/--effort/--executor` 记下），落盘写锁并更新台账（按项目约定推送），**不打断 HQ 自身正在运行的子 Agent** |
+| `/hq --sync` | 直接粘贴 `【HQ 同步汇报卡片】` / “同步外部会话”“收口接力” | `git fetch/pull`（`push_policy: branch` 时拉 `hq/<id>`）→ 运行 `federated-locks.py audit` 对 `git diff --name-only` 做零越界审计 →（`branch` 时按第 8 步审核，外部执行端按辅助执行者标准：超过约 150 行或 T3+ 另派只读独立审核，再按 `merge_default` 合入）→ 零越界则释锁（`收口状态: DONE` 用 `unlock --reason done`；`收口状态: PARTIAL` 用 `unlock --reason partial`，已完成任务标 `DONE`、未完成任务回流 `READY` 队列）并更新看板与 `channel: "F"` 记录（`model` 记 `<执行端>:<模型>`，取卡片的 `执行端`/`执行模型`/`用时`）→ **`auto_relay: true` 时不等用户追问，自动分析 DAG 新解锁任务直接输出下一批可顶替空位的成对启动包** |
+| `/hq --unlock <id>` | 直接粘贴 `【HQ 释放锁报备】` / “释放锁”“外部会话中止”“这个包不做了” | 运行 `federated-locks.py unlock` 释放异常/中止外部会话的写锁（没开工的预留包用 `--reason cancel` 撤销），将未完成任务回流就绪队列 |
 | `/hq --handoff` | “生成接班提示词”“司令部交接” | 运行 `federated-locks.py status --markdown`，按 `references/handoff-template.md` 第 2 节更新 `federated.handoff_file` 并输出含最新活跃锁表、公共收敛文件与宿主并发策略的新 HQ 一键接班提示词 |
 
-- **持久化配置**：写在 `.hq/PLAYBOOK.md` 授权区的 `federated:` 区块（`enabled`、`auto_relay`、`push_policy`、`lock_file`、`handoff_file`、`hq_exclusive_files`、`convergent_files`、`host_concurrency`）；新 HQ 接班读取即可 100% 继承全部规约。
+- **持久化配置**：写在 `.hq/PLAYBOOK.md` 授权区的 `federated:` 区块（`enabled`、`auto_relay`、`push_policy`、`lock_file`、`handoff_file`、`hq_exclusive_files`、`convergent_files`、`host_concurrency`、`pending_ttl_h`）；`/hq --pack` 的 `push_policy` 默认 `branch`（命令里 `--push direct` 才直推），`--fed` 沿用 PLAYBOOK 的设置；新 HQ 接班读取即可 100% 继承全部规约。
 - **HQ 独占红线**：看板/台账/锁表/交接手册永远只由 HQ 主会话写入，外部会话严禁触碰；审计发现越界时暂停释锁并上报处理。
 - **外部会话侧快捷收口**：在独立开启的外部联邦会话（`S1..Sk`）内，用户可随时执行 `/hq --report` 即时生成可复制的 `【HQ 同步汇报卡片】`/`【HQ 释放锁报备】`，或执行 `/hq --stop` 在最近安全边界停下、校验推送并清理 worktree 后自动吐出对应卡片（见下一节）。
 
@@ -176,6 +180,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
   - **antigravity**（Antigravity 远程云端容器 devbox 或本地 `agy` / 桌面端）：工具列表里有 `invoke_subagent`、`define_subagent`、`manage_subagents`，或存在 `/opt/antigravity/bin`、`agy-plugin-proxy`、`~/.gemini/antigravity-cli/`、`~/.gemini/antigravity/`。读 `references/hosts/antigravity.md`（先按第 1.1 节区分远程云端容器 vs 本地形态；第 2–6 节是宿主用法，第 7 节是它作为辅助执行者时的用法）。
   - **cursor / other**（Cursor 及其他支持 SKILL.md 的工具）：读 `references/hosts/generic.md`，按其识别表记 host；有 shell 且 `worker_clis` 允许时用 W，否则用降级模式。
   - 识别后读对应的 `references/hosts/<host>.md`，按其能力表使用下面的抽象能力。
+  - **记下当前会话模型**：台账头部写 `host_model: <模型名>`（从系统提示、宿主配置或环境变量读；读不到写 `unknown`，到 `/hq --pack` 需要时问用户一次并写进 PLAYBOOK「选档偏好」）。`/hq --pack` 默认用它作为外部任务包的推荐模型。
 - **CI 触发规则**（`ci.prefer: local` 时）：读项目工作流（如 `.github/workflows/`）的 `on:` 触发规则，填进 PLAYBOOK `ci.push_triggers`（schedule 定时也记）。发现 push/pull_request/schedule 自动触发时，首次汇报里告诉用户费用影响，建议改成只手动触发（`workflow_dispatch`）；改工作流需用户授权。
 - **我在哪**：宿主文档说明怎样判断云端会话还是本地；只有云端会话通常才有 remote_workers 和 local_machine。
 - **有哪些派发通道**（通用规则见 `references/runtimes.md`，具体调用见宿主文档）：
@@ -228,7 +233,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 2. **适合远程（B）**：耗时长、能并行、仓库在 GitHub、只依赖已推送的代码。
 3. **适合进程内（A）**：小任务（约 10 分钟内）、需要和主会话紧密往返、需要当前工作区状态、没有 B。分片任务不派给 A（读不到进度，掉队发现不了，见 `references/scale-out.md` 4a）。
 4. **适合 W**：宿主没有合适的子代理能力、需要真正的进程隔离，或要用跨厂商模型（需 `worker_clis` 授权，或第 3 步按规则 10 派给了辅助执行者）。辅助任务一律走 W：`cli-worker.sh start … --cli <profile.cli> --model <模型> --label <profile> [--env-file <profile.env_file>]`。
-5. **适合 F（联邦外部会话）**：宿主没有 B 通道（如 Antigravity 远程云端容器）、且无依赖可并行批次超过单容器稳定并发（或已开启 `--fed` / `federated.enabled: true`）时，HQ 留 1 批在本地容器跑 A，其余零冲突批次通过 `/hq --pack` 走 F 通道成对下发给用户开启的独立容器外部会话。
+5. **适合 F（联邦外部会话）**：以下任一情况，把零冲突批次通过 `/hq --pack` 走 F 通道成对下发给用户开启的外部会话：宿主没有 B 通道（如 Antigravity 远程云端容器）且可并行批次超过单容器稳定并发；本机槽位不够（`resources.sh` 为 `YELLOW`/`RED`）而就绪任务还很多；需要分摊额度或用其他厂商的模型，但当前会话调不了它们（如云端会话没有 W 通道）；已开启 `--fed` / `federated.enabled: true`。HQ 仍可同时在本地跑 A/W。F 只在用户愿意手动转发提示词时用：用户没发过 `--pack`/`--fed`、PLAYBOOK 也没开 `federated.enabled` 时，不自动改走 F，只在计划通知里建议一次“可以用 `/hq --pack` 把 N 个任务交给其他模型”。
 6. 其余：主会话在云端有 B 时优先 B，无 B 时 A + F；在本地优先 A；都没有就 W，再没有就降级模式。
 
 ## 第 5 步：并发控制

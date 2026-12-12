@@ -48,12 +48,13 @@ assist:                   # 辅助执行者（calibration.md 规则 10），默�
 federated:                # 联邦多会话（F 通道，references/federated-sessions.md），单容器受限宿主（如 Antigravity 远程容器）突破并发上限时开启
   enabled: false          # true = 默认开启联邦模式（/hq --fed 可单次开启）
   auto_relay: true        # true = 收到【HQ 同步汇报卡片】审计释锁后不等追问，自动输出下一批成对启动包
-  push_policy: direct     # direct（外部会话自审+本地CI通过后 rebase 直推目标分支）| branch（推 hq/<id> 由 HQ 合入）
+  push_policy: direct     # /hq --fed 用：direct（外部会话自审+本地CI通过后 rebase 直推目标分支）| branch（推 hq/<id> 由 HQ 合入）。/hq --pack 默认 branch，命令带 --push direct 才直推
   lock_file: .hq/federated-locks.json
   handoff_file: .hq/handoff-hq.md   # /hq --handoff 更新的交接文件（可指向项目自有交接手册如 01-orchestrator-handoff.md）
   hq_exclusive_files: [".hq/LEDGER.md", ".hq/federated-locks.json", "BOARD.md"]
   convergent_files: []    # 公共收敛文件/目录（任一时刻最多归属 1 个会话），如 ["package-lock.json", "go.work.sum", "openapi/", "migrations/"]
   host_concurrency: {}    # 可选覆写单容器并发，如 {light: 5, heavy: 4}
+  pending_ttl_h: 24       # /hq --pack 预留包的有效期（小时），过期不再占用写界
 cost_weight:              # 按计费方的额度成本，影响 calibration.md 规则 9（拿不准时都上调一步：low 上调一整档，high 默认只上调思考深度一级）。默认如下
   claude-code: high
   codex: low

@@ -753,6 +753,7 @@ EXPORT_FLAG_SUFFIXES = {
     "effort_env": {"minimal", "low", "medium", "high", "xhigh", "max"},
     "assist_unavailable": {"rate_limited", "cli_missing", "cli_unavailable", "no_key", "missing_key", "auth",
                            "quota", "timeout", "network", "same_as_host", "other"},
+    "pack_model": {"current", "param", "auto", "other"},  # /hq --pack model source (v0.22.0)
 }
 DOWNGRADE_RE = re.compile(r"^downgrade:user_allowed\(-\d{1,2}\)$")
 

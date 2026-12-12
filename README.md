@@ -37,7 +37,7 @@ Handing a big goal to a single session tends to drift, run serially and fill the
 
 **Codex, OpenCode, Cursor, dsh, Antigravity** (one-line script that detects which tools you have):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.21.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.22.0/install.sh | bash -s -- --host auto
 ```
 
 Start a new session and give it a goal:
@@ -55,7 +55,7 @@ Other ways to install (in-project copies, cloud sessions, manual copying and mor
 | `/hq <goal>` | Coordinate one goal (one batch) |
 | `/hq --stay [goal]` | Standing mode: this session keeps coordinating batch after batch until you say "exit standing mode" |
 | `/hq --fed` (e.g. `/hq --stay --fed`) | Federated multi-session mode (Channel F): global write-locks, paired startup packs (prompt + copy-ready check-in card), and automatic relay on sync |
-| `/hq --pack [N]` | DAG & write-lock analysis only; emits `N` disjoint external-session startup packs + single/combined check-in cards |
+| `/hq --pack [N] [--model <name\|auto>]` | Works on any host: pulls a batch of parallel external task packs (default at most 5). Each pack = a self-contained startup prompt + a check-in card, tagged with a recommended model and reasoning effort by difficulty (model defaults to the current session's). You paste them into sessions of any model; their sync cards come back to HQ for review and merge. Packs not yet started reserve their write scope so the next pack cannot overlap |
 | `/hq --lock` / `/hq --sync` / `/hq --unlock <id>` | Register write-locks (`【HQ 开工报备】`), audit & auto-relay on completion (`【HQ 同步汇报卡片】`), or release aborted locks (`【HQ 释放锁报备】`) |
 | `/hq --handoff` | Update handoff doc and emit a zero-loss takeover prompt carrying active external locks & federated rules for a new HQ session |
 | `/hq --report [final]` | Read-only status / completion / termination report generator (never edits code or interrupts running work); external sessions emit copy-ready `【HQ 同步汇报卡片】` or `【HQ 释放锁报备】` |
@@ -495,6 +495,22 @@ assist:
       models: {T0: kimi-code/kimi-for-coding-highspeed, T1: kimi-code/k3, T2: kimi-code/k3}
 ```
 
+## Cross-model task packs: one coordinator, any model doing the work
+
+Your machine can only run so many local sessions; a cloud session can only use its own model and cannot call another vendor's agent; and each model's quota runs out. `/hq --pack` lets whichever model is running HQ pull out a batch of parallel tasks with one command, which you then paste into sessions of any model:
+
+```text
+/hq --pack                      # up to 5 packs by default, using the current session's model
+/hq --pack 3 --model auto       # 3 packs, a model recommended per pack by difficulty (may cross vendors)
+/hq --pack --model <model> <goal>  # plan this goal first, recommend that model for every pack
+```
+
+Each pack shows its tier, recommended model and reasoning effort, and estimated time, followed by two blocks ready to copy:
+1. **Startup prompt**: paste into a new session of any model. It is self-contained: the executor does not need hq installed. It opens its own worktree in the same git repository, edits only the files assigned to it, verifies, pushes to branch `hq/<session-id>` (never straight to the main branch), and ends with an 【HQ 同步汇报卡片】 sync card.
+2. **Check-in card**: paste back into HQ once the executor starts, so HQ records the write lock.
+
+When the executor finishes, paste its sync card back into HQ: HQ checks the changes stayed in scope, reviews, merges, updates the ledger and issues the next pack. Tiers follow task difficulty only, never the number of packs; if the model you name is weaker than a task needs, the pack is marked with ⚠. Packs are also saved under `.hq/packs/` for long prompts. A pack that has not started reserves its file scope (24 hours by default) so the next batch cannot overlap it; cancel one with `/hq --unlock <session-id>`. Full protocol: `skills/hq/references/federated-sessions.md`, section 0.
+
 ## W channel and cross-vendor workers
 
 Off by default. `skills/hq/scripts/cli-worker.sh` runs a CLI worker in the background in a separate git worktree (`.hq/worktrees/<id>`, branch `hq/<id>`); any host with a shell can use it:
@@ -524,9 +540,9 @@ cli-worker.sh list
 ### One-line script (recommended, works for every host)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.21.0/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.22.0/install.sh | bash -s -- --host auto
 ```
-When not run from inside the repository, the script first uses git to download the `v0.21.0` tag to `~/.hq-orchestrator/v0.21.0`, then installs. With a clone of this repository, run `./install.sh` directly. Full help: `./install.sh --help`.
+When not run from inside the repository, the script first uses git to download the `v0.22.0` tag to `~/.hq-orchestrator/v0.22.0`, then installs. With a clone of this repository, run `./install.sh` directly. Full help: `./install.sh --help`.
 
 **Common commands**
 
@@ -562,7 +578,7 @@ When not run from inside the repository, the script first uses git to download t
 
 | Variable | What it does | Example |
 |---|---|---|
-| `HQ_REF` | Which tag or branch the one-line install downloads; defaults to `v0.21.0` | `HQ_REF=main` |
+| `HQ_REF` | Which tag or branch the one-line install downloads; defaults to `v0.22.0` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | Download cache directory; defaults to `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | Which git repository to download from; defaults to this one | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh's home directory; defaults to `~/.dsh` | `DSH_HOME=~/tools/dsh` |
@@ -650,7 +666,7 @@ Outside a session, first check what you have: `./install.sh --list` shows each i
 
 | Install method | How to upgrade |
 |---|---|
-| One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.21.0/install.sh \| bash -s -- --update --latest` |
+| One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.22.0/install.sh \| bash -s -- --update --latest` |
 | One-line script (cloned repository) | `./install.sh --update --latest` (or `git pull`, then `./install.sh --update`); for project scope add `--scope project --project-dir <path>` |
 | Claude Code plugin | `/plugin marketplace update hq-orchestrator-marketplace`, then update `hq-orchestrator` from `/plugin`; for a marketplace added from a local path, `git pull` in that directory first (steps below the table) |
 | `npx skills add` | Run the same command again to overwrite |
@@ -746,7 +762,7 @@ Entirely voluntary, never uploaded automatically:
 
 ```
 Plugin and extension manifests
-  .claude-plugin/plugin.json             Claude Code plugin manifest (v0.21.0)
+  .claude-plugin/plugin.json             Claude Code plugin manifest (v0.22.0)
   .claude-plugin/marketplace.json        for installing with /plugin marketplace add
 
 Core skills /hq and /hq-retro

@@ -6,12 +6,18 @@ Zero external dependencies (Python 3 stdlib only).
 Subcommands:
   federated-locks.py init         --file FILE [--hq-exclusive CSV] [--convergent CSV] [--force]
   federated-locks.py check-plan   --file FILE --plan PLAN_JSON
-  federated-locks.py lock         --file FILE --id ID --writes CSV [--convergent CSV] [--tasks CSV] [--branch BR] [--note TEXT]
+  federated-locks.py lock         --file FILE --id ID [--writes CSV] [--convergent CSV] [--tasks CSV] [--branch BR] [--note TEXT]
+                                  [--model M] [--effort E] [--executor X]   (same id as a pending reservation => converts it to active)
   federated-locks.py audit        --file FILE --id ID [--repo DIR] (--range RANGE | --files CSV | --files-file PATH)
-  federated-locks.py unlock       --file FILE --id ID [--reason REASON]
+  federated-locks.py unlock       --file FILE --id ID [--reason REASON]   (also cancels a pending reservation)
   federated-locks.py status        --file FILE [--markdown]
-  federated-locks.py render-cards  --plan PLAN_JSON [--file FILE] [--markdown]
-  federated-locks.py render-report --kind sync|release --id ID [--status DONE|PARTIAL] [--repo DIR --base REF] [--markdown]
+  federated-locks.py render-cards  --plan PLAN_JSON [--file FILE] [--reserve [--ttl-h H] [--pack-id ID]] [--markdown]
+  federated-locks.py render-report --kind sync|release --id ID [--status DONE|PARTIAL] [--repo DIR --base REF]
+                                  [--model M --effort E --executor X --minutes N] [--markdown]
+
+Plan batches may carry optional pack metadata: title, tier (T0-T4), model, effort, est_min, pack_id.
+Pending reservations (render-cards --reserve) occupy write scopes like active locks until they
+expire (default 24h) or are converted by `lock` / cancelled by `unlock`.
 
 Exit codes:
   0  ok / zero conflicts / zero violations
@@ -29,6 +35,10 @@ import sys
 DEFAULT_HQ_EXCLUSIVE = [".hq/LEDGER.md", ".hq/federated-locks.json", "BOARD.md"]
 VALID_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 WILD_CHARS = set("*?[")
+VALID_TIER_RE = re.compile(r"^T[0-4]$")
+VALID_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "none")
+TS_FMT = "%Y-%m-%dT%H:%M:%SZ"
+DEFAULT_PENDING_TTL_H = 24
 
 
 def die(msg, code=2):
@@ -36,8 +46,19 @@ def die(msg, code=2):
     sys.exit(code)
 
 
+def now_dt():
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+
+
 def now_utc():
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return now_dt().strftime(TS_FMT)
+
+
+def parse_ts(raw):
+    try:
+        return datetime.datetime.strptime(str(raw), TS_FMT).replace(tzinfo=datetime.timezone.utc)
+    except (TypeError, ValueError):
+        return None
 
 
 def norm_path(raw):
@@ -241,6 +262,7 @@ def empty_state(hq_exclusive=None, convergent=None):
         "hq_exclusive_files": norm_list(hq_exclusive if hq_exclusive is not None else DEFAULT_HQ_EXCLUSIVE),
         "convergent_files": norm_list(convergent or []),
         "locks": {},
+        "pending": {},
         "history": [],
     }
 
@@ -263,12 +285,14 @@ def load_state(path, allow_missing=True):
     except ValueError as e:
         die("锁表路径非法: %s" % e, 2)
     locks = data.get("locks") if isinstance(data.get("locks"), dict) else {}
+    pending = data.get("pending") if isinstance(data.get("pending"), dict) else {}
     hist = data.get("history") if isinstance(data.get("history"), list) else []
     return {
         "version": data.get("version", 1),
         "hq_exclusive_files": hq_ex,
         "convergent_files": conv,
         "locks": locks,
+        "pending": pending,
         "history": hist,
     }
 
@@ -323,7 +347,7 @@ def normalize_batch(b):
     tasks = [str(x).strip() for x in (b.get("tasks") or []) if str(x).strip()]
     branch = str(b.get("branch") or "main").strip() or "main"
     note = str(b.get("note") or "").strip()
-    return {
+    out = {
         "id": bid,
         "writes": writes,
         "convergent": conv,
@@ -331,17 +355,89 @@ def normalize_batch(b):
         "branch": branch,
         "note": note,
     }
+    out.update(normalize_meta(b, bid))
+    return out
+
+
+def normalize_meta(b, bid):
+    """Optional pack metadata: title, tier, model, effort, est_min, pack_id."""
+    meta = {}
+    title = str(b.get("title") or "").strip()
+    if title:
+        meta["title"] = title
+    tier = str(b.get("tier") or "").strip().upper()
+    if tier:
+        if not VALID_TIER_RE.match(tier):
+            die("批次 %s 的 tier 非法: %r（应为 T0-T4）" % (bid, b.get("tier")), 2)
+        meta["tier"] = tier
+    model = str(b.get("model") or "").strip()
+    if model:
+        meta["model"] = model
+    effort = str(b.get("effort") or "").strip().lower()
+    if effort:
+        if effort not in VALID_EFFORTS:
+            die("批次 %s 的 effort 非法: %r（可选 %s）" % (bid, b.get("effort"), "/".join(VALID_EFFORTS)), 2)
+        meta["effort"] = effort
+    est = b.get("est_min")
+    if est not in (None, ""):
+        try:
+            est_v = float(est)
+        except (TypeError, ValueError):
+            die("批次 %s 的 est_min 非法: %r" % (bid, est), 2)
+        if est_v <= 0:
+            die("批次 %s 的 est_min 必须为正数" % bid, 2)
+        meta["est_min"] = int(est_v) if est_v == int(est_v) else est_v
+    executor = str(b.get("executor") or "").strip()
+    if executor:
+        meta["executor"] = executor
+    pack_id = str(b.get("pack_id") or "").strip()
+    if pack_id:
+        meta["pack_id"] = pack_id
+    return meta
+
+
+def split_pending(state, now=None):
+    """Return (live, expired) dicts of pending reservations."""
+    now = now or now_dt()
+    live, expired = {}, {}
+    for pid, rec in (state.get("pending") or {}).items():
+        exp = parse_ts(rec.get("expires_at")) if isinstance(rec, dict) else None
+        if exp is not None and exp <= now:
+            expired[pid] = rec
+        else:
+            live[pid] = rec
+    return live, expired
+
+
+def purge_expired(state):
+    """Move expired pending reservations into history. Returns list of purged ids."""
+    _live, expired = split_pending(state)
+    ts = now_utc()
+    for pid, rec in expired.items():
+        state["pending"].pop(pid, None)
+        state["history"].append({
+            "id": pid,
+            "branch": rec.get("branch"),
+            "tasks": rec.get("tasks") or [],
+            "reserved_at": rec.get("reserved_at"),
+            "released_at": ts,
+            "reason": "expired",
+        })
+    return sorted(expired)
 
 
 # ---------- core validation ----------
 
-def validate_batches(state, batches, extra_hq_ex=None, extra_conv=None):
+def validate_batches(state, batches, extra_hq_ex=None, extra_conv=None, claim_ids=()):
+    """claim_ids: pending reservation ids that this call is converting (lock of the same id)."""
     hq_ex = norm_list(state["hq_exclusive_files"] + (extra_hq_ex or []))
     conv_reg = norm_list(state["convergent_files"] + (extra_conv or []))
     conflicts = []
 
     normed = [normalize_batch(b) for b in batches]
     active_locks = state.get("locks") or {}
+    live_pending, _expired = split_pending(state)
+    live_pending = {k: v for k, v in live_pending.items() if k not in set(claim_ids)}
 
     # Track IDs
     seen_ids = set()
@@ -352,6 +448,8 @@ def validate_batches(state, batches, extra_hq_ex=None, extra_conv=None):
         seen_ids.add(bid)
         if bid in active_locks:
             conflicts.append({"type": "duplicate_id", "id": bid, "detail": "与已存在活跃锁 ID 冲突"})
+        if bid in live_pending:
+            conflicts.append({"type": "duplicate_id", "id": bid, "detail": "与未过期的预留包 ID 冲突（可直接重发该包，或先 unlock --reason cancel）"})
 
     # Check HQ exclusive files & undeclared convergent files
     for b in normed:
@@ -386,6 +484,13 @@ def validate_batches(state, batches, extra_hq_ex=None, extra_conv=None):
             norm_list(lrec.get("writes") or []),
             norm_list(lrec.get("convergent") or []),
         ))
+    for pid, prec in live_pending.items():
+        entries.append((
+            pid,
+            "pending",
+            norm_list(prec.get("writes") or []),
+            norm_list(prec.get("convergent") or []),
+        ))
     for b in normed:
         entries.append((b["id"], "planned", b["writes"], b["convergent"]))
 
@@ -409,7 +514,7 @@ def validate_batches(state, batches, extra_hq_ex=None, extra_conv=None):
         p1_list = w1 + c1
         for j in range(i + 1, n):
             id2, src2, w2, c2 = entries[j]
-            if src1 == "active" and src2 == "active":
+            if src1 != "planned" and src2 != "planned":
                 continue
             p2_list = w2 + c2
             hit = None
@@ -459,12 +564,17 @@ def cmd_check_plan(args):
     batches, ex, cv = load_plan(args.plan)
     normed, conflicts = validate_batches(st, batches, ex, cv)
     out = {"ok": not conflicts, "conflicts": conflicts, "batches": normed}
+    _live, expired = split_pending(st)
+    if expired:
+        out["expired_pending"] = sorted(expired)
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0 if not conflicts else 1
 
 
 def cmd_lock(args):
     st = load_state(args.file, allow_missing=True)
+    purged = purge_expired(st)
+    pend = (st.get("pending") or {}).get(args.id)
     batch = {
         "id": args.id,
         "writes": parse_csv(args.writes),
@@ -472,16 +582,41 @@ def cmd_lock(args):
         "tasks": parse_csv(args.tasks),
         "branch": args.branch,
         "note": args.note or "",
+        "model": args.model or "",
+        "effort": args.effort or "",
+        "executor": args.executor or "",
     }
-    normed, conflicts = validate_batches(st, [batch])
+    if pend:
+        # Converting a reservation: anything the card left out is inherited from the pack.
+        if not batch["writes"] and not batch["convergent"]:
+            batch["writes"] = pend.get("writes") or []
+            batch["convergent"] = pend.get("convergent") or []
+        if not batch["tasks"]:
+            batch["tasks"] = pend.get("tasks") or []
+        if args.branch is None:
+            batch["branch"] = pend.get("branch") or "main"
+        for k in ("title", "tier", "model", "effort", "est_min", "executor", "pack_id"):
+            if not batch.get(k) and pend.get(k) not in (None, ""):
+                batch[k] = pend[k]
+        if not batch["note"]:
+            batch["note"] = pend.get("note") or ""
+    if batch["branch"] is None:
+        batch["branch"] = "main"
+    normed, conflicts = validate_batches(st, [batch], claim_ids=(args.id,) if pend else ())
     if conflicts:
         print(json.dumps({"ok": False, "conflicts": conflicts}, ensure_ascii=False, indent=2))
         return 1
     rec = dict(normed[0])
     rec["locked_at"] = now_utc()
+    if pend:
+        rec["reserved_at"] = pend.get("reserved_at")
+        st["pending"].pop(args.id, None)
     st["locks"][rec["id"]] = rec
     save_state(args.file, st)
-    print(json.dumps({"ok": True, "lock": rec}, ensure_ascii=False, indent=2))
+    out = {"ok": True, "lock": rec, "from_pending": bool(pend)}
+    if purged:
+        out["expired_pending"] = purged
+    print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -542,17 +677,24 @@ def cmd_audit(args):
 def cmd_unlock(args):
     st = load_state(args.file, allow_missing=False)
     lrec = st["locks"].pop(args.id, None)
+    state_kind = "active"
+    if not lrec:
+        lrec = (st.get("pending") or {}).pop(args.id, None)
+        state_kind = "pending"
     if not lrec:
         print(json.dumps({"ok": False, "error": "lock_not_found", "id": args.id}, ensure_ascii=False, indent=2))
         return 1
     rel = {
         "id": args.id,
+        "state": state_kind,
         "branch": lrec.get("branch"),
         "tasks": lrec.get("tasks") or [],
         "locked_at": lrec.get("locked_at"),
         "released_at": now_utc(),
         "reason": args.reason,
     }
+    if state_kind == "pending":
+        rel["reserved_at"] = lrec.get("reserved_at")
     st["history"].append(rel)
     save_state(args.file, st)
     print(json.dumps({"ok": True, "released": rel}, ensure_ascii=False, indent=2))
@@ -562,13 +704,14 @@ def cmd_unlock(args):
 def cmd_status(args):
     st = load_state(args.file, allow_missing=True)
     locks = st["locks"]
+    pending, expired = split_pending(st)
     conv_holders = {}
     for c in st["convergent_files"]:
         holder = None
-        for lid, lrec in locks.items():
+        for lid, lrec in list(locks.items()) + list(pending.items()):
             all_p = (lrec.get("convergent") or []) + (lrec.get("writes") or [])
             if any(patterns_overlap(p, c) for p in all_p):
-                holder = lid
+                holder = lid if lid in locks else "%s（预留）" % lid
                 break
         conv_holders[c] = holder
     if not args.markdown:
@@ -578,6 +721,9 @@ def cmd_status(args):
             "convergent_holders": conv_holders,
             "active_count": len(locks),
             "locks": locks,
+            "pending_count": len(pending),
+            "pending": pending,
+            "expired_pending": sorted(expired),
         }
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return 0
@@ -597,6 +743,24 @@ def cmd_status(args):
                 ", ".join(r.get("convergent") or []) or "none",
                 r.get("locked_at") or "-",
             ))
+    lines += ["", "### 预留未开工的包（共 %d 个）" % len(pending), ""]
+    if not pending:
+        lines.append("（无预留包）")
+    else:
+        lines.append("| 会话 ID | 任务 | 档位 | 执行模型 | 独占写界 | 预留到期 |")
+        lines.append("|---|---|---|---|---|---|")
+        for pid in sorted(pending):
+            r = pending[pid]
+            lines.append("| %s | %s | %s | %s | %s | %s |" % (
+                pid,
+                ", ".join(r.get("tasks") or []) or "-",
+                r.get("tier") or "-",
+                _model_text(r) or "-",
+                ", ".join((r.get("writes") or []) + (r.get("convergent") or [])) or "-",
+                r.get("expires_at") or "-",
+            ))
+    if expired:
+        lines += ["", "已过期、不再占用写界的预留：%s（下次写入锁表时移入 history）" % ", ".join(sorted(expired))]
     lines += ["", "### 公共收敛文件归属", ""]
     if not st["convergent_files"]:
         lines.append("（未登记公共收敛文件）")
@@ -609,47 +773,95 @@ def cmd_status(args):
     return 0
 
 
+def _model_text(b):
+    model = b.get("model") or ""
+    effort = b.get("effort") or ""
+    if model and effort:
+        return "%s / %s" % (model, effort)
+    return model or (("- / %s" % effort) if effort else "")
+
+
 def _format_single_card(b, ts):
-    return "\n".join([
+    lines = [
         "【HQ 开工报备】",
         "会话ID: %s" % b["id"],
         "包含任务: %s" % (", ".join(b["tasks"]) or "-"),
+    ]
+    if b.get("tier"):
+        lines.append("难度档位: %s" % b["tier"])
+    if _model_text(b):
+        lines.append("执行模型: %s" % _model_text(b))
+    lines += [
         "目标分支: %s" % b["branch"],
         "独占写界: %s" % (", ".join(b["writes"]) or "none"),
         "独占公共收敛文件: %s" % (", ".join(b["convergent"]) or "none"),
         "开工时间: %s" % ts,
-    ])
+    ]
+    return "\n".join(lines)
 
 
 def _format_combined_card(batches, ts):
     lines = ["【HQ 开工报备】（多批组合，开工时间 %s）" % ts]
     for b in batches:
-        lines.append("- 会话ID: %s | 任务: %s | 分支: %s | 独占写界: %s | 公共收敛文件: %s" % (
+        line = "- 会话ID: %s | 任务: %s | 分支: %s | 独占写界: %s | 公共收敛文件: %s" % (
             b["id"],
             ", ".join(b["tasks"]) or "-",
             b["branch"],
             ", ".join(b["writes"]) or "none",
             ", ".join(b["convergent"]) or "none",
-        ))
+        )
+        if _model_text(b):
+            line += " | 执行模型: %s" % _model_text(b)
+        lines.append(line)
     return "\n".join(lines)
 
 
 def cmd_render_cards(args):
+    if args.reserve and not args.file:
+        die("--reserve 需要同时指定 --file（锁表路径）", 2)
+    if args.ttl_h is not None and args.ttl_h <= 0:
+        die("--ttl-h 必须为正数", 2)
     st = load_state(args.file, allow_missing=True) if args.file else empty_state()
+    purged = purge_expired(st) if args.reserve else []
     batches, ex, cv = load_plan(args.plan)
     normed, conflicts = validate_batches(st, batches, ex, cv)
     if conflicts:
         print(json.dumps({"ok": False, "conflicts": conflicts}, ensure_ascii=False, indent=2))
         return 1
-    ts = now_utc()
+    now = now_dt()
+    ts = now.strftime(TS_FMT)
+    reserved = []
+    if args.reserve:
+        ttl_h = args.ttl_h if args.ttl_h is not None else DEFAULT_PENDING_TTL_H
+        pack_id = (args.pack_id or "").strip() or ("pack-" + now.strftime("%Y%m%d-%H%M%S"))
+        if not VALID_ID_RE.match(pack_id):
+            die("非法 pack id: %r" % pack_id, 2)
+        expires = (now + datetime.timedelta(hours=ttl_h)).strftime(TS_FMT)
+        for b in normed:
+            rec = dict(b)
+            rec.setdefault("pack_id", pack_id)
+            rec["reserved_at"] = ts
+            rec["expires_at"] = expires
+            st["pending"][b["id"]] = rec
+            reserved.append(b["id"])
+        save_state(args.file, st)
     cards = [{"id": b["id"], "card": _format_single_card(b, ts)} for b in normed]
     combined = _format_combined_card(normed, ts) if len(normed) >= 2 else None
     if not args.markdown:
-        print(json.dumps({"ok": True, "cards": cards, "combined_card": combined}, ensure_ascii=False, indent=2))
+        out = {"ok": True, "cards": cards, "combined_card": combined}
+        if args.reserve:
+            out["reserved"] = reserved
+            out["expires_at"] = st["pending"][reserved[0]]["expires_at"] if reserved else None
+        if purged:
+            out["expired_pending"] = purged
+        print(json.dumps(out, ensure_ascii=False, indent=2))
         return 0
     out = []
+    by_id = {b["id"]: b for b in normed}
     for c in cards:
-        out.append("#### %s 开工报备（单项版）\n```text\n%s\n```" % (c["id"], c["card"]))
+        title = by_id[c["id"]].get("title")
+        head = "%s · %s" % (c["id"], title) if title else c["id"]
+        out.append("#### %s 开工报备（单项版）\n```text\n%s\n```" % (head, c["card"]))
     if combined:
         out.append("#### 多批组合开工报备（一次复制全部）\n```text\n%s\n```" % combined)
     print("\n\n".join(out))
@@ -680,6 +892,20 @@ def _detect_cleanup(repo):
         if wt_count > 1:
             return "尚有 %d 个活跃 worktree 待清理" % (wt_count - 1)
     return "worktree 与临时分支已清理"
+
+
+def _executor_lines(args):
+    lines = []
+    if (args.executor or "").strip():
+        lines.append("执行端: %s" % args.executor.strip())
+    mt = _model_text({"model": (args.model or "").strip(), "effort": (args.effort or "").strip()})
+    if mt:
+        lines.append("执行模型: %s" % mt)
+    if args.minutes is not None:
+        if args.minutes < 0:
+            die("--minutes 不能为负数", 2)
+        lines.append("用时: %s 分钟" % (int(args.minutes) if args.minutes == int(args.minutes) else args.minutes))
+    return lines
 
 
 def cmd_render_report(args):
@@ -752,7 +978,7 @@ def cmd_render_report(args):
             "本地CI验证: %s" % ci,
             "清理状态: %s" % cleanup,
             "衍生/遗留风险: %s" % risks,
-        ])
+        ] + _executor_lines(args))
         if args.markdown:
             print("```text\n%s\n```" % card)
         else:
@@ -807,8 +1033,11 @@ def main(argv=None):
     s.add_argument("--writes", default="")
     s.add_argument("--convergent", default="")
     s.add_argument("--tasks", default="")
-    s.add_argument("--branch", default="main")
+    s.add_argument("--branch", default=None, help="目标分支（默认 main；转换预留包时继承包里的分支）")
     s.add_argument("--note", default="")
+    s.add_argument("--model", default="", help="执行端实际使用的模型")
+    s.add_argument("--effort", default="", help="执行端实际使用的思考深度")
+    s.add_argument("--executor", default="", help="执行端（claude-code、codex、gemini、kimi…）")
 
     s = sub.add_parser("audit", help="核验实际改动文件 100%% 落在声明写界内")
     s.add_argument("--file", required=True)
@@ -821,7 +1050,7 @@ def main(argv=None):
     s = sub.add_parser("unlock", help="释放活跃外部锁")
     s.add_argument("--file", required=True)
     s.add_argument("--id", required=True)
-    s.add_argument("--reason", default="done")
+    s.add_argument("--reason", default="done", help="done | partial | aborted | timeout | blocked | paused | cancel | manual")
 
     s = sub.add_parser("status", help="查看当前活跃锁与公共收敛文件归属")
     s.add_argument("--file", required=True)
@@ -829,7 +1058,10 @@ def main(argv=None):
 
     s = sub.add_parser("render-cards", help="校验计划后生成单项/组合【HQ 开工报备】文案")
     s.add_argument("--plan", required=True)
-    s.add_argument("--file", help="可选锁表路径，用于同时对照现有活跃锁")
+    s.add_argument("--file", help="可选锁表路径，用于同时对照现有活跃锁与预留包")
+    s.add_argument("--reserve", action="store_true", help="校验通过后把这批登记为预留（pending），防止下次打包重叠")
+    s.add_argument("--ttl-h", type=float, default=None, help="预留有效期（小时，默认 24）")
+    s.add_argument("--pack-id", default=None, help="本次打包 ID（默认 pack-<时间戳>）")
     s.add_argument("--markdown", action="store_true")
 
     s = sub.add_parser("render-report", help="生成标准【HQ 同步汇报卡片】或【HQ 释放锁报备】文案")
@@ -850,6 +1082,10 @@ def main(argv=None):
     s.add_argument("--reason", choices=["aborted", "timeout", "blocked", "paused"], default="paused", help="释放锁原因（kind=release）")
     s.add_argument("--remote-status", default="未推送", help="远端分支状态（kind=release）")
     s.add_argument("--note", default="", help="释放锁说明（kind=release）")
+    s.add_argument("--executor", default=None, help="执行端（claude-code、codex、gemini、kimi…，kind=sync 可选）")
+    s.add_argument("--model", default=None, help="执行端实际使用的模型（kind=sync 可选）")
+    s.add_argument("--effort", default=None, help="执行端实际使用的思考深度（kind=sync 可选）")
+    s.add_argument("--minutes", type=float, default=None, help="实际用时（分钟，kind=sync 可选）")
     s.add_argument("--markdown", action="store_true", help="输出带 text 围栏的可复制文案")
 
     args = ap.parse_args(argv)

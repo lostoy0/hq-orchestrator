@@ -20,6 +20,19 @@
 
 ---
 
+## v0.22.0（2026-12-12）
+
+### `/hq --pack` 升级为任意宿主可用的跨模型外部任务包（按难度推荐模型与思考深度、默认最多 5 个、预留锁）
+- **改动**：
+  - 协议：`skills/hq/references/federated-sessions.md` 新增第 0 节「跨模型外部任务包」：`/hq --pack [N] [--model <名|auto>] [--push branch|direct] [--sop lite|full] [目标]` 在任意宿主可用、不用先开 `--fed`；N 默认 `min(5, 零冲突可并行就绪数)`，活跃锁和预留包计入；每包按 `calibration.md` 选档，模型默认当前会话模型（`--model <名>` 统一指定、`--model auto` 逐包推荐可跨厂商），思考深度按档位并附跨厂商对照表，铁律 8 不因 N 或指定模型降档（弱于档位只标 ⚠）；输出包头 + 自包含启动提示词 + 单项开工报备 + 组合版，并落盘 `.hq/packs/<pack_id>/`；新增 `lite` 执行端 SOP（一个会话一个 worktree、推 `hq/<id>` 不直推目标分支、内联卡片模板手填，不要求执行端装 hq 或有子代理）；收口时外部执行端按辅助执行者标准审核，runs 记 `model: <执行端>:<模型>`。原第 1–5 节（`/hq --fed`）不变，卡片与接口速查补充新字段。
+  - 脚本：`skills/hq/scripts/federated-locks.py` 计划批次支持可选 `title/tier/model/effort/est_min/pack_id`（非法值退出码 2），开工报备卡片多出 `难度档位`、`执行模型` 两行（旧计划输出不变）；新增预留锁：`render-cards --reserve [--ttl-h] [--pack-id]` 写入 `pending`（默认 24 小时），未过期预留在 `check-plan`/`render-cards`/`lock` 中占用写界，同 ID `lock` 把预留转为活跃锁并继承写界与元数据，`unlock --reason cancel` 撤销，过期预留不再占用并在下次写锁表时移入 `history`；`lock` 新增 `--model/--effort/--executor`；`status` 分开显示预留包；`render-report` 新增 `--executor/--model/--effort/--minutes`（同步卡片可选三行）。旧锁表（无 `pending` 键）照常读取。
+  - `skills/hq/SKILL.md`：frontmatter 与「联邦多会话」一节改写 `--pack`/`--lock`/`--sync`/`--unlock` 行；第 1 步侦察在台账头部记 `host_model`；第 4 步第 5 条把 F 的适用条件扩展到本机槽位不够、需要分摊额度或用其他厂商模型（用户没发过 `--pack`/`--fed` 时只建议、不自动改走 F）；铁律 8 补一句适用于外部任务包。`brief-template.md`、`playbook-template.md`（`pending_ttl_h`、`push_policy` 说明）、`metrics-schema.md` 与 `metrics.py`（导出白名单放行 `pack_model:current|param|auto`）同步；`tests/test_federated_locks.py` 新增 5 个用例，`tests/test_metrics_scaleout.py` 补导出用例；`README.md`、`README.zh-CN.md` 新增「跨模型外部任务包」一节与命令表；`.claude/skills/` 同步。
+- **原因/假设**：本机内存和 CPU 限制了本地并行会话数，云端会话只能用自己的模型，单个模型额度有限。让任意模型当 HQ 时都能一键拉出一批带推荐档位的外部任务包，由用户转发给任意厂商的会话执行、再贴回卡片审核归并，可以把额度分摊到多个厂商、突破单机并发上限。预留锁解决“打包了但还没开工的包没上锁，下次打包重叠”的问题；`lite` SOP 让没装 hq、没有子代理的执行端也能按同一协议交付。
+- **验收指标**：外部任务包（`channel: "F"` 且 `flags` 含 `pack_model:*`）的一次通过率比同档 A/W 通道任务低不超过 15 个百分点（每组至少 5 个任务）；`/hq --sync` 审计出的越界（`scope_violation`）次数 = 0；因写界重叠被拒的 `lock` 次数 = 0。
+- **验收判定**：不适用：新增命令参数与锁表状态，按单测与真实外部任务包运行记录核对
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ## v0.21.0（2026-12-10）
 
 ### 新增 `/hq --report` 即时汇报命令、升级 `/hq --stop` 6 步安全刹车收口与 `render-report` 卡片生成

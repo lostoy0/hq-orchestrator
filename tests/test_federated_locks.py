@@ -283,6 +283,139 @@ class FederatedLocksTest(unittest.TestCase):
         self.run_json("unlock", "--file", self.lockfile, "--id", "NOPE", rc=1)
         self.run_json("audit", "--file", self.lockfile, "--id", "NOPE", "--files", "a.py", rc=1)
 
+    # ---------- v0.22.0: pack metadata & pending reservations ----------
+
+    def test_render_cards_pack_metadata(self):
+        self.run_json("init", "--file", self.lockfile)
+        plan = self.write_plan({"batches": [
+            {"id": "S1", "title": "接口鉴权", "tasks": ["T1"], "writes": ["apps/api/**"],
+             "tier": "t3", "model": "claude-opus-5-5", "effort": "Medium", "est_min": 45},
+            {"id": "S2", "tasks": ["T2"], "writes": ["apps/web/**"], "tier": "T1", "model": "gpt-6"},
+        ]})
+        d = self.run_json("render-cards", "--file", self.lockfile, "--plan", plan)
+        c1, c2 = d["cards"][0]["card"], d["cards"][1]["card"]
+        self.assertIn("难度档位: T3", c1)
+        self.assertIn("执行模型: claude-opus-5-5 / medium", c1)
+        self.assertIn("执行模型: gpt-6", c2)
+        self.assertIn("| 执行模型: claude-opus-5-5 / medium", d["combined_card"])
+        md = self.run_cli("render-cards", "--file", self.lockfile, "--plan", plan, "--markdown").stdout
+        self.assertIn("S1 · 接口鉴权 开工报备（单项版）", md)
+        # without --reserve nothing is written
+        st = self.run_json("status", "--file", self.lockfile)
+        self.assertEqual(st["pending_count"], 0)
+
+        # legacy plan without metadata renders the old card exactly (no new lines)
+        legacy = self.write_plan([{"id": "S3", "writes": ["docs/**"]}], "legacy.json")
+        card = self.run_json("render-cards", "--plan", legacy)["cards"][0]["card"]
+        self.assertNotIn("执行模型", card)
+        self.assertNotIn("难度档位", card)
+        self.assertEqual(len(card.splitlines()), 7)
+
+        # invalid metadata exits 2
+        for bad in ({"tier": "T9"}, {"effort": "turbo"}, {"est_min": -3}, {"est_min": "abc"}):
+            b = {"id": "S9", "writes": ["x/**"]}
+            b.update(bad)
+            self.run_cli("render-cards", "--plan", self.write_plan([b], "bad.json"), rc=2)
+
+    def test_reserve_blocks_overlap_and_lock_converts(self):
+        self.run_json("init", "--file", self.lockfile, "--convergent", "openapi/")
+        plan = self.write_plan([
+            {"id": "S1", "tasks": ["T1"], "branch": "dev", "writes": ["apps/api/**"], "convergent": ["openapi/"],
+             "tier": "T2", "model": "m1", "effort": "medium"},
+            {"id": "S2", "tasks": ["T2"], "writes": ["apps/web/**"]},
+        ])
+        self.run_cli("render-cards", "--plan", plan, "--reserve", rc=2)  # needs --file
+        d = self.run_json("render-cards", "--file", self.lockfile, "--plan", plan,
+                          "--reserve", "--pack-id", "pack-a", "--ttl-h", "2")
+        self.assertEqual(d["reserved"], ["S1", "S2"])
+        st = self.run_json("status", "--file", self.lockfile)
+        self.assertEqual(st["pending_count"], 2)
+        self.assertEqual(st["active_count"], 0)
+        self.assertEqual(st["pending"]["S1"]["pack_id"], "pack-a")
+        self.assertEqual(st["convergent_holders"]["openapi/"], "S1（预留）")
+        md = self.run_cli("status", "--file", self.lockfile, "--markdown").stdout
+        self.assertIn("预留未开工的包（共 2 个）", md)
+
+        # A new plan overlapping a reservation (or reusing its id) is rejected
+        overlap = self.write_plan([{"id": "S3", "writes": ["apps/api/x.py"]}], "o.json")
+        r = self.run_json("check-plan", "--file", self.lockfile, "--plan", overlap, rc=1)
+        self.assertEqual(r["conflicts"][0]["type"], "write_overlap")
+        self.assertEqual(r["conflicts"][0]["left"]["source"], "pending")
+        dup = self.write_plan([{"id": "S2", "writes": ["libs/**"]}], "dup.json")
+        self.run_json("check-plan", "--file", self.lockfile, "--plan", dup, rc=1)
+        # A different session cannot lock a reserved scope either
+        self.run_json("lock", "--file", self.lockfile, "--id", "S9", "--writes", "apps/web/a.ts", rc=1)
+
+        # Pasting S1's card converts its reservation, inheriting scope and metadata
+        lk = self.run_json("lock", "--file", self.lockfile, "--id", "S1",
+                           "--model", "gpt-6", "--executor", "codex")
+        self.assertTrue(lk["from_pending"])
+        self.assertEqual(lk["lock"]["writes"], ["apps/api/**"])
+        self.assertEqual(lk["lock"]["convergent"], ["openapi/"])
+        self.assertEqual(lk["lock"]["branch"], "dev")
+        self.assertEqual(lk["lock"]["model"], "gpt-6")
+        self.assertEqual(lk["lock"]["effort"], "medium")
+        self.assertEqual(lk["lock"]["executor"], "codex")
+        self.assertEqual(lk["lock"]["tier"], "T2")
+        st = self.run_json("status", "--file", self.lockfile)
+        self.assertEqual(st["active_count"], 1)
+        self.assertEqual(st["pending_count"], 1)
+
+        # Cancel the other reservation
+        rel = self.run_json("unlock", "--file", self.lockfile, "--id", "S2", "--reason", "cancel")
+        self.assertEqual(rel["released"]["state"], "pending")
+        self.assertEqual(rel["released"]["reason"], "cancel")
+        self.assertEqual(self.run_json("status", "--file", self.lockfile)["pending_count"], 0)
+        # Its scope is now free
+        self.run_json("lock", "--file", self.lockfile, "--id", "S9", "--writes", "apps/web/a.ts")
+
+    def test_expired_reservation_is_ignored_and_purged(self):
+        self.run_json("init", "--file", self.lockfile)
+        with open(self.lockfile, encoding="utf-8") as fh:
+            st = json.load(fh)
+        st["pending"] = {"OLD": {"id": "OLD", "writes": ["apps/api/**"], "convergent": [], "tasks": ["T1"],
+                                 "branch": "main", "reserved_at": "2020-01-01T00:00:00Z",
+                                 "expires_at": "2020-01-02T00:00:00Z"}}
+        with open(self.lockfile, "w", encoding="utf-8") as fh:
+            json.dump(st, fh)
+        plan = self.write_plan([{"id": "S1", "writes": ["apps/api/**"]}])
+        r = self.run_json("check-plan", "--file", self.lockfile, "--plan", plan)
+        self.assertEqual(r["expired_pending"], ["OLD"])
+        s = self.run_json("status", "--file", self.lockfile)
+        self.assertEqual(s["pending_count"], 0)
+        self.assertEqual(s["expired_pending"], ["OLD"])
+        lk = self.run_json("lock", "--file", self.lockfile, "--id", "S1", "--writes", "apps/api/**")
+        self.assertEqual(lk["expired_pending"], ["OLD"])
+        with open(self.lockfile, encoding="utf-8") as fh:
+            st = json.load(fh)
+        self.assertNotIn("OLD", st["pending"])
+        self.assertEqual(st["history"][-1]["reason"], "expired")
+
+    def test_old_lockfile_without_pending_key_still_works(self):
+        os.makedirs(os.path.dirname(self.lockfile), exist_ok=True)
+        with open(self.lockfile, "w", encoding="utf-8") as fh:
+            json.dump({"version": 1, "hq_exclusive_files": [".hq/LEDGER.md"], "convergent_files": [],
+                       "locks": {"S1": {"id": "S1", "writes": ["a/**"], "convergent": [], "tasks": [],
+                                        "branch": "main", "locked_at": "2026-12-01T00:00:00Z"}},
+                       "history": []}, fh)
+        plan = self.write_plan([{"id": "S2", "writes": ["b/**"]}])
+        self.run_json("render-cards", "--file", self.lockfile, "--plan", plan, "--reserve")
+        st = self.run_json("status", "--file", self.lockfile)
+        self.assertEqual(st["active_count"], 1)
+        self.assertEqual(st["pending_count"], 1)
+
+    def test_render_report_executor_fields(self):
+        base = ["render-report", "--kind", "sync", "--id", "S1", "--tasks", "T1"]
+        old = self.run_json(*base)["card"]
+        self.assertNotIn("执行端", old)
+        self.assertEqual(len(old.splitlines()), 11)
+        card = self.run_json(*base, "--executor", "codex", "--model", "gpt-6",
+                             "--effort", "high", "--minutes", "38")["card"]
+        self.assertIn("执行端: codex", card)
+        self.assertIn("执行模型: gpt-6 / high", card)
+        self.assertIn("用时: 38 分钟", card)
+        self.run_cli(*base, "--minutes", "-1", rc=2)
+
 
 if __name__ == "__main__":
     unittest.main()

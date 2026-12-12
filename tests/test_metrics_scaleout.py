@@ -303,7 +303,8 @@ class AnonPrivacy(Base):  # majors 7, 8; acceptance 2
         S = "SECRET"
         t = {"type": "task", "run_id": "r", "task_id": "t1", "tier": "T2", "attempts": 1, "review_outcome": "pass",
              "flags": ["billing:SECRET", "effort_env:SECRET", "assist_unavailable:SECRET", "SECRET", "bias:+1(tier)",
-                       "billing:deepseek", "effort_env:max", ["SECRET"], {"SECRET": 1}],
+                       "billing:deepseek", "effort_env:max", "pack_model:auto", "pack_model:SECRET",
+                       ["SECRET"], {"SECRET": 1}],
              "notes": "billing:SECRET2 effort_env:SECRET3 assist_unavailable:SECRET4 not rate_limited_at_all",
              "kind": [S], "risk": {S: S}, "host": [S], "channel": {"a": S}, "verify_level": [S], "plan_tier": {S: 1},
              "review_outcome_x": S, "model": "x " + S, "effort": S, "assist": [S],
@@ -324,7 +325,8 @@ class AnonPrivacy(Base):  # majors 7, 8; acceptance 2
         out = json.loads(p.stdout)
         task = next(x for x in out["records"] if x["type"] == "task")
         self.assertEqual(task["flags"], ["billing:other", "effort_env:other", "assist_unavailable:other",
-                                         "bias:+1(tier)", "billing:deepseek", "effort_env:max"])
+                                         "bias:+1(tier)", "billing:deepseek", "effort_env:max",
+                                         "pack_model:auto", "pack_model:other"])
         self.assertEqual((task["kind"], task["task_type"], task["effort"]), ("other", "other", "other"))
         run_rec = next(x for x in out["records"] if x["type"] == "run")
         self.assertEqual(run_rec["plugin_version"], "0.1.0")
