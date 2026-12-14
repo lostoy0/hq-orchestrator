@@ -205,7 +205,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 - **分片任务**（同一种工作单元做很多遍：页面巡检、路由回归、批量改文件、跑用例）：按工作量算片数，不按模块数（`scripts/scale.py shards --limit <上限>`，上限取 `remote_concurrency`、`max_subtasks`、宿主 concurrency_limit 中最小的，本地通道再受第 5 步槽位限制；单元耗时拿不准先跑小样本）；输出 `needed_limit` 大于上限时，按停止条件 2 请用户提高 `remote_concurrency`/`max_subtasks`，附两种上限下的预计用时，同时先按现有上限派发；用户提高后，用 `straggler` 的 `replan` 或让各片交 PARTIAL 后把剩余区间按新上限再拆；切分按单元清单均匀切；各片共用的工具先派前置会话改好，跨片共享文件指定唯一归属，其他片只登记不改。规则见 `references/scale-out.md` 第 1–3 节。派发前一两句话告诉用户总工作量、片数、每片和整批预计用时、为什么是这个片数。
 - **难度单一**：每个任务内部难度要一致，不要把“机械改名”和“找根因”塞进同一个任务，否则档位要么浪费要么不够，后面还得调档。
 - **文件归属**：并行任务不能改同一个文件。共享接口、类型、配置先单独拆成前置任务。
-- 每个任务记录：id、标题、依赖、归属文件、验收标准、验证级别和命令、重任务还是轻任务、预计时长。
+- 每个任务记录：id、标题、依赖、归属文件、验收标准、验证级别和命令、重任务还是轻任务、预计时长。防御“开放输入语言”（格式、命令、URL、权限路径等）的任务，验收标准须含白名单/结构性设计、生成语料上的召回率与误杀率阈值和明确的不支持范围。
 - 调研类任务（只读）优先派出去，它们的结论决定后面怎么拆。
 - **围绕外部里程碑排**：要等账号开通、真机到位、客户资料这类外部条件的任务（计划清单里的 `ready_after` 里程碑和 `needs_human`），不要假设一开始就都齐了。先排不依赖它们的任务；把“请用户/客户准备 X”尽早列进第一次汇报的“需要你处理”，让等待和开发并行；里程碑没就绪时，依赖它的任务标 `BLOCKED`（备注写在等哪个里程碑），其余照常推进。
 - 计划写进台账后，作为通知发给用户（任务表、档位、位置、并发、预计用时和消耗；有缺口时附“能力缺口与需要你授权的事项”，格式见 `blockers.md` 第 5 节），**不等确认**，直接进入派发（PLAYBOOK 设了 `autonomy: confirm-plan` 时才等）。
@@ -274,7 +274,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 - **分诊**：
   - 范围内的小衍生任务：子会话直接做，不用汇报。
   - 超出范围或分量大的：子会话不做（防漂移）；主会话评估难度后另行派发，能并行就立即派。
-  - **卡住**（同一问题失败 ≥2 次，或用时超过预计 2 倍）：子会话先写交接说明（做到哪、试过什么、分支），主会话用高一档的模型新开子会话，从这个分支接着做（高一档与当前档配置相同或已是 T4 时，按 `calibration.md` 规则 5“升档无效”处理）。分片任务只是因为工作量大而慢的不算卡住：按 `references/scale-out.md` 第 4 节的 `straggler` 结果再拆（交 PARTIAL 后剩余区间拆给新会话），不升档。
+  - **卡住**（同一问题失败 ≥2 次，或用时超过预计 2 倍）：子会话先写交接说明（做到哪、试过什么、分支），主会话用高一档的模型新开子会话，从这个分支接着做（高一档与当前档配置相同或已是 T4 时，按 `calibration.md` 规则 5“升档无效”处理）。**连续 2 轮冷审 FAIL 且新问题同类或落在上一轮新增规则的边界上**：不升档、不在原会话续修，按规则 5“发散型返工”换新会话做根因设计复审，用户签字后再实现；同模块连续 2 包只剩 Low 时不再开新包，Low 进模块待办、每波至多处理一次。分片任务只是因为工作量大而慢的不算卡住：按 `references/scale-out.md` 第 4 节的 `straggler` 结果再拆（交 PARTIAL 后剩余区间拆给新会话），不升档。
   - **不做降档交接**：交接丢上下文，重新熟悉项目的开销大于降档省下的钱。
   - **建议用户手动调档**：只在换会话代价太高、子会话又确实卡住时用。一次给出明确建议（打开哪个会话，切到什么模型），并注明运行中的会话能不能改思考深度取决于界面是否提供这个选项。话术见宿主文档。
 - 每次升档、交接、衍生任务、检查点都记进台账，并计入第 9 步的 task 记录。
@@ -312,13 +312,13 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 ## 第 9 步：记录数据与小结
 
-- **每个任务结束时**往 `.hq/runs/<run_id>.jsonl` 追加一行 `type:"task"`，审核、集成、修复任务也各写一条；**每批收尾必须**追加一行 `type:"run"`（报告会单列缺 run 行的批次）。只用手头已有的信息，**不为记录数据额外派子会话**。字段定义以 `references/metrics-schema.md` 为准，主会话直接追加；写完运行一次 `scripts/metrics.py` 确认损坏行数为 0、关键字段（tier、model、effort、kind、verify_level、verify_evidence、issues、review_outcome）覆盖率不低于 50%（低于时报告写“数据不足”、不出相关信号）。要点：
+- **每个任务结束时**往 `.hq/runs/<run_id>.jsonl` 追加一行 `type:"task"`，审核、集成、修复任务也各写一条；**每批收尾必须**追加一行 `type:"run"`（报告会单列缺 run 行的批次）。只用手头已有的信息，**不为记录数据额外派子会话**。字段定义以 `references/metrics-schema.md` 为准，主会话直接追加；写完运行 `scripts/metrics.py .hq/runs --check-run <run_id>`，非零退出（枚举越界、未知键、缺 run 行、tasks 与 task 行数不符、severity_max 与独立审核 major 不一致等）就按列出的问题改正后重跑；插件版本由它写进 run 行，关键字段覆盖率低于 50% 时它会提醒。要点：
   - task：run_id、task_id、host、kind、risk、tier_score、tier、plan_tier（按计划执行时）、model、effort、channel、est_min、actual_min、tokens、cost_usd、attempts、tier_changes、handoffs、derived_tasks、checkpoints、user_manual_adjust、scope_violation、drift、verify_level、verify_evidence、verify_pass、issues{review, integration, user, severity_max}、review_outcome、user_corrections。
-  - run：host、wall_min、critical_path_min、tasks、max_concurrency、throttle_events、autonomy_stops、decisions、integration_pass、plugin_version_at_start（开始时生效的版本，开始时填）、plugin_version（运行产出的版本，收尾时填；没改插件就与前者相同）、capability_gaps（每个能力缺口一项，见 `blockers.md` 第 6 节）。审核任务另记可选 `found_issues[{severity, origin_task_id}]`；有待修项时记 `followups[{desc, fixed_in}]`，修好后回填 `fixed_in`。
+  - run：host、wall_min、critical_path_min、tasks、max_concurrency、throttle_events、autonomy_stops、decisions、integration_pass、plugin_version_at_start、plugin_version（`--check-run` 按已安装版本补写；本次升了插件版本时手填新版本）、capability_gaps（每个能力缺口一项，见 `blockers.md` 第 6 节）。审核任务另记可选 `found_issues[{severity, origin_task_id}]`；有待修项时记 `followups[{desc, fixed_in}]`，修好后回填 `fixed_in`。
   - 用量：用 worker_usage 读取（具体见宿主文档）。`cost_usd` 是主要成本指标；`tokens` = input + output + cache_write，不含 cache_read（口径见 schema“用量口径”）。分不出缓存读取时 tokens 填 `null`、原值记进 notes。拿不到就填 `null`，不要猜。降级模式的 channel 记 `main`。
   - 跨厂商：用到非宿主自带的模型时，model 写成 `<cli>:<模型名>`。
-  - 规则标记（`bias:+1(…)`、`downgrade:user_allowed(-N)`、`rate_limited`、`assist_unavailable:<原因>`、`billing:<计费方>`、`effort_env:<值>`、`tier:not-applied`）一律写进 task 的 `flags` 数组，不再只写在 notes 里，`metrics.py` 按标记分组对比。
-  - 选档与审核：task 另记 `score`（5 维打分原始值 `{scope,ambiguity,context,risk,verify}`）、`independent_review`（触发独立审核时 `{ran,trigger,findings,major}`，trigger 取 `high|tier|lines|assist_lines|other`）、`review_wait_min`（交付到开始审核的分钟数，不计入 actual_min）；拿不到写 null。
+  - 规则标记（`bias:+1(…)`、`downgrade:user_allowed(-N)`、`rate_limited`、`assist_unavailable:<原因>`、`billing:<计费方>`、`effort_env:<值>`、`tier:not-applied`）一律写进 task 的 `flags` 数组，`metrics.py` 按标记分组对比。
+  - 选档与审核：task 另记 `score`（5 维打分原始值 `{scope,ambiguity,context,risk,verify}`）、`independent_review`（触发独立审核时 `{ran,trigger,findings,major}`，trigger 取 `high|tier|lines|assist_lines|other`）、`review_wait_min`（交付到开始审核的分钟数，不计入 actual_min）、`review_rounds`（冷审轮数）和 `severity_by_round`（如 `M2L5>M1L4`）；拿不到写 null。
   - 分片任务：task 另记 `shard_group`、`task_type`、`units_planned`/`units_actual`、`unit_min_est`、`overhead_min`、`resplit`、`test_scope`、`test_min`、`rework_rounds`；每组合入记一条 `type:"merge"`；run 记录写 `concurrency_limit`、`target_shard_min`、`reserved_slots`、`max_overhead_ratio`。
   - 辅助执行者：task 记录写 `assist: <profile>`（主宿主自己做的写 null），model 写成 `<profile>:<模型名>`；辅助失败被主宿主接手时，这条 task 的 `handoffs` 加 1、`tier_changes` 记一次，`assist` 仍写原来的 profile。
 - 本地运行时，同时追加一份到 `~/.claude/hq/runs/`（非 Claude Code 宿主也用这个目录，便于统一复盘），用于跨项目累积。

@@ -431,7 +431,8 @@ class FederatedLocksTest(unittest.TestCase):
             self.assertEqual(p["warnings"], [])
             for must in ("【HQ 同步汇报卡片】", "【HQ 释放锁报备】", "git switch -c hq/%s" % sid,
                          "git worktree add ../shop-wt-%s -b hq/%s" % (sid, sid), "date -u", "blocked",
-                         "git push origin hq/%s" % sid, "会话ID: %s" % sid, "执行模型: <你的模型名>"):
+                         "git push origin HEAD:hq/%s" % sid, "HQ-Task: hq/%s" % sid,
+                         "会话ID: %s" % sid, "执行模型: <你的模型名>"):
                 self.assertIn(must, text, (sid, must))
             self.assertNotIn(p["recommend"]["model"], text)
         # 禁止修改：HQ 独占文件 + 其他批次的写界，不含自己的
@@ -497,6 +498,46 @@ class FederatedLocksTest(unittest.TestCase):
         self.run_cli("render-prompt", "--plan", nob, rc=2)
         self.run_cli("render-prompt", "--plan", nob, "--repo", "r", "--base-sha", "not-a-sha", rc=2)
         self.run_cli("render-prompt", "--plan", self._prompt_plan(), "--id", "S7", rc=1)
+
+    def _load_module(self):
+        mod = __import__("importlib").util
+        spec = mod.spec_from_file_location("fl", SCRIPT); fl = mod.module_from_spec(spec); spec.loader.exec_module(fl)
+        return fl
+
+    def test_render_prompt_push_target_equals_task_branch(self):
+        # branch == hq/<id>：只推这个分支，不能同时出现“不要推送到 hq/<id>”（pack-20261214-w24 7/10 漏推）
+        out = self.run_json("render-prompt", "--plan", self._prompt_plan(), "--id", "S1")
+        plan = self.write_plan({"repo": "git@github.com:acme/shop.git", "base_sha": "0123456789abcdef0123456789abcdef01234567",
+                                "batches": [{"id": "S1", "writes": ["apps/api/**"], "branch": "hq/S1",
+                                             "brief": "S1.brief.md"}]}, "same.json")
+        s1 = self.run_json("render-prompt", "--plan", plan)["prompts"][0]["prompt"]
+        push = [l for l in s1.splitlines() if l.startswith("- 推送：")][0]
+        self.assertIn("`git push origin HEAD:hq/S1`", push)
+        self.assertIn("git fetch origin hq/S1 && git rebase FETCH_HEAD", push)
+        self.assertIn("只推 hq/S1，不要推送到 main 或任何默认分支", push)
+        self.assertNotIn("不要推送到 hq/S1", s1)
+        self.assertNotIn("不要推送到 **hq/S1", s1)
+        self.assertIn("HQ-Task: hq/S1", s1)
+        self.assertNotIn("提交信息以 `[", s1)
+        self.assertEqual(self._load_module().push_contradictions(s1), [])
+        # target != branch：推 HEAD:hq/<id>，禁止推目标分支
+        s1 = out["prompts"][0]["prompt"]
+        push = [l for l in s1.splitlines() if l.startswith("- 推送：")][0]
+        self.assertIn("git rebase origin/main`，然后 `git push origin HEAD:hq/S1`", push)
+        self.assertIn("**不要推送到 main**", push)
+        self.assertEqual(self._load_module().push_contradictions(s1), [])
+
+    def test_render_prompt_self_check_rejects_push_contradiction(self):
+        fl = self._load_module()
+        old = "- 推送：`git fetch origin && git rebase origin/hq/S1`，然后 `git push origin hq/S1`。**不要推送到 hq/S1**，禁止强推。"
+        self.assertEqual(fl.push_contradictions(old), ["hq/S1"])
+        self.assertEqual(fl.push_contradictions("`git push origin HEAD:hq/S1`。只推 hq/S1，不要推送到 main"), [])
+        self.assertEqual(fl.push_contradictions("推送到 hq/x。禁止推送到 `hq/x`"), ["hq/x"])
+        # 任务说明里写了与模板相反的推送指令：render-prompt 报错退出（4），不输出提示词
+        plan = self._prompt_plan("## 目标\n改 api。\n\n## 注意\n不要推送到 hq/S1。\n")
+        r = self.run_cli("render-prompt", "--plan", plan, rc=4)
+        self.assertIn("hq/S1", r.stderr)
+        self.assertEqual(r.stdout, "")
 
     def test_render_report_executor_fields(self):
         base = ["render-report", "--kind", "sync", "--id", "S1", "--tasks", "T1"]

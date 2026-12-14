@@ -62,6 +62,8 @@
 | resplit / resplit_from | 布尔 / 字符串（可选） | 本片是否被再拆；由哪片拆出来 | 再拆时 |
 | test_scope / test_min | `related`/`full`、数字（可选） | 子会话的测试范围（关联 / 全量）和测试耗时 | 交付后 |
 | rework_rounds | 整数（可选） | 返工轮数（修复后复测、同一问题反复出现、被退回） | 交付后 |
+| review_rounds | 整数 ≥ 0（可选，v0.24.6 起） | 冷审轮数：独立/冷审查一共审了几轮（第一次审核算第 1 轮，每次修复后再审加 1）。≥ 2 计入返工率；拿不到写 null，不要只在 notes 里写“第 N 轮” | 每轮审核后更新 |
+| severity_by_round | 字符串（可选，v0.24.6 起） | 每轮冷审发现的问题按严重度计数，旧轮在前、轮间用 `>`：`M2L5>M1L4` 是第 1 轮 2 个 Medium、5 个 Low，第 2 轮 1 个 Medium、4 个 Low。`C`/`H`/`M`/`L` = Critical/High/Medium/Low，没有问题的轮写 `0`。轮数应等于 `review_rounds`；只写了这个字段时按它的轮数算 `review_rounds`。用于“严重度不降”信号 | 每轮审核后追加 |
 | flags | 字符串数组（可选，v0.11.0 起） | 规则标记，用于按规则分组复盘：`bias:+1(tier)`、`bias:+1(effort)`（规则 9 上调）、`downgrade:user_allowed(-N)`（规则 11 授权降档）、`rate_limited`、`assist_unavailable:<原因>`、`assist_auto_models`、`billing:<计费方>`、`effort_env:<值>`、`tier:not-applied`、`escalation:noop`（高一档与当前档配置相同，升档无效，v0.12.0 起）、`pack_model:current|param|auto`（`/hq --pack` 外部任务包的模型来源：当前会话模型 / 命令参数指定 / 按映射自动推荐，v0.22.0 起）。旧数据写在 notes 里的同样识别（`bias:+1(cost_low)` 视为 `bias:+1(tier)`） | 发生时追加 |
 | score | `{scope,ambiguity,context,risk,verify}`（可选，v0.12.0 起） | 难度评估 5 维打分（`calibration.md` “5 维打分”表），每项整数 0–2。用来检验哪一维打偏了；拿不到的维度写 null | 难度评估时 |
 | independent_review | `{ran,trigger,findings,major}`（可选，v0.12.0 起） | 独立审核：`ran` 布尔（本任务是否实际做了独立审核；触发了但没做写 false）；`trigger` 取 `high`（high 级）/`tier`（T3 及以上）/`lines`（改动超过约 300 行）/`assist_lines`（辅助执行者产出超过约 150 行）/`other`；`findings` 审核发现的问题数，`major` 其中 major 数（整数）。没触发独立审核的任务省略整个字段 | 审核时 |
@@ -96,7 +98,7 @@
 | decisions | 整数 | 主会话自行做出的重要决定数 |
 | integration_pass | 布尔 | 最终合并验证是否通过 |
 | plugin_version_at_start | 字符串（v0.3.3 起） | 运行开始时生效的 hq 插件版本（本次运行按哪个版本的规则执行）。开始时填 |
-| plugin_version | 字符串 | 运行**产出**的 hq 插件版本：本次运行改了插件自身并升了版本时写新版本，否则与 `plugin_version_at_start` 相同。收尾时填。旧记录只有这一个字段，含义是运行时生效的版本 |
+| plugin_version | 字符串 | 运行**产出**的 hq 插件版本：本次运行改了插件自身并升了版本时写新版本，否则与 `plugin_version_at_start` 相同。收尾时填。旧记录只有这一个字段，含义是运行时生效的版本。v0.24.6 起两个版本字段缺失或写成 `unknown` 时，`--check-run` 按已安装版本写入 |
 | standing_seq | 整数（可选） | 常驻模式下本会话的第几批；非常驻不写 |
 | from_recommendation | 布尔（可选） | 常驻模式：本批是否来自上一批的推荐（用户回复“按推荐”或自动继续） |
 | recommended_next | 整数（可选） | 常驻模式：本批结束时推荐了几条下一批任务；完工声明时为 0 |
@@ -141,14 +143,15 @@
 
 ## 汇总口径（metrics.py）
 
-`metrics.py` 只读取和汇总，不写入、不校验字段；记录由主会话直接追加。写完可以运行一次 `metrics.py .hq/runs` 确认能读、`损坏行数` 为 0。
+`metrics.py` 只读取和汇总、不校验字段；记录由主会话直接追加。唯一的例外是 `--check-run`（见下方“记录检查”）：它校验一个 run 的记录，并把缺失的插件版本写进 run 行。每批写完运行一次 `metrics.py .hq/runs --check-run <run_id>`。
 
 缺失/null 的布尔按“否”、计数按 0 处理，分母为全部任务（一次通过率除外，见下）；均值、中位数、比值只统计有有效数值的记录；分母为 0 时显示 `-`。
 
 报告各节与字段的对应：
 - **一次通过率的分母**（v0.11.2 起）：只算有有效 `review_outcome` 的任务（JSON `reviewed_n`）；一次通过 = `attempts`=1 且 `review_outcome` 为 pass/pass_with_fixes，`first_pass_rate` = `first_pass_k` ÷ `reviewed_n`。没有 `review_outcome` 的任务不再算作未通过，单列为“未审核”（`unreviewed_n`）；其中 `verify_pass` 为 `true`、`attempts` 是 ≤ 1 的数字的另列“已验证未审核”（`verified_unreviewed_n`；`attempts` 缺失不算）。适用于 3a–3d、3e、3f、3h、3i 所有一次通过率，各表“备注”写“未审核 N 条”，3a–3d 另有“未审核”“已验证未审核”两列；全组都未审核时一次通过率写“未审核”（JSON 为 null）。95% 区间、“一次通过率 < 60%”信号（要求 `reviewed_n` ≥ 3，信号 `n` = `reviewed_n`）、规则 9/11 标记信号（`reviewed_n` ≥ 5 / ≥ 3）和 `--check-changelog` 里 `first_pass_rate` 的样本量都按 `reviewed_n`。依据：opc-forge 复盘（2026-11-26）审核覆盖率约 22%，未审核任务被算成未通过，所有档位都报“一次通过率 < 60%”。
 - 总览的“有 task 行但没有 run 行的 run”（v0.11.2 起，JSON `overview.runs_without_run_record`）：有 task 记录、却没有 `type:"run"` 记录的 run 单独列出，提示这些批次收尾时漏写了 run 行。
-- 质量门槛：漂移率（`drift` 或 `scope_violation`）、验证到位率（有 `verify_evidence` 且 `verify_pass` 为 `true`；`"partial"` 不算到位，单列“partial 数”，JSON `verify_partial`）、各环节问题/任务（`issues`；integration 另加审核任务 `found_issues` 归到来源任务的问题）、major 数（`severity_max` 为 major，或被归因了 major 问题）、返工率（`review_outcome` 为 rework/failed）、合并通过率（run 的 `integration_pass`）。
+- 质量门槛：漂移率（`drift` 或 `scope_violation`）、验证到位率（有 `verify_evidence` 且 `verify_pass` 为 `true`；`"partial"` 不算到位，单列“partial 数”，JSON `verify_partial`）、各环节问题/任务（`issues`；integration 另加审核任务 `found_issues` 归到来源任务的问题）、major 数（`severity_max` 为 major，或被归因了 major 问题）、返工率（`review_outcome` 为 rework/failed，或 v0.24.6 起 `review_rounds` ≥ 2；按 3f、3g、3h 分组的返工率口径相同）、合并通过率（run 的 `integration_pass`）。
+  - **≥3 轮任务数**（v0.24.6 起，数据里有 `review_rounds` 或 `severity_by_round` 时才出这一列，旧数据的报告不变）：冷审 3 轮及以上的任务数（JSON `multi_round_n`）。表下注明已审任务的 `review_rounds` 覆盖率（JSON `review_rounds_coverage` = 有 `review_rounds` 的已审任务 ÷ `reviewed_n`，`review_rounds_n` 是分子）。依据：x-argus 复盘（2026-12-14）返工率 2.1%（2/96），原始行却有 21/96 个任务经过多轮审查，15 轮的任务在 runs 里零记录。
   - **关键字段不足**（v0.11.2 起）：本范围（总体或单个 run）`verify_evidence`、`issues`、`review_outcome` 覆盖率 < 50% 时，md 表里由它算出的列（分别是验证到位率；review/integration/user 问题数；返工率）写“数据不足”而不是 0%，备注写“数据不足：<字段> x%”；integration 列里含审核归因的问题时照常显示。备注另写“未审核 N 条”。JSON 的 `quality` 仍给数值，另有 `key_coverage`、`unreviewed_n`、`verified_unreviewed_n`。
   - **审核归因**（v0.3.3）：按同一 run 内的 `task_id` 把审核任务的每个 `found_issues` 计到 `origin_task_id` 那个任务头上，不计入审核任务自己。“审核归因数”（JSON `attributed_issues`）是归到本范围任务的个数，“未归因数”（`unattributed_found_issues`）是 `origin_task_id` 缺失、不在本 run 或等于审核任务自己 `task_id` 的个数（不会归到审核任务自己）。若审核任务的 `found_issues` 和来源任务自己的 `issues.integration` 都记了同一问题会重复计数，按约定只记在审核任务里。归因同样用于 3f 的漏网问题/任务和 3g 的漏到合并/漏网 major（按来源任务的档位、版本、验证级别统计）。
   - “partial 数”列和归因两列只在数据里有 `"partial"` / `found_issues` 时才出现，旧数据的报告不变。
@@ -177,11 +180,12 @@
 - 按规则标记（3h）：notes 里只识别前后不紧挨英文字母、数字、`_`（前面也不能是 `:`）的标记，`not rate_limited_at_all` 不算。每个 flag 的一次通过率、返工率、升档率、平均 cost_usd，另有“(无标记)”基线行。规则 9 上调的任务（n ≥ 5）一次通过率 100% 且返工 0、规则 11 授权降档的任务（n ≥ 3）一次通过率 < 60% 时给出信号。
 - 常驻模式推荐（6c）：按（项目，`started_at`，`standing_seq`）排序后，同一项目、`standing_seq` 连续的两批算前后批（`started_at` 相同或缺失时按序号，与文件顺序无关）；推荐过（前一批 `recommended_next` > 0）的批数、下一批 `from_recommendation` 为真的批数、采纳率、完工声明数（`recommended_next` 是数字 0；`false` 不算）。推荐过 ≥ 5 次且采纳率 < 30% 时给出信号。
 - 待修追踪（6e，v0.3.3；有 `followups` 时才出）：待修项总数、未修数（`fixed_in` 为 null、空串或缺失）、已修数（`fixed_in` 是非空字符串），并列出未修项（`[run_id/task_id] desc`）。JSON `followups`：`total`、`open`、`fixed`、`open_items`。
+- **信号“严重度不降”**（v0.24.6 起）：某个任务的 `severity_by_round` 里连续 ≥ 3 轮都有 Medium 及以上（C/H/M 任一 > 0）的问题 → “严重度不降：连续 N 轮冷审都有 Medium 及以上问题，按 `calibration.md` 失败规则停止原会话续修，换新会话做根因设计复审”。`scope` 是 `task <run_id>/<task_id>`，`n` 是连续轮数。这是熔断规则，不是统计估计：不设样本量门槛，`confidence` 固定为 `"strong"`。JSON `review_divergence` 逐项列出（`run_id`、`task_id`、`rounds`、`streak`、`severity_by_round`）。
 - 调档与检查点：升档任务数、其中 `checkpoints`>0 的比例（近似“升档由检查点触发、而不是等失败”）、checkpoints / handoffs / derived_tasks 合计、`user_manual_adjust` 次数。
 
 ### 信号的可信度与数据覆盖（v0.12.0 起）
 
-- **字段覆盖率（1b，紧跟总览）**：先列 8 个**关键字段**（v0.11.2 起）tier、model、effort、kind、verify_level、verify_evidence、issues、review_outcome，再列 est_min、actual_min、tokens、cost_usd、verify_pass、attempts、score、independent_review、review_wait_min，各自“有有效值”的任务占全部任务的比例。有效值指类型和取值合法：数字字段是有限数字，`tier`/`verify_level`/`review_outcome` 在取值表内，`model`/`effort`/`kind`/`verify_evidence` 是去掉空白后非空的字符串，`verify_pass` 是布尔或 `"partial"`，`issues` 至少有一个数字计数，`score` 至少有一维是 0/1/2，`independent_review` 是带布尔 `ran` 的对象，`review_wait_min` 是 ≥ 0 的数字。JSON 报告的 `coverage` 含 `fields`（每个字段的 `n`、`tasks`（分母，验收判定里 `coverage.fields.<字段>.rate` 的样本量按它算）、`rate`、`sparse`）、`key_fields`、`key_sparse`（覆盖率 < 50% 的关键字段）和 `joint`（`est_min+actual_min`、`attempts+review_outcome` 两个组合的覆盖率）。
+- **字段覆盖率（1b，紧跟总览）**：先列 8 个**关键字段**（v0.11.2 起）tier、model、effort、kind、verify_level、verify_evidence、issues、review_outcome，再列 est_min、actual_min、tokens、cost_usd、verify_pass、attempts、score、independent_review、review_wait_min、review_rounds（v0.24.6 起；有 `review_rounds` 或可解析的 `severity_by_round` 算有值），各自“有有效值”的任务占全部任务的比例。有效值指类型和取值合法：数字字段是有限数字，`tier`/`verify_level`/`review_outcome` 在取值表内，`model`/`effort`/`kind`/`verify_evidence` 是去掉空白后非空的字符串，`verify_pass` 是布尔或 `"partial"`，`issues` 至少有一个数字计数，`score` 至少有一维是 0/1/2，`independent_review` 是带布尔 `ran` 的对象，`review_wait_min` 是 ≥ 0 的数字。JSON 报告的 `coverage` 含 `fields`（每个字段的 `n`、`tasks`（分母，验收判定里 `coverage.fields.<字段>.rate` 的样本量按它算）、`rate`、`sparse`）、`key_fields`、`key_sparse`（覆盖率 < 50% 的关键字段）和 `joint`（`est_min+actual_min`、`attempts+review_outcome` 两个组合的覆盖率）。
 - **`data: "sparse"`**：信号依赖的字段覆盖率 < 50% 时，信号加 `data: "sparse"`、`data_field`、`data_coverage`，md 末尾标“（数据不足：<字段> 覆盖 x%）”。依赖关系：一次通过率类依赖 `review_outcome` 和 `attempts+review_outcome`；用时比类依赖 `est_min+actual_min`；加速比偏低依赖 `actual_min`；3i 信号依赖 `score`；规则 9/规则 11 的 flag 信号依赖该 flag 分组的 `review_outcome` 和 `attempts+review_outcome`；计划预估偏低/偏高依赖 `tier`（在有 `plan_tier` 的任务里算）；验证级别漏网信号依赖 `issues`；6d 信号依赖 `independent_review`；审核等待信号依赖 `review_wait_min`。按档位/模型的信号用该分组自己的覆盖率，其余用全部任务的。依赖的是**关键字段**（`tier`、`issues`、`review_outcome` 等，不含 `attempts+review_outcome` 这类组合）且覆盖率 < 50% 时（v0.11.2 起），信号**不输出**到 `signals` 和第 7 节，移到 JSON `suppressed_signals`（带 `suppressed: true`），第 7 节末尾写“另有 N 条信号因关键字段覆盖率 < 50% 未输出（字段）”；依赖的是非关键字段时信号仍保留，只标“数据不足”。恰好 50% 不算不足。
 - **`confidence`**：所有基于比例的信号（一次通过率 < 60%、risk=low 任务一次通过率 100% 的降档空间、计划预估偏低/偏高 > 30%、规则 9/规则 11 标记的通过率、推荐采纳率 < 30%、3i 升档率偏高、6d 有发现比例 < 10%）加 `confidence`、`ci`（Wilson 95% 区间 `[下限, 上限]`）、`threshold`。区间整体落在越界一侧（“低于”类的上限 < 阈值，“高于”类的下限 > 阈值）为 `"strong"`，跨过阈值为 `"weak"`，md 末尾标“（弱：95% 区间 a–b 跨过阈值）”。“一次通过率 100%”这类信号的阈值取 80%（下限 > 80% 才算 strong），样本少时（约 n<17）几乎总是 weak；3i 的阈值是“该维度其他取值的升档率 + 30 个百分点”。weak 的信号仍然保留在列表里，复盘时只有 `strong` 的当改进建议依据，weak 的只作线索。非比例信号（用时比、加速比、审核等待、掉队比等）没有 `confidence`。
 - 按档位、按模型两张表在一次通过率旁边加了“95% 区间”列（JSON 里是各分组的 `first_pass_ci`、`first_pass_k`）。
@@ -209,7 +213,22 @@
 - **since**：只用这个插件版本及以后的 run 计算；条目在 `## vX.Y.Z`（或 `## [X.Y.Z]`）下时默认就是这个版本，在“未发布”下（或在第一个 `## ` 之前、在解析不出版本的标题下）要写明即将发布的版本号，没写的判“无法解析”。since/before 解析不出 X.Y.Z 时也判“无法解析”，不会退回用全部数据。
 - **解析**：` ``` `/`~~~` 代码块里的内容（包括其中的 `##`、`###`）忽略。状态行取开头的“待验证 / 已验证 / 已撤回”（`**待验证**`、`待验证，自测通过`、`待验证（…）` 都算待验证）。验收判定可以写成多行，续行一直收到下一个 `- **`、标题或空行。判定文字以“不适用”开头时没有表达式；否则只把能解析或含比较符号的反引号片段当表达式（`` `scale.py shards` `` 这类提及忽略），一个都没有时全部当表达式（判“无法解析”）。
 - 只判定状态为“待验证”的条目。每条判定给出“达到 / 未达到 / 样本不足 / 无法解析”，整条：任一未达到（或质量护栏触发）→ 未达到；否则任一无法解析 → 无法解析；全部达到 → 达到；否则样本不足。
-- **质量护栏**：对条目里每组不同的 since/before 分别算：since 之前的 run 与 [since, before) 的 run 各有 ≥ 5 个任务、且改动后返工率比之前高出**超过** 5 个百分点时，整条判为“未达到”（不能拿质量换别的指标）。按整数比较，恰好高 5 个百分点（如 7/20 → 8/20）不触发。缺文件时报错退出。
+- **质量护栏**：对条目里每组不同的 since/before 分别算：since 之前的 run 与 [since, before) 的 run 各有 ≥ 5 个任务、且改动后返工率比之前高出**超过** 5 个百分点时，整条判为“未达到”（不能拿质量换别的指标）。按整数比较，恰好高 5 个百分点（如 7/20 → 8/20）不触发。`review_rounds` ≥ 2 只在前后两边都记录了 `review_rounds` 时才计入护栏的返工率，否则只按 `review_outcome` 比，免得“之前没记轮数”看起来比之后好。缺文件时报错退出。
+- `quality.overall.review_rounds_coverage` 的样本 n 是 `reviewed_n`（已审任务数）。
+
+## 记录检查（`metrics.py <目录> --check-run <run_id>`，v0.24.6 起）
+
+每批写完 run 行后运行。逐项检查这个 run 的记录，任一不对就退出码 1 并逐条列出（`--format json` 时在 `problems` 里）：
+
+- **缺 run 行**、损坏行（所在文件里有本 run 记录的才算）；
+- **run 行 `tasks` 不等于实际 task 行数**（去重后）；
+- **枚举越界**：task 的 `kind`、`risk`、`tier`、`plan_tier`、`host`、`channel`、`verify_level`、`review_outcome`、`verify_pass`（布尔或 `"partial"`）、`issues.severity_max`、`independent_review.trigger`、`score` 各维（0/1/2）、`found_issues[].severity`、`tier_changes[].from/to`；run 的 `host`、`capability_gaps[].kind/remedy/resolved_by`。null 和缺失不算越界；
+- **未知键**：只查有封闭键集的嵌套对象——`issues`、`independent_review`、`score`，和 `found_issues`、`followups`、`tier_changes`、`capability_gaps`、`assist_disabled` 列表里的每一项（如 `capability_gaps[].status`）。顶层的未知字段仍按“通用规则”忽略，不报错；
+- **`review_rounds` 不是 ≥ 0 的整数**、`severity_by_round` 格式不对或轮数与 `review_rounds` 不符；
+- **`independent_review.major` > 0 而 `issues.severity_max` 不是 major**；
+- run 行的插件版本解析不出且找不到已安装版本。
+
+**插件版本由脚本写入**：run 行的 `plugin_version_at_start`、`plugin_version` 缺失或解析不出 X.Y.Z（如 `unknown`）时，`--check-run` 读已安装版本（`SKILL.md` 同目录的 `.hq-install.json`，没有时读插件根目录 `.claude-plugin/plugin.json`）写进去，输出“已写入 …”；已有合法版本号的不改。关键字段覆盖率 < 50% 只作提醒，不影响退出码。
 
 ## 保存进仓库与脱敏导出
 
@@ -219,7 +238,7 @@
   - `flags`（含从 notes 识别出的）只保留已知规则标记：`bias:+1(tier)`、`bias:+1(effort)`、`downgrade:user_allowed(-N)`（N 最多两位）、`rate_limited`、`assist_auto_models`、`tier:not-applied`、`escalation:noop`；带后缀的四种只保留白名单后缀，其他后缀压成 `<前缀>:other`：`billing:` deepseek/kimi/moonshot/codex/openai/anthropic/claude/gemini/other，`effort_env:` minimal/low/medium/high/xhigh/max，`assist_unavailable:` rate_limited/cli_missing/cli_unavailable/no_key/missing_key/auth/quota/timeout/network/same_as_host/other，`pack_model:` current/param/auto/other。其他写法丢弃。
   - `found_issues` 每项只保留 `severity`（`minor`/`major`，其他写 `other`）和 `origin_task_id`（换成本 run 内的序号；不在本 run 或指向审核任务自己的写 null），即只剩严重程度和个数。
   - `followups` 只保留计数：每项变成 `{"fixed_in": "fixed"}` 或 `{"fixed_in": null}`，`desc` 和原 `fixed_in` 文本丢弃。
-  - `score` 每一维只保留整数 0/1/2（其他写 null）；`independent_review` 只保留 `ran`（布尔）、`trigger`（枚举，不在内的写 `other`）、`findings`、`major`（数字）；`review_wait_min` 按数字字段保留。
+  - `score` 每一维只保留整数 0/1/2（其他写 null）；`independent_review` 只保留 `ran`（布尔）、`trigger`（枚举，不在内的写 `other`）、`findings`、`major`（数字）；`review_wait_min`、`review_rounds` 按数字字段保留；`severity_by_round` 格式正确的按 C/H/M/L 顺序规范化保留（只有字母和计数），其他写 null。
   - `capability_gaps`（run 记录）每项只保留 `kind`、`remedy`、`resolved_by`（都按上面的封闭枚举，不在内的、非字符串的写 `other`，缺失为 null）、`degraded`、`user_accepted`（只留布尔，其他为 null），`task_id` 换成本 run 内的序号（与 task 记录的序号一致；不在本 run 或不是字符串的写 null）；不是列表的字段不导出，列表里不是对象的项丢弃，其他键和所有自由文本一律丢弃。
   - 改写：`run_id` 换成哈希（`r-` + 10 位），`task_id` 换成本 run 内的序号，`started_at`/`ended_at` 只留日期，`verify_evidence` 只留“有没有”（`[redacted]` 或空）。
   - 删除：`title`、`project`、`goal`、`notes`、`drift_note`、`tier_changes.reason`、merge 的 `shards`（只留个数）/`reasons`/`culprits`/`conflicts`，和所有未知字段；旧数据里的 monitor 记录不导出。

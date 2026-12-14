@@ -20,6 +20,59 @@
 
 ---
 
+## v0.24.6（2026-12-14）
+
+### 外部任务包提示词：推送指令不再自相矛盾，生成后自检
+- **改动**（`skills/hq/scripts/federated-locks.py` 的 `_build_prompt`“## 5. 提交与推送”；`tests/test_federated_locks.py`）：
+  - 提交说明：标题遵守仓库自己的提交规范（如 Conventional Commits），正文写清改了什么、怎么验证的，正文末尾加一行 `HQ-Task: <branch>`；替换原来的“提交信息以 `[branch]` 开头”。
+  - 非 direct 推送按 `target == br` 分流：相等时写 `git push origin HEAD:<br>`（远端还没有这个分支时就是新建；远端已有且领先时先 `git fetch origin <br> && git rebase FETCH_HEAD`），“只推 <br>，不要推送到 main 或任何默认分支”；不相等时保持原文，推送命令改为 `git push origin HEAD:<br>`。
+  - `render-prompt` 生成每份提示词后自检（`push_contradictions`）：同一分支名既出现在推送指令（`git push origin …`、“推送到”“只推”）里，又出现在“不要/禁止/不得推送到”里，就报错退出（退出码 4），不输出提示词。任务说明里写了相反的推送要求同样会被拦下。
+  - 测试新增 2 个用例：`target == br` 与 `target != br` 两种推送行、`HQ-Task` 行、自检函数对旧模板文本报矛盾、任务说明含矛盾指令时退出码 4。
+- **原因/假设**：`target == br`（批次的 `branch` 就是 `hq/<id>`）时，旧模板生成“`git push origin hq/S1`……**不要推送到 hq/S1**”，执行端无所适从。pack-20261214-w24 的 10 个任务里有 7 个因此没推送（flag `template_push_contradiction`）。假设：分流后外部包不再漏推；自检能拦住以后模板或任务说明再引入的同类矛盾。
+- **验收指标**：下一个 ≥5 包的 pack run 中 `template_push_contradiction` = 0、未推送的任务 = 0。
+- **验收判定**：不适用：`metrics.py` 的 JSON 报告没有“某个 flag 出现 0 次”可取的值（没出现的 flag 不成行，判定只会是“样本不足”），也没有“任务是否已推送”的字段；复盘时人工核对该 pack run 的同步卡片和 `flags`。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-14.md`（在执行复盘的项目里，不在本仓库）
+
+### 运行记录：冷审轮数进指标，返工率计入多轮审查，新增“严重度不降”信号
+- **改动**（`skills/hq/references/metrics-schema.md` 的 task 字段表、“汇总口径”质量门槛和信号；`skills/hq/scripts/metrics.py`；新增 `tests/test_metrics_review_rounds.py`）：
+  - 新增 task 可选字段 `review_rounds`（冷审轮数，整数）和 `severity_by_round`（每轮 C/H/M/L 计数，轮间用 `>`，如 `M2L5>M1L4`；没问题的轮写 `0`）。只写了后者时按它的轮数算轮数。
+  - 返工率 = `review_outcome` 为 rework/failed，**或 `review_rounds` ≥ 2**（总体、每个 run、3f/3g/3h 分组同一口径）。第 2 节在“返工率”后加“≥3 轮任务数”列（JSON `multi_round_n`），表下写已审任务的 `review_rounds` 覆盖率（JSON `quality.*.review_rounds_coverage`，样本 n 为 `reviewed_n`）；数据里没有这两个字段时不出这一列，旧报告不变。字段覆盖率表加 `review_rounds`。
+  - 新信号“严重度不降”：某任务连续 ≥3 轮冷审都有 Medium 及以上 → 第 7 节报出，提示按 `calibration.md` 失败规则换新会话做根因设计复审；熔断规则，`confidence` 固定 strong。JSON 另有 `review_divergence` 列表。
+  - `--check-changelog` 的质量护栏：只有改动前后两边都记录了 `review_rounds` 时才把 ≥2 轮算作返工，避免“之前没记轮数”让之后显得变差而误判撤回。
+  - 脱敏导出保留 `review_rounds`（数字）和规范化后的 `severity_by_round`（只剩字母与计数，格式不对写 null）。
+- **原因/假设**：x-argus 复盘（2026-12-14，7 个 run / 96 个 task，v0.24.4）返工率 2.1%（2/96），原始行却有 21/96 个任务经过多轮审查，15 轮的任务在 runs 里零记录——多轮返工在指标里看不见，也就触发不了熔断。全仓返工审计里 23 个模块 ≥3 轮冷审，其中 1 个单计划 15 轮全 FAIL、R5–R15 每轮 1–3 个 Medium 不降（约 49 小时 / $602）。假设：轮数和每轮严重度入库后，发散型返工能在第 3 轮被信号看见、触发熔断；返工率会如实上升，这是口径修正，不是质量变差。
+- **验收指标**：下次复盘 `review_rounds` 在已审任务上覆盖 ≥90%；返工率与按原始行重算的返工率相差 ≤2 个百分点（后者需要人工按原始行重算，机器判定只覆盖前者）。
+- **验收判定**：`quality.overall.review_rounds_coverage >= 0.9 n>=10 since=0.24.6`
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-14.md`（在执行复盘的项目里，不在本仓库）
+
+### `metrics.py --check-run`：逐 run 校验记录口径，自动写入插件版本
+- **改动**（`skills/hq/scripts/metrics.py`；`skills/hq/references/metrics-schema.md` 新增“记录检查”一节、run 字段表的版本字段；`skills/hq/SKILL.md` 第 9 步）：
+  - 新增 `metrics.py <目录> --check-run <run_id> [--format json]`：枚举越界（`review_outcome`、`tier`、`issues.severity_max`、`capability_gaps[].kind` 等）、嵌套对象的未知键（如 `capability_gaps[].status`、`issues.<未知>`）、缺 run 行、损坏行、run 行 `tasks` 不等于实际 task 行数、`review_rounds`/`severity_by_round` 格式或轮数不符、`independent_review.major` > 0 而 `severity_max` 不是 major，任一出现就退出码 1 并逐条列出。顶层未知字段仍按 schema 忽略，不报错。关键字段覆盖率 < 50% 只提醒。
+  - `plugin_version_at_start`/`plugin_version` 缺失或解析不出（如 `unknown`）时，脚本从已安装版本（`SKILL.md` 同目录的 `.hq-install.json`，没有时读 `.claude-plugin/plugin.json`）写进 run 行；这是 `metrics.py` 唯一会写文件的模式。
+  - `SKILL.md` 第 9 步把“写完运行一次 `scripts/metrics.py` 确认损坏行数为 0……”替换为运行 `--check-run`（原句替换，不增行）；run 要点里的版本字段说明相应缩短。
+- **原因/假设**：同一次复盘里 25/96 条 `review_outcome` 不在枚举内被算成“未审核”；3/3 条 `capability_gaps` 写成了 `status`；`plugin_version` 全缺失或为 `unknown`，21 条 CHANGELOG 待验证条目无法按版本判定；1 个 run 缺 run 行；1 个 run 行 `tasks=10` 实际 16；1 个任务 `severity_max=medium` 而独立审核 `major=3`。记录口径错误让验收与版本对比失效。假设：每批写完就机器校验、版本由脚本填写后，下次复盘的版本切分和待验证条目可以判定。
+- **验收指标**：下次复盘 `plugin_version` 覆盖 100%、缺 run 行 0、待验证条目至少一半能给出“达到/未达到”的判定。版本覆盖率和缺 run 行在报告里是列表/分组（`by_version` 的 `unknown` 行、`overview.runs_without_run_record`），判定语法取不到“0 个”，需复盘人工核对；机器判定只覆盖 task 记录与 run 行 `tasks` 的一致性。
+- **验收判定**：`overview.missing_task_records <= 0 since=0.24.6`
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-14.md`（在执行复盘的项目里，不在本仓库）
+
+### 失败规则：发散型返工换会话做根因设计复审；开放输入语言的验收标准
+- **改动**（`skills/hq/calibration.md` 规则 5，校准表 0.5.7；`skills/hq/SKILL.md` 第 2 步“每个任务记录”一句、第 7 步“卡住”分诊）：
+  - 规则 5 新增“发散型返工”：连续 2 轮冷审 FAIL，且新问题同类或落在上一轮新增规则的边界上 → 不升档、不在原会话续修，换新会话做根因设计复审（形式化问题空间、可收敛架构、生成器式验收），用户签字后再实现；修复轮只跑受影响面的校验。“严重度不降”信号同样按此处理。
+  - 同一模块连续 2 包冷审只剩 Low 时不再开新包，Low 进模块待办、每波至多处理一次。
+  - 第 2 步：防御“开放输入语言”（格式、命令、URL、权限路径等）的任务，验收标准须含白名单/结构性设计、生成语料上的召回率与误杀率阈值和明确的不支持范围。
+  - 第 7 步“卡住”：在原有升档规则后加上述两条硬性规则的简述（不搬出 `SKILL.md`），细节在 `calibration.md`。
+  - **`SKILL.md` 仍变长的原因**：行数不变（388 行），字节数 +620（约 1%）。已先删去重复/过时的表述（第 9 步原句被 `--check-run` 一句替换、版本字段说明缩短、去掉“不再只写在 notes 里”），剩下的增量是两条新的硬性规则（发散型返工熔断、只剩 Low 收口）和第 2 步的验收要求；按约束硬性规则必须留在 `SKILL.md`，不能只写在 `calibration.md`。
+- **原因/假设**：x-argus 全仓返工审计（仓库计划与 git 历史）：23 个模块 ≥3 轮冷审，1 个发散（单计划 15 轮全 FAIL、R5–R15 每轮 1–3 个 Medium 不降、约 49 小时 / $602），5 个同类复发（PG 权限加固约 14 轮、search_path 劫持出现 3 次；URL 判定 9 轮）。升档、同会话续做都没有收敛；枚举式补丁对开放输入语言不收敛。假设：在第 2–3 轮截住发散型返工，换成结构性设计后轮数和花费下降；这条规则不降档、不减少审核，不以质量换钱。
+- **验收指标**：之后的复盘中没有模块连续冷审 >5 轮而没有根因复审记录；同模块“只剩 Low 的连续包” ≤2。
+- **验收判定**：不适用：运行记录按任务记，没有“模块”和“是否做过根因复审”的字段，判定语法也取不到“列表为空”；复盘时用 `review_divergence` 列表和台账“决策”区人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-14.md`（在执行复盘的项目里，不在本仓库）
+
+---
+
 ## v0.24.5（2026-12-13）
 
 ### 任务说明模板：code 级加异常路径断言
@@ -142,7 +195,7 @@
   
   实测暴露两处问题，已修：被拒后它试图清理 worktree，会丢掉未提交的改动，现在要求被拒时保留工作区、写明改动所在目录，推送成功后才清理且不加 `--force`；“完成任务”被填成描述，现在要求只写任务 ID。假设：外部执行端第一次就按 SOP 交付的比例上升，因环境不符中途失败、越界的次数下降。
 - **验收指标**：F 通道（`channel: "F"`）外部任务的一次通过率不低于此前；`audit` 越界次数为 0；卡片 `执行模型` 为空或 `unknown` 的比例下降（人工核对 runs 的 notes“未回报”）。
-- **状态**：待验证
+- **状态**：待验证（推送模板部分回归，本版修复）
 - **复盘报告**：无（人工改动）
 
 ---
