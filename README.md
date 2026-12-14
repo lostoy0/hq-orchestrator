@@ -37,7 +37,7 @@ Handing a big goal to a single session tends to drift, run serially and fill the
 
 **Codex, OpenCode, Cursor, dsh, Antigravity** (one-line script that detects which tools you have):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.5/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.6/install.sh | bash -s -- --host auto
 ```
 
 Start a new session and give it a goal:
@@ -692,9 +692,9 @@ Exit codes: 0 success; 1 runtime error; 2 bad arguments; 3 blocked by the host s
 ### One-line script (recommended, works for every host)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.5/install.sh | bash -s -- --host auto
+curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.6/install.sh | bash -s -- --host auto
 ```
-When not run from inside the repository, the script first uses git to download the `v0.24.5` tag to `~/.hq-orchestrator/v0.24.5`, then installs. With a clone of this repository, run `./install.sh` directly. Full help: `./install.sh --help`.
+When not run from inside the repository, the script first uses git to download the `v0.24.6` tag to `~/.hq-orchestrator/v0.24.6`, then installs. With a clone of this repository, run `./install.sh` directly. Full help: `./install.sh --help`.
 
 **Common commands**
 
@@ -731,7 +731,7 @@ When not run from inside the repository, the script first uses git to download t
 
 | Variable | What it does | Example |
 |---|---|---|
-| `HQ_REF` | Which tag or branch the one-line install downloads; defaults to `v0.24.5` | `HQ_REF=main` |
+| `HQ_REF` | Which tag or branch the one-line install downloads; defaults to `v0.24.6` | `HQ_REF=main` |
 | `HQ_CACHE_DIR` | Download cache directory; defaults to `~/.hq-orchestrator` | `HQ_CACHE_DIR=/tmp/hq` |
 | `HQ_REPO_URL` | Which git repository to download from; defaults to this one | `HQ_REPO_URL=https://example.com/fork.git` |
 | `DSH_HOME` | dsh's home directory; defaults to `~/.dsh` | `DSH_HOME=~/tools/dsh` |
@@ -820,7 +820,7 @@ Outside a session, first check what you have: `./install.sh --list` shows each i
 
 | Install method | How to upgrade |
 |---|---|
-| One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.5/install.sh \| bash -s -- --update --latest` |
+| One-line script | `curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.6/install.sh \| bash -s -- --update --latest` |
 | One-line script (cloned repository) | `./install.sh --update --latest` (or `git pull`, then `./install.sh --update`); for project scope add `--scope project --project-dir <path>` |
 | Claude Code plugin | `/plugin marketplace update hq-orchestrator-marketplace`, then update `hq-orchestrator` from `/plugin`; for a marketplace added from a local path, `git pull` in that directory first (steps below the table) |
 | `npx skills add` | Run the same command again to overwrite |
@@ -941,7 +941,7 @@ Entirely voluntary, never uploaded automatically:
 
 ```
 Plugin and extension manifests
-  .claude-plugin/plugin.json             Claude Code plugin manifest (v0.24.5)
+  .claude-plugin/plugin.json             Claude Code plugin manifest (v0.24.6)
   .claude-plugin/marketplace.json        for installing with /plugin marketplace add
 
 Core skills /hq and /hq-retro
