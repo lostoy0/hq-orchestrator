@@ -54,7 +54,8 @@ class AssistConfigTest(unittest.TestCase):
         self.assertEqual(t["T3"]["model"], "m-big")
         self.assertEqual(t["T4"]["effort"], "high")
         mm = self.run_("suggest", "--catalog", CATALOG, "--model-map").stdout.strip()
-        self.assertEqual(mm, "T0=m-small,T1=m-main,T2=m-main,T3=m-big,T4=m-big")
+        # each model with the effort it gets (v0.24.6 printed models only, and render.sh fell back to tiers.tsv)
+        self.assertEqual(mm, "T0=m-small#low,T1=m-main#low,T2=m-main#medium,T3=m-big#medium,T4=m-big#high")
 
     def test_no_catalog_exits_4(self):
         self.run_("models", rc=4)
@@ -369,6 +370,155 @@ class AssistConfigTest(unittest.TestCase):
         self.assertFalse([w for w in self.js("check", "--project", self.proj)["warnings"] if "PATH" in w])
         r = self.run_("set", "--scope", "user", "--use", "antigravity", "--max-tier", "T3", rc=1)
         self.assertIn("max_tier 是 T3，但 T3 没填模型", r.stderr)
+
+    # ---------- F8 (2026-12-15 cross review: AG-15, CX-16, D-26, D-27) ----------
+
+    def write(self, path, text, mode=None):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        if mode is not None:
+            os.chmod(path, mode)
+
+    def read(self, path):
+        with open(path, encoding="utf-8", newline="") as f:
+            return f.read()
+
+    def test_auto_models_keeps_explicit_effort(self):
+        # AG-15 / CX-16: --effort T2=high --auto-models used to be written back as T2: medium
+        self.run_("set", "--scope", "user", "--use", "codex", "--profile", "codex", "--effort", "T2=high",
+                  "--auto-models", "--catalog", CATALOG)
+        p = self.js("show", "--project", self.proj)["effective"]["profiles"]["codex"]
+        self.assertEqual(p["effort"], {"T0": "low", "T1": "low", "T2": "high"})
+        self.assertEqual(p["models"]["T2"], "m-main")
+
+    def test_project_set_checks_merged_settings(self):
+        # AG-15: a project-level set without --use was saved unchecked; check failed only afterwards
+        r = self.run_("set", "--scope", "project", "--project", self.proj, "--profile", "codex",
+                      "--models", "T2=TOTALLY_NONEXISTENT", "--catalog", CATALOG, rc=1)
+        self.assertIn("TOTALLY_NONEXISTENT 不在 codex 的模型目录里", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.proj, ".hq", "PLAYBOOK.md")))
+        # merged with the user level: user turns codex on, the project sets an effort its model does not support
+        self.run_("set", "--scope", "user", "--use", "codex", "--profile", "codex", "--models", "T2=m-big", "--catalog", CATALOG)
+        r = self.run_("set", "--scope", "project", "--project", self.proj, "--profile", "codex", "--effort", "T2=low",
+                      "--catalog", CATALOG, rc=1)
+        self.assertIn("T2 的模型 m-big 不支持思考深度 low", r.stderr)
+        self.run_("set", "--scope", "project", "--project", self.proj, "--profile", "codex", "--effort", "T2=high",
+                  "--catalog", CATALOG)
+        self.assertTrue(self.js("check", "--project", self.proj, "--catalog", CATALOG)["ok"])
+
+    def test_project_auto_models_does_not_hide_user_models(self):
+        # precedence project > user > suggestion: a project switching codex on inherits the user-level models
+        self.run_("set", "--scope", "user", "--use", "codex", "--profile", "codex", "--models", "T0=m-main,T1=m-main,T2=m-big",
+                  "--catalog", CATALOG)
+        self.run_("set", "--scope", "project", "--project", self.proj, "--use", "codex", "--auto-models", "--catalog", CATALOG)
+        d = self.js("show", "--project", self.proj)
+        self.assertEqual(d["effective"]["profiles"]["codex"]["models"], {"T0": "m-main", "T1": "m-main", "T2": "m-big"})
+        self.assertEqual(d["sources"]["profiles.codex.models.T0"], "user")
+
+    def test_block_list_is_read(self):
+        # D-26 / AG-15: "use:" followed by "- codex" lines used to read as "not set": assist off, exit 0
+        self.write(os.path.join(self.home, "config.yaml"), "assist:\n  use:\n    - codex\n    - kimi\n  max_tier: T2\n")
+        d = self.js("show", "--project", self.proj)
+        self.assertEqual(d["effective"]["use"], ["codex", "kimi"])
+        self.assertEqual(d["errors"], [])
+        pb = os.path.join(self.proj, ".hq", "PLAYBOOK.md")
+        self.write(pb, "# PB\n\n```yaml\nassist:\n  use:\n    - codex\n  max_tier: T1\n```\n")
+        self.assertEqual(self.js("show", "--project", self.proj)["effective"]["max_tier"], "T1")
+
+    def test_unrecognized_syntax_reported_with_line(self):
+        # D-26: a flow map over two lines, a list where a map belongs, typos: reported, not silently dropped
+        cfg = os.path.join(self.home, "config.yaml")
+        self.write(cfg, "assist:\n  use: [codex]\n  profiles:\n    codex:\n      cli: codex\n"
+                        "      models: {T0: m-small,\n               T1: m-main, T2: m-big}\n")
+        d = self.js("check", "--project", self.proj, "--catalog", CATALOG, rc=1)
+        text = " ".join(d["errors"])
+        self.assertIn("config.yaml 第 6 行", text)
+        self.assertIn("要在同一行写完", text)
+        self.run_("show", "--project", self.proj, rc=1)
+        self.write(cfg, "assist:\n  use: [codex]\n  profiles: [codex]\n")
+        d = self.js("check", "--project", self.proj, "--catalog", CATALOG, rc=1)
+        self.assertIn("第 3 行：profiles 要写成映射", " ".join(d["errors"]))
+        self.write(cfg, "assist:\n  use: [codex]\n  max_teir: T4\n  profiles:\n    codex:\n      model: {T0: m-small}\n")
+        d = self.js("check", "--project", self.proj, "--catalog", CATALOG)
+        w = " ".join(d["warnings"])
+        self.assertIn("第 3 行：assist.max_teir 不认识", w)
+        self.assertIn("第 6 行：profiles.codex.model 不认识", w)
+        self.write(cfg, "assist:\n  use: codex\n    - kimi\n")
+        self.assertIn("第 3 行：缩进不对", " ".join(self.js("check", "--project", self.proj, rc=1)["errors"]))
+
+    def test_quoted_keys_and_hash_in_quotes(self):
+        # D-26: "use" in quotes was a different key; a # inside quotes cut the value
+        cfg = os.path.join(self.home, "config.yaml")
+        self.write(cfg, 'assist:\n  "use": [kimi]\n  profiles:\n    kimi:\n      cli: claude\n      env_file: "~/keys #1/kimi.env"   # note\n')
+        eff = self.js("show", "--project", self.proj)["effective"]
+        self.assertEqual(eff["use"], ["kimi"])
+        self.assertEqual(eff["profiles"]["kimi"]["env_file"], "~/keys #1/kimi.env")
+
+    def test_project_enable_keeps_inherited_cli(self):
+        # CX-16: user-level kimi runs through claude; switching it on in a project wrote cli: kimi and kept
+        # the claude env_file
+        ef = os.path.join(self.tmp, "kimi.env")
+        self.write(ef, "X=1\n", 0o600)
+        self.run_("set", "--scope", "user", "--use", "kimi", "--profile", "kimi", "--cli", "claude", "--env-file", ef,
+                  "--models", "T0=k1,T1=k2,T2=k2")
+        self.run_("set", "--scope", "project", "--project", self.proj, "--use", "kimi", "--auto-models")
+        d = self.js("show", "--project", self.proj)
+        self.assertEqual(d["effective"]["profiles"]["kimi"]["cli"], "claude")
+        self.assertNotIn("cli: kimi", self.playbook())
+        self.assertTrue(self.js("check", "--project", self.proj)["ok"])
+        # switching the CLI in the project while the env_file stays at user level: flagged
+        self.run_("set", "--scope", "project", "--project", self.proj, "--profile", "kimi", "--cli", "kimi")
+        w = " ".join(self.js("check", "--project", self.proj)["warnings"])
+        self.assertIn("kimi：cli: kimi 写在项目级，env_file 写在用户级", w)
+
+    def test_suggest_high_only_model_keeps_its_effort(self):
+        # CX-16: a model that only supports high was suggested at high, but the model map dropped the effort
+        cat = os.path.join(ROOT, "tests", "fixtures", "codex-models", "high-only.json")
+        self.assertEqual(self.js("suggest", "--catalog", cat)["tiers"]["T0"]["effort"], "high")
+        mm = self.run_("suggest", "--catalog", cat, "--model-map").stdout.strip()
+        self.assertEqual(mm.split(",")[0], "T0=high-only#high")
+        self.assertNotIn("#low", mm)
+
+    def test_set_keeps_the_rest_of_the_files(self):
+        # D-27: user-level set rewrote the whole config.yaml; project-level set ate the comment after the
+        # assist block, turned CRLF into LF, 600 into 644 and replaced a symlink with a file
+        cfg = os.path.join(self.home, "config.yaml")
+        self.write(cfg, "# 我的备注\ndefault_docs_root: docs   # 别的设置\nnotify:\n  channel: feishu\n"
+                        "assist:\n  use: [codex]\n  max_failures: 3\n# 尾注\nother: 1\n", 0o600)
+        self.run_("set", "--scope", "user", "--max-tier", "T1", "--catalog", CATALOG)
+        t = self.read(cfg)
+        for kept in ("# 我的备注", "default_docs_root: docs   # 别的设置", "notify:\n  channel: feishu", "# 尾注\nother: 1"):
+            self.assertIn(kept, t)
+        self.assertIn("  max_tier: T1", t)
+        self.assertEqual(os.stat(cfg).st_mode & 0o777, 0o600)
+        pb = os.path.join(self.proj, ".hq", "PLAYBOOK.md")
+        self.write(pb, "# PB\r\n\r\n```yaml\r\nmerge_default: ask\r\nassist:\r\n  use: [codex]\r\n\r\n"
+                       "# 下面这行注释属于 federated\r\nfederated:\r\n  enabled: false\r\n```\r\n", 0o600)
+        self.run_("set", "--scope", "project", "--project", self.proj, "--max-tier", "T1", "--catalog", CATALOG)
+        t = self.read(pb)
+        self.assertNotIn("\n", t.replace("\r\n", ""))
+        self.assertIn("# 下面这行注释属于 federated\r\nfederated:", t)
+        self.assertEqual(os.stat(pb).st_mode & 0o777, 0o600)
+        real = os.path.join(self.tmp, "shared", "PLAYBOOK.md")
+        self.write(real, "# PB\n\n```yaml\nmerge_default: ask\n```\n")
+        p2 = os.path.join(self.tmp, "p2")
+        os.makedirs(os.path.join(p2, ".hq"))
+        os.symlink(real, os.path.join(p2, ".hq", "PLAYBOOK.md"))
+        self.run_("set", "--scope", "project", "--project", p2, "--use", "codex", "--catalog", CATALOG)
+        self.assertTrue(os.path.islink(os.path.join(p2, ".hq", "PLAYBOOK.md")))
+        self.assertIn("use: [codex]", self.read(real))
+
+    def test_set_refuses_to_drop_unknown_keys(self):
+        # D-27: set re-renders the assist block; keys it does not know would be dropped silently
+        cfg = os.path.join(self.home, "config.yaml")
+        self.write(cfg, "assist:\n  use: [codex]\n  profiles:\n    codex:\n      timeout_min: 45\n")
+        r = self.run_("set", "--scope", "user", "--max-tier", "T1", "--catalog", CATALOG, rc=1)
+        self.assertIn("第 5 行：profiles.codex.timeout_min 不认识", r.stderr)
+        self.assertIn("timeout_min", self.read(cfg))
+        self.run_("set", "--scope", "user", "--max-tier", "T1", "--catalog", CATALOG, "--force")
+        self.assertIn("max_tier: T1", self.read(cfg))
+
 
 if __name__ == "__main__":
     unittest.main()

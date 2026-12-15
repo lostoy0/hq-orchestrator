@@ -21,7 +21,13 @@ based_on: [prd@2]
 status: draft
 updated: 2026-11-26
 ---
-# x
+# 记账
+
+## 1. 方向
+清爽、可信、高效；面向独立开发者。
+
+## 2. 细节
+主色用品牌绿，间距按 4 的倍数。
 """
 
 
@@ -205,6 +211,9 @@ class ForeignArtifactsTest(unittest.TestCase):
             self.assertTrue(st["prd"]["frozen"])
             self.assertEqual(st["research"]["state"], "missing")  # not mapped -> hq layout under .opc
 
+            # the audit report has to exist (relative to the repository root, or absolute)
+            write(os.path.join(docs, "reviews", "prd-audit.md"), "# 接管评审\n无 blocker\n")
+            write(os.path.join(r, "x.md"), "# 评审\n")
             rc, o, e = ss("--docs", docs, "--record-audit", "prd", "--report", ".opc/reviews/prd-audit.md", "--blockers", "0")
             self.assertEqual(rc, 0, e)
             self.assertEqual(states()["prd"]["state"], "ok")

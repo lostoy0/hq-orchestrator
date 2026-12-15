@@ -157,12 +157,16 @@ inst --update; rc=$?
 inst --update; rc=$?
 [ $rc = 0 ] && ! grep -q "新增" "$T/out" && ok "--update 再次运行不重复新增" || bad "--update idempotent" "rc=$rc"
 
-# 17. --update：只更新有安装记录的副本
+# 17. --update：只更新有安装记录的副本。副本里多出的文件算本地改动：先列出、不改任何文件（退出码 3），
+#     加 --force 才覆盖，旧副本另存到 ~/.hq-orchestrator/backup/（v0.24.6 及以前直接删掉 junk、退出码 0）
 fresh; inst --host claude; inst --host codex
 echo junk >"$T/h/.claude/skills/hq/junk"; sed -i.bak 's/"version":"[^"]*"/"version":"0.0.1"/' "$T/h/.claude/skills/hq/.hq-install.json"
 rm -f "$T/h/.agents/skills/hq/.hq-install.json" "$T/h/.agents/skills/hq-retro/.hq-install.json"; echo old >"$T/h/.agents/skills/hq/old"
 inst --update; rc=$?
-[ $rc = 0 ] && [ ! -e "$T/h/.claude/skills/hq/junk" ] && grep -q "0.0.1 -> " "$T/out" && ! grep -q '0.0.1' "$T/h/.claude/skills/hq/.hq-install.json" && [ -f "$T/h/.agents/skills/hq/old" ] && grep -q "没有安装记录" "$T/out" && ok "--update 只更新有记录的副本" || bad "--update" "rc=$rc"
+[ $rc = 3 ] && [ -f "$T/h/.claude/skills/hq/junk" ] && grep -q "本地新增 junk" "$T/out" && grep -q '0.0.1' "$T/h/.claude/skills/hq/.hq-install.json" && ok "--update 遇到本地改动先列出、不改任何文件（退出码 3）" || bad "--update local change" "rc=$rc"
+inst --update --force; rc=$?
+[ $rc = 0 ] && [ ! -e "$T/h/.claude/skills/hq/junk" ] && grep -q "0.0.1 -> " "$T/out" && ! grep -q '0.0.1' "$T/h/.claude/skills/hq/.hq-install.json" && [ -f "$T/h/.agents/skills/hq/old" ] && grep -q "没有安装记录" "$T/out" \
+  && [ -n "$(find "$T/h/.hq-orchestrator/backup" -path '*/.claude/skills/hq/junk' 2>/dev/null)" ] && ok "--update --force 只更新有记录的副本，旧副本另存" || bad "--update" "rc=$rc $(tail -3 "$T/out")"
 
 # 18. --uninstall：删有记录的，留无记录的；再次卸载 => 4
 inst --uninstall; rc=$?
@@ -326,8 +330,146 @@ fresh; HOME="$T/h" bash "$INST" --host codex --scope project --project-dir "$T/p
 fresh; HOME="$T/h" bash "$INST" --host codex --with-codex-rules --dry-run >"$T/out" 2>&1; rc=$?
 [ $rc = 0 ] && [ ! -e "$T/h/.codex/rules" ] && grep -q 'dry-run.*放行规则' "$T/out" && ok "--with-codex-rules --dry-run 不写" || bad "rules dry-run" "rc=$rc"
 
-hits=$(cd "$ROOTD" && find install.sh adapters skills tests -name '*.sh' -exec perl -ne 'print "$ARGV:$.: $_" if /(?<!\\)\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]/; close ARGV if eof' {} +)
+hits=$(cd "$ROOTD" && find install.sh adapters skills tests scripts -name '*.sh' -exec perl -ne 'print "$ARGV:$.: $_" if /(?<!\\)\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]/; close ARGV if eof' {} +)
 [ -z "$hits" ] && ok "紧跟非 ASCII 的变量都带花括号（兼容 bash 3.2）" || bad "bash 3.2 多字节变量名" "$hits"
+
+# ===== F7 安装与升级（2026-12-15 交叉评审 CX-03、C-18～C-22、AG-07、AG-D04） =====
+RD="$(dirname "$INST")"
+mksrc() {  # 可改动的安装包副本 $T/src3（版本号 $1，默认不改）
+  rm -rf "$T/src3"; mkdir -p "$T/src3"
+  (cd "$RD" && cp -R install.sh skills adapters CHANGELOG.md "$T/src3/")
+  find "$T/src3" -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null
+  [ -n "${1:-}" ] && sed -i.bak "s/^HQ_VERSION=.*/HQ_VERSION=$1/" "$T/src3/install.sh" && rm -f "$T/src3/install.sh.bak"
+  return 0
+}
+inst3() { HOME="$T/h" CODEX_AGENTS_DIR="$T/ag" bash "$T/src3/install.sh" "$@" >"$T/out" 2>&1; }
+ver_of() { sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$1/.hq-install.json" 2>/dev/null; }
+
+# F7-1 (CX-03) 安装包缺技能：--update 退出码 5，已装副本原样保留（以前先删后复制，缺的技能直接没了、还报成功）
+fresh; inst --host claude; mksrc 9.0.0; rm -rf "$T/src3/skills/hq-plan"
+inst3 --update; rc=$?
+[ $rc = 5 ] && [ -f "$T/h/.claude/skills/hq-plan/SKILL.md" ] && [ "$(ver_of "$T/h/.claude/skills/hq")" != 9.0.0 ] && grep -q "安装包不完整" "$T/out" \
+  && ok "安装包缺技能 => --update 退出码 5，已装副本不动" || bad "CX-03 missing source" "rc=$rc $(tail -2 "$T/out")"
+fresh; inst3 --host claude; rc=$?
+[ $rc = 5 ] && [ ! -e "$T/h/.claude" ] && ok "安装包缺技能 => 安装退出码 5 且不写入" || bad "CX-03 install" "rc=$rc"
+
+# F7-2 (C-18) 复制失败（源文件读不了）、目录写不了：退出码 6，已装副本原样保留
+fresh; inst --host claude; mksrc 9.0.0; chmod 000 "$T/src3/skills/hq/calibration.md"
+if [ -r "$T/src3/skills/hq/calibration.md" ]; then echo "SKIP: 以 root 运行，chmod 不生效，跳过复制失败测试"
+else
+  inst3 --update; rc=$?
+  [ $rc = 6 ] && [ "$(ver_of "$T/h/.claude/skills/hq")" != 9.0.0 ] && [ -s "$T/h/.claude/skills/hq/calibration.md" ] && [ -z "$(ls -A "$T/h/.claude/skills" | grep '^\.hq-stage')" ] \
+    && ok "复制失败 => 退出码 6，已装副本不动、暂存目录已清理" || bad "C-18 copy fail" "rc=$rc $(tail -2 "$T/out")"
+fi
+chmod 644 "$T/src3/skills/hq/calibration.md"
+fresh; inst --host claude; mksrc 9.0.0; chmod 555 "$T/h/.claude/skills"
+if [ -w "$T/h/.claude/skills" ]; then echo "SKIP: 以 root 运行，跳过目录写不了测试"
+else
+  inst3 --update; rc=$?
+  [ $rc = 6 ] && [ "$(ver_of "$T/h/.claude/skills/hq")" != 9.0.0 ] && ok "目录写不了 => 退出码 6，已装副本不动" || bad "C-18 readonly" "rc=$rc $(tail -2 "$T/out")"
+fi
+chmod 755 "$T/h/.claude/skills"
+
+# F7-3 (C-19) --uninstall --host 只删这些工具的副本；与没选的工具共用的目录保留
+fresh; inst --host claude; inst --host codex
+inst --uninstall --host codex; rc=$?
+[ $rc = 0 ] && [ -f "$T/h/.claude/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.agents/skills/hq" ] && ok "--uninstall --host codex 不删 claude 的副本" || bad "C-19 uninstall host" "rc=$rc"
+fresh; inst --host opencode; inst --uninstall --host codex; rc=$?
+[ $rc = 4 ] && [ -f "$T/h/.config/opencode/skills/hq/SKILL.md" ] && ok "--uninstall --host 没有匹配的副本 => 4" || bad "C-19 none" "rc=$rc"
+fresh; inst --host dsh,codex --layout minimal
+if grep -q '"dsh"' "$T/h/.agents/skills/hq/.hq-install.json" 2>/dev/null; then
+  inst --uninstall --host codex; rc=$?
+  [ $rc = 0 ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && grep -q "还供 dsh 读取" "$T/out" && ok "--uninstall --host 保留其他工具也在读的副本" || bad "C-19 shared" "rc=$rc $(tail -2 "$T/out")"
+else ok "（dsh,codex 不共用目录，跳过共用副本检查）"; fi
+fresh; inst --host claude; inst --host codex; echo mine >"$T/h/.claude/skills/hq/mine"; mksrc 9.0.0
+inst3 --update --host codex; rc=$?
+[ $rc = 0 ] && [ "$(ver_of "$T/h/.agents/skills/hq")" = 9.0.0 ] && [ "$(ver_of "$T/h/.claude/skills/hq")" != 9.0.0 ] && [ -f "$T/h/.claude/skills/hq/mine" ] \
+  && ok "--update --host codex 只处理 codex 的副本（claude 副本的本地改动不挡、也不动）" || bad "update host" "rc=$rc $(tail -2 "$T/out")"
+
+# F7-4 (C-20) 新版本去掉的技能、已不支持的目录（gemini）：--list 标为孤儿，--update 移到备份目录，--uninstall 删除
+fresh; inst --host claude; mksrc 9.0.0
+sed -i.bak 's/ hq-blueprint hq-launch)/ hq-blueprint)/' "$T/src3/install.sh"; rm -rf "$T/src3/skills/hq-launch" "$T/src3/install.sh.bak"
+inst3 --list; grep -q "hq-launch.*孤儿" "$T/out" && ok "--list 标出孤儿副本" || bad "C-20 list" "$(grep launch "$T/out")"
+inst3 --update; rc=$?
+[ $rc = 0 ] && [ ! -e "$T/h/.claude/skills/hq-launch" ] && grep -q "移走孤儿副本.*hq-launch" "$T/out" && [ -n "$(find "$T/h/.hq-orchestrator/backup" -path '*/hq-launch/SKILL.md')" ] \
+  && ok "--update 把孤儿副本移到备份目录" || bad "C-20 update orphan" "rc=$rc $(tail -3 "$T/out")"
+fresh; mkdir -p "$T/h/.gemini/skills"
+for s in hq hq-retro; do cp -R "$RD/skills/$s" "$T/h/.gemini/skills/$s"
+  printf '{"name":"%s","version":"0.11.2","source":"/x","dir_key":"gemini","scope":"user","hosts":["gemini"],"installed_at":"2026-11-30T00:00:00Z"}\n' "$s" >"$T/h/.gemini/skills/$s/.hq-install.json"; done
+inst --host claude; inst --list
+[ "$(grep -c '\.gemini/skills/hq.*孤儿' "$T/out")" = 2 ] && ok "--list 标出 gemini 目录里的孤儿副本" || bad "C-20 gemini list" "$(grep gemini "$T/out")"
+inst --uninstall; rc=$?
+[ $rc = 0 ] && [ -z "$(ls -A "$T/h/.gemini/skills")" ] && ok "--uninstall 删除 gemini 孤儿副本" || bad "C-20 gemini uninstall" "rc=$rc"
+
+# F7-5 (C-21) 本地改过 calibration.md：--update 列出差异、不改（退出码 3）；--force 覆盖但另存；会降级时拒绝；同版本同内容不重写
+fresh; inst --host claude; C="$T/h/.claude/skills/hq/calibration.md"; echo "| Claude Code | 我的自定义映射 |" >>"$C"
+mksrc 9.0.0; inst3 --update; rc=$?
+[ $rc = 3 ] && grep -q "我的自定义映射" "$C" && grep -q "+| Claude Code | 我的自定义映射 |" "$T/out" && grep -q "本地改过 calibration.md" "$T/out" \
+  && ok "本地改过 calibration.md => 列出差异、不覆盖（退出码 3）" || bad "C-21 local change" "rc=$rc $(tail -3 "$T/out")"
+inst3 --update --force; rc=$?
+[ $rc = 0 ] && ! grep -q "我的自定义映射" "$C" && [ "$(ver_of "$T/h/.claude/skills/hq")" = 9.0.0 ] \
+  && grep -rq "我的自定义映射" "$T/h/.hq-orchestrator/backup" && ok "--force 覆盖本地改动，改过的旧副本另存" || bad "C-21 force" "rc=$rc $(tail -3 "$T/out")"
+fresh; inst --host claude
+for f in "$T"/h/.claude/skills/*/.hq-install.json; do sed -i.bak 's/"version":"[^"]*"/"version":"99.0.0"/' "$f"; rm -f "$f.bak"; done
+inst --update; rc=$?
+[ $rc = 3 ] && grep -q "不降级" "$T/out" && [ "$(ver_of "$T/h/.claude/skills/hq")" = 99.0.0 ] && ok "会降级 => 拒绝（退出码 3），副本不动" || bad "C-21 downgrade" "rc=$rc $(tail -2 "$T/out")"
+fresh; inst --host claude; cp "$T/h/.claude/skills/hq/.hq-install.json" "$T/m0"; inst --update; rc=$?
+[ $rc = 0 ] && cmp -s "$T/m0" "$T/h/.claude/skills/hq/.hq-install.json" && grep -q "已是最新" "$T/out" && ok "同版本同内容 --update 不重写" || bad "C-21 same version" "rc=$rc"
+# 没有文件清单的旧副本（v0.24.6 及以前装的）：有同版本原件时据此判断；没有原件时更新并另存旧副本、给出提示
+fresh; inst --host claude; rm -f "$T"/h/.claude/skills/*/.hq-install.sum; echo "| 自定义 |" >>"$T/h/.claude/skills/hq/calibration.md"
+mkdir -p "$T/h/.hq-orchestrator/v$(sed -n 's/^HQ_VERSION=//p' "$INST")"; cp -R "$RD/skills" "$T/h/.hq-orchestrator/v$(sed -n 's/^HQ_VERSION=//p' "$INST")/"
+mksrc 9.0.0; inst3 --update; rc=$?
+[ $rc = 3 ] && grep -q "本地改过 calibration.md" "$T/out" && ok "没有文件清单时按下载缓存里的同版本原件判断本地改动" || bad "C-21 pristine" "rc=$rc $(tail -3 "$T/out")"
+rm -rf "$T/h/.hq-orchestrator"; inst3 --update; rc=$?
+[ $rc = 0 ] && grep -q "没有文件清单" "$T/out" && grep -rq "| 自定义 |" "$T/h/.hq-orchestrator/backup" && ok "没有清单也没有原件：更新并另存旧副本" || bad "C-21 nobase" "rc=$rc $(tail -3 "$T/out")"
+
+# F7-6 (AG-07) CHANGELOG.md 随 hq 安装，并记进文件清单
+fresh; inst --host claude
+cmp -s "$RD/CHANGELOG.md" "$T/h/.claude/skills/hq/CHANGELOG.md" && grep -q ' ./CHANGELOG.md$' "$T/h/.claude/skills/hq/.hq-install.sum" && [ ! -e "$T/h/.claude/skills/hq-retro/CHANGELOG.md" ] \
+  && ok "CHANGELOG.md 装进 hq 技能目录" || bad "AG-07 changelog" "-"
+
+# F7-7 (AG-D04) 已装的子代理模板、Codex 放行规则与新版本不同：--update 提示差异和刷新命令；--with-agents / --with-codex-rules 刷新，保留模型
+fresh; inst --host codex --with-agents --with-codex-rules --model-map 'T0=m-one#high,T3=m-three'
+sed -i.bak '/^BLOCKERS:/d' "$T/ag/hq-t0.toml" "$T/ag/hq-t3.toml"; rm -f "$T/ag"/*.bak
+echo '# 旧版本的规则' >>"$T/h/.codex/rules/hq.rules"
+inst --update; rc=$?
+[ $rc = 0 ] && grep -q "子代理模板与 v.* 不同（hq-t0.toml hq-t3.toml）" "$T/out" && grep -q "install.sh --update --with-agents" "$T/out" && ! grep -q '^BLOCKERS' "$T/ag/hq-t0.toml" \
+  && grep -q "放行规则 .*不同" "$T/out" && ok "--update 提示模板和规则过期，不擅自改" || bad "D-04 notice" "rc=$rc $(tail -5 "$T/out")"
+inst --update --with-agents --with-codex-rules; rc=$?
+[ $rc = 0 ] && grep -q '^BLOCKERS' "$T/ag/hq-t0.toml" && grep -qx 'model = "m-one"' "$T/ag/hq-t0.toml" && grep -qx 'model_reasoning_effort = "high"' "$T/ag/hq-t0.toml" \
+  && grep -qx 'model = "m-three"' "$T/ag/hq-t3.toml" && grep -q '^model = "<' "$T/ag/hq-t1.toml" && ! grep -q '旧版本的规则' "$T/h/.codex/rules/hq.rules" \
+  && grep -qF "$T/h/.agents/skills/hq/scripts/cli-worker.sh" "$T/h/.codex/rules/hq.rules" && [ -n "$(find "$T/h/.hq-orchestrator/backup" -name hq-t0.toml)" ] \
+  && ok "--update --with-agents 刷新模板（保留模型和思考深度）、--with-codex-rules 刷新规则，旧文件另存" || bad "D-04 refresh" "rc=$rc $(tail -5 "$T/out")"
+inst --update --model-map 'T0=x'; rc=$?
+[ $rc = 2 ] && ok "--update 不接受 --model-map" || bad "update model-map" "rc=$rc"
+
+# ===== F11 子代理模板的交付块直接喂给 scale.py 的交付解析；F8 模型只支持的思考深度随模型一起渲染 =====
+SCALE="$RD/skills/hq/scripts/scale.py"
+fill() {  # 把模板里的交付块填成一份真实的交付
+  sed -E -e 's/^STATUS: .*/STATUS: DONE/' -e 's/^VERIFY: .*/VERIFY: bash tests\/test_x.sh -> 3 passed, 0 failed/' \
+      -e 's/^(BRANCH|CHANGES|CHECKPOINTS|DERIVED|RISKS|QUESTIONS|BLOCKERS): .*/\1: none/' "$1"
+}
+for f in "$RD"/adapters/codex/agents/hq-t*.toml "$RD"/adapters/opencode/agents/hq-t*.md; do
+  b=$(basename "$f")
+  grep -qx '## 交付' "$f" && grep -q '^BLOCKERS: ' "$f" || { bad "F11 template $b" "缺 ## 交付 或 BLOCKERS"; continue; }
+  r1=$(fill "$f" | python3 -I "$SCALE" delivered); rc1=$?
+  r0=$(python3 -I "$SCALE" delivered <"$f"); rc0=$?
+  [ $rc1 = 0 ] && [ $rc0 = 1 ] && printf '%s' "$r0" | grep -q '"reason": *"section_' && ok "F11 ${b}：填好的交付块通过 scale.py delivered，没填的不算交付" \
+    || bad "F11 delivery $b" "filled rc=$rc1 $r1 / raw rc=$rc0 $r0"
+done
+grep -q 'workdir' "$RD/adapters/codex/agents/hq-t2.toml" && grep -q 'git -C' "$RD/adapters/codex/agents/hq-t2.toml" && ok "codex 模板写明提交用 workdir 参数" || bad "F11 workdir" "-"
+R="$RD/adapters/render.sh"
+rm -rf "$T/r3"; bash "$R" --format codex --out "$T/r3" --model-map 'T3=gpt-big#xhigh,T0=gpt-small' >/dev/null 2>&1
+grep -qx 'model = "gpt-big"' "$T/r3/hq-t3.toml" && grep -qx 'model_reasoning_effort = "xhigh"' "$T/r3/hq-t3.toml" && grep -qx 'model_reasoning_effort = "low"' "$T/r3/hq-t0.toml" \
+  && ok "codex --model-map 模型#深度 写进 model_reasoning_effort" || bad "F8 codex effort" "$(grep -E '^model' "$T/r3/hq-t3.toml" | tr '\n' ' ')"
+bash "$R" --format codex --out "$T/r4" --model-map 'T0=m#bogus' >/dev/null 2>&1; rc=$?
+[ $rc = 2 ] && ok "codex --model-map 不认识的深度 => 2" || bad "F8 bad effort" "rc=$rc"
+mkdir -p "$T/fc2"; HO="$RD/tests/fixtures/codex-models/high-only.json"
+printf '#!/bin/sh\n[ "$1 $2" = "debug models" ] && cat "%s" && exit 0\nexit 1\n' "$HO" >"$T/fc2/codex"; chmod +x "$T/fc2/codex"
+fresh; PATH="$T/fc2:$PATH" HOME="$T/h" CODEX_HOME="$T/h/.codex" bash "$INST" --host codex --with-agents --model-map auto >"$T/out" 2>&1; rc=$?
+[ $rc = 0 ] && grep -qx 'model = "high-only"' "$T/h/.codex/agents/hq-t0.toml" && grep -qx 'model_reasoning_effort = "high"' "$T/h/.codex/agents/hq-t0.toml" \
+  && grep -qx 'model_reasoning_effort = "high"' "$T/h/.codex/agents/hq-t2.toml" && ok "只支持 high 的模型：--model-map auto 渲染成 high（以前是 low）" \
+  || bad "F8 high-only render" "rc=$rc $(grep -h effort "$T/h/.codex/agents/hq-t0.toml" 2>/dev/null) $(tail -2 "$T/out")"
 
 echo "----"
 echo "SUMMARY: $pass passed, $fail failed"

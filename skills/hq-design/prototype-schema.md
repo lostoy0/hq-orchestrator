@@ -38,7 +38,7 @@
 | id | 是 | `FL-01`… |
 | title | 是 | 流程名，如“注册到完成第一笔记账” |
 | requirements | 是 | 覆盖哪些需求 |
-| account | 否 | 流程开始前先登录的演示账号 `id`；不写就以未登录状态开始 |
+| account | 否 | 流程开始前先登录的演示账号 `id`（只在打开第一页之前登录一次，流程里退出登录后不会自动恢复）；不写就以未登录状态开始 |
 | steps | 是 | 按顺序执行的步骤，第一步必须是 `goto` |
 
 步骤（每步一个对象，只用一种动作）：
@@ -61,8 +61,8 @@ python3 <hq 技能目录>/scripts/prototype-check.py design/prototype [--prd doc
 node <hq 技能目录>/scripts/prototype-walk.mjs design/prototype --out design/screens
 ```
 
-- `prototype-check.py`（只读，只要 Python）：清单格式、文件存在、状态区块齐全、本地链接都能打开、页面都能从入口走到、流程引用的页面和 testid 存在、没有引用外部网络资源、页面里没写死颜色；带 `--prd` 时检查每个有界面的 P0/P1 功能都有页面、P0 功能都有流程覆盖。
-- `prototype-walk.mjs`（需要 Node 和 Playwright）：启动本地服务，逐页逐状态打开并截图到 `--out`，记录控制台报错，按 `flows` 逐步执行。退出码 0 = 全部通过，1 = 有失败，2 = 参数错误或清单、脚本读不了，3 = 没有 Playwright（能力缺口，按本目录 `SKILL.md` 和 hq 的 `references/blockers.md` 先补救；用户明确接受降级后才在评审记录里写“未自动走查（用户同意）”）。
+- `prototype-check.py`（只读，只要 Python）：清单格式、文件存在、状态区块齐全、本地链接都能打开、页面都能从入口走到、流程引用的页面和 testid 存在、没有引用外部网络资源、页面里没写死颜色；带 `--prd` 时检查每个有界面的 P0/P1 功能都有页面、P0 功能都有流程覆盖。声明了的状态区块不能是空的；`na` 的原因不能只写“无”“-”；带 `--prd` 时，覆盖 P0 的流程要有 click/fill/select，并在最后一个操作之后用 expect/see 断言终态（只 goto 的流程只算冒烟，`summary.smoke_flows` 列出）。
+- `prototype-walk.mjs`（需要 Node 和 Playwright）：启动本地服务，逐页逐状态打开并截图到 `--out`（区块显示了但没有文字也没有可见元素算失败），记录控制台报错，按 `flows` 逐步执行（结果带 `kind`：smoke / interaction）。退出码 0 = 全部通过，1 = 有失败，2 = 参数错误或清单、脚本读不了，3 = 没有 Playwright（能力缺口，按本目录 `SKILL.md` 和 hq 的 `references/blockers.md` 先补救；用户明确接受降级后才在评审记录里写“未自动走查（用户同意）”）。
 
 ## 外来格式原型
 

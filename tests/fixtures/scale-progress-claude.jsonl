@@ -1,0 +1,7 @@
+{"type":"system","subtype":"init","session_id":"s-1","model":"sonnet"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"HQ-PROGRESS done=4 total=40"}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"pytest tests/pages -q"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"12 passed in 3.1s"}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Pages 5-12 done.\n\nHQ-PROGRESS done=12 total=40 rework=1"}]}}
+{"type":"usage","total":9999}
+{"type":"result","subtype":"success","is_error":false,"duration_ms":1000,"num_turns":4,"result":"still working","total_cost_usd":0.01}

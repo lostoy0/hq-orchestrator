@@ -17,11 +17,11 @@
 | 能力 | 怎么做 | 不支持时的降级 |
 |---|---|---|
 | spawn_worker | 有 shell 时用 W 通道。**优先用宿主自己的 CLI**（不需要 `worker_clis` 授权）：Cursor 宿主用 `cli-worker.sh start --cli cursor --model <m> ...`；能按任务指定模型，档位因此生效。cursor 的 `workspace-write` 实际是全权限（`--force`），每个项目首次使用前要用户同意并运行一次 `cli-worker.sh allow-unsandboxed --cli cursor`，否则 `start` 以退出码 2 拒绝（见 `../runtimes.md` W 节）。其他 CLI（codex、claude、opencode）属跨厂商，需 `worker_clis` 授权 | 降级模式：主会话按同样的计划**串行**亲自执行，channel 记 `main` |
-| monitor | W：`cli-worker.sh status --id <id>` / `list` | 降级模式下不需要 |
+| monitor | W：`cli-worker.sh wait [--id <id>] --timeout <分钟>` 阻塞到任一 worker 结束或超时（超时输出带各 worker 的 `idle_sec` 和资源读数；宿主的命令有时长上限时，`--timeout` 设得比它短）；`status --id <id>`（运行中带 `idle_sec`）/ `list` 看状态 | 降级模式下不需要 |
 | message_worker | 不支持 | W 任务 `stop` 后带补充信息重新 `start` |
-| stop_worker | W：`cli-worker.sh stop --id <id>` | — |
+| stop_worker | W：`cli-worker.sh stop --id <id>`（worktree 和分支保留，确认不要了用 `clean --id <id>` 删） | — |
 | worker_usage | W：`cli-worker.sh usage --id <id>`；主会话自身用量通常拿不到 | 填 null，不估算 |
-| schedule_checkin | 不支持 | 等待期间定期 `cli-worker.sh list` |
+| schedule_checkin | 不支持 | 等待期间运行 `cli-worker.sh wait --timeout <巡检间隔分钟>`：有 worker 结束就处理，超时就核对进度与资源后接着等；也可定期 `list` |
 | remote_workers | 不支持 | — |
 | local_machine | 不适用：这些工具在本地运行 | — |
 | concurrency_limit | 只用 `resources.sh` 算出的本地槽位 | — |

@@ -41,8 +41,14 @@ FAKE_WRITE=out.txt W start --id cw1 --cli codex --model m1 --brief "$T/brief.md"
 s=$(wait_state cw1 done)
 [ "$s" = done ] && git show hq/cw1:out.txt >/dev/null 2>&1 && [ -z "$(git -C .hq/worktrees/cw1 status --porcelain)" ] && [ -z "$(git status --porcelain)" ] \
   && ok "codex workspace-write changes committed on hq/<id> by cli-worker" || bad "codex proxy commit" "$s $(git log --oneline hq/cw1 | head -2)"
+# 只读档位“没有代提交”看提交和文件（分支仍在基线、worker 写的文件留在 worktree 没进分支、主工作区干净），
+# 不看 notes 里有没有“cli-worker”：网络隔离提示（CODEX_SANDBOX_NETWORK_DISABLED=1）里也有这个词（CX-34）
+no_proxy_commit() { # <id> [<worker 写的文件>]
+  [ "$(git rev-parse "hq/$1")" = "$(cat ".hq/workers/$1/base_sha")" ] && [ -z "$(git status --porcelain)" ] || return 1
+  [ -z "${2:-}" ] || { [ -f ".hq/worktrees/$1/$2" ] && ! git cat-file -e "hq/$1:$2" 2>/dev/null; }
+}
 FAKE_WRITE=out.txt W start --id cw2 --cli codex --model m1 --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
-s=$(wait_state cw2 done); ! git show hq/cw2:out.txt >/dev/null 2>&1 && ! grep -q 'cli-worker' .hq/workers/cw2/notes 2>/dev/null && ok "codex read-only -> no proxy commit" || bad "codex read-only commit" "$s"
+s=$(wait_state cw2 done); [ "$s" = done ] && no_proxy_commit cw2 out.txt && ok "codex read-only -> no proxy commit" || bad "codex read-only commit" "$s $(git log --oneline -2 hq/cw2)"
 FAKE_WRITE=out.txt FAKE_EXIT=3 W start --id cw3 --cli codex --model m1 --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state cw3 failed); [ "$s" = failed ] && ! git show hq/cw3:out.txt >/dev/null 2>&1 && ok "codex failure -> no proxy commit" || bad "codex failure commit" "$s"
 
@@ -123,8 +129,8 @@ grep -q -- 'headless --patch .*/backends/dsh.patch.yml --json --permission-mode 
 grep -q '"provider":"deepseek-official","model":"deepseek-flash","effort":"low"' .hq/workers/ds1/out.jsonl && ok "dsh model via HQ_DSH_* (default provider)" || bad "dsh env" "$(sed -n 2p .hq/workers/ds1/out.jsonl)"
 # (600+40+10)+(200+50+0)=900，cacheRead 不计
 u=$(W usage --id ds1); [ "$(jget "$u" tokens)" = 900 ] && [ "$(jget "$u" cost_usd)" = null ] && ok "usage dsh summed over steps (cache read excluded)" || bad "usage dsh" "$u"
-W start --id ds2 --cli dsh --model myprov/v4-pro --effort medium --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
-s=$(wait_state ds2 done); grep -q '"provider":"myprov","model":"v4-pro","effort":"high"' .hq/workers/ds2/out.jsonl && grep -q -- '--permission-mode read-only' .hq/workers/ds2/out.jsonl && grep -q 'medium' .hq/workers/ds2/notes && ! grep -q 'cli-worker' .hq/workers/ds2/notes && ok "dsh provider/model split, medium->high noted, read-only no proxy commit" || bad "dsh ro" "$(sed -n 2p .hq/workers/ds2/out.jsonl) $(cat .hq/workers/ds2/notes 2>&1)"
+FAKE_WRITE=out.txt W start --id ds2 --cli dsh --model myprov/v4-pro --effort medium --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ds2 done); grep -q '"provider":"myprov","model":"v4-pro","effort":"high"' .hq/workers/ds2/out.jsonl && grep -q -- '--permission-mode read-only' .hq/workers/ds2/out.jsonl && grep -q 'medium' .hq/workers/ds2/notes && no_proxy_commit ds2 out.txt && ok "dsh provider/model split, medium->high noted, read-only no proxy commit" || bad "dsh ro" "$(sed -n 2p .hq/workers/ds2/out.jsonl) $(cat .hq/workers/ds2/notes 2>&1)"
 W start --id ds3 --cli dsh --model m --effort xhigh --brief "$T/brief.md" >/dev/null 2>&1; rc=$?
 [ $rc -eq 2 ] && [ ! -e .hq/worktrees/ds3 ] && ok "dsh unsupported effort -> exit 2, nothing created" || bad "dsh effort" "rc=$rc"
 FAKE_WRITE=out.txt W start --id ds4 --cli dsh --model m --brief "$T/brief.md" >/dev/null 2>&1
@@ -151,8 +157,8 @@ grep -q -- '--output-format stream-json --new-project --model gemini-x --sandbox
 git show hq/ag1:out.txt >/dev/null 2>&1 && grep -q 'cli-worker' .hq/workers/ag1/notes && ok "antigravity workspace-write proxy commit" || bad "antigravity commit" "$(cat .hq/workers/ag1/notes 2>&1)"
 # result.usage：1200+120=1320，cache_read 不计
 u=$(W usage --id ag1); [ "$(jget "$u" tokens)" = 1320 ] && [ "$(jget "$u" cost_usd)" = null ] && [ "$(jget "$u" source)" = antigravity:result.usage ] && ok "usage antigravity from result (cache read excluded)" || bad "usage antigravity" "$u"
-W start --id ag2 --cli antigravity --model gemini-x-low --effort high --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
-s=$(wait_state ag2 done); grep -q -- '--mode plan' .hq/workers/ag2/out.jsonl && ! grep -q -- '--sandbox' .hq/workers/ag2/out.jsonl && ! grep -q -- '--effort' .hq/workers/ag2/out.jsonl && grep -q '忽略 --effort high' .hq/workers/ag2/notes && ! grep -q 'cli-worker' .hq/workers/ag2/notes && ok "antigravity read-only -> --mode plan; suffixed model drops --effort" || bad "antigravity ro" "$(head -1 .hq/workers/ag2/out.jsonl) $(cat .hq/workers/ag2/notes 2>&1)"
+FAKE_WRITE=out.txt W start --id ag2 --cli antigravity --model gemini-x-low --effort high --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ag2 done); grep -q -- '--mode plan' .hq/workers/ag2/out.jsonl && ! grep -q -- '--sandbox' .hq/workers/ag2/out.jsonl && ! grep -q -- '--effort' .hq/workers/ag2/out.jsonl && grep -q '忽略 --effort high' .hq/workers/ag2/notes && no_proxy_commit ag2 out.txt && ok "antigravity read-only -> --mode plan; suffixed model drops --effort" || bad "antigravity ro" "$(head -1 .hq/workers/ag2/out.jsonl) $(cat .hq/workers/ag2/notes 2>&1)"
 FAKE_NO_RESULT=1 W start --id ag3 --cli antigravity --model m --effort low --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state ag3 done); u=$(W usage --id ag3); [ "$(jget "$u" tokens)" = 1320 ] && [ "$(jget "$u" source)" = antigravity:step_update.usage ] && ok "usage antigravity summed over steps without result" || bad "usage antigravity steps" "$u"
 W start --id ag4 --cli antigravity --model m --brief "$T/brief.md" --sandbox danger-full-access >/dev/null 2>&1; rc=$?

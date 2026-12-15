@@ -253,7 +253,8 @@ class DowngradeSignal(Base):
     """v0.3.3 downgrade hint: risk=low only, actual/est normalized by the run median, < 0.7 with 1e-9 tolerance."""
 
     def build(self, n_low=5, low_risk="low", low=(5, 10), ctrl=(10, 10), n_ctrl=None, extra=()):
-        rows = [task("x", "l%d" % i, tier="T1", risk=low_risk, attempts=1, review_outcome="pass",
+        # C3 (2026-12-15): the hint's sample is the low-risk tasks with time, attempts, review and verify result
+        rows = [task("x", "l%d" % i, tier="T1", risk=low_risk, attempts=1, review_outcome="pass", verify_pass=True,
                      est_min=low[1], actual_min=low[0]) for i in range(n_low)]
         rows += [task("x", "c%d" % i, tier="T3", risk="med", attempts=1, review_outcome="pass",
                       est_min=ctrl[1], actual_min=ctrl[0]) for i in range(n_low + 1 if n_ctrl is None else n_ctrl)]
@@ -288,7 +289,8 @@ class DowngradeSignal(Base):
         self.assertEqual(t1[0]["n"], 5)
 
     def test_low_risk_not_all_first_pass_does_not_fire(self):
-        miss = [task("x", "lx", tier="T1", risk="low", attempts=2, review_outcome="pass", est_min=10, actual_min=5)]
+        miss = [task("x", "lx", tier="T1", risk="low", attempts=2, review_outcome="pass", verify_pass=True,
+                     est_min=10, actual_min=5)]
         self.assertNotIn("tier T1", self.scopes(self.build(extra=miss, n_ctrl=8)))
 
     def test_fewer_than_five_does_not_fire(self):

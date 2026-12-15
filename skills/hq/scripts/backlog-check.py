@@ -43,6 +43,13 @@ DEPRECATED_RE = re.compile(r"已废弃|已作废|deprecated", re.I)  # ids are n
 VAGUE_EVIDENCE_RE = re.compile(
     r"^(已经?(有|有实现|实现|完成|上线|做完?)了?|实现了?|完成了?|做了|有|是|同上|见代码|见仓库|略|无|"
     r"yes|y|true|done|ok|implemented|n/?a|tbd|todo|[-—…。.．\s]+)$", re.I)
+# an acceptance item that cannot be checked: the whole item is “功能正常” / “没问题” / “works”, nothing to test against
+VAGUE_ACCEPT_RE = re.compile(
+    r"^(功能|功能都|各项功能|页面|接口|系统|程序|一切|全部|整体|运行|使用)?"
+    r"(正常|正常工作|正常运行|正常使用|可用|能用|好用|没问题|没有问题|无问题|无误|无bug|没有bug|没bug|ok|完成|已完成|实现|已实现|"
+    r"符合预期|达到预期|满足需求|满足要求|符合需求|符合要求|按需求实现|按设计实现|跟设计一致|与设计一致|测试通过|通过测试|验收通过|通过|"
+    r"同上|待定|待补|略|无)$"
+    r"|^(it )?(works?|working|ok|okay|done|pass(es|ed)?|as expected|works as expected|no bugs?|tbd|todo|n/?a|lgtm)$", re.I)
 
 
 def tier_for(score):
@@ -64,6 +71,14 @@ def is_int(v):
 
 def evidence_ok(v):
     return is_str(v) and not VAGUE_EVIDENCE_RE.match(v.strip())
+
+
+def vague_acceptance(v):
+    """True for an acceptance item with nothing to check, such as “功能正常。” or “works”."""
+    if not isinstance(v, str):
+        return False
+    s = re.sub(r"\s+", " ", re.sub(r"[\s。.!！,，;；、~～]+$", "", v.strip())).lower()
+    return bool(VAGUE_ACCEPT_RE.match(s) or VAGUE_ACCEPT_RE.match(s.replace(" ", "")))
 
 
 def prd_index(text, prefixes):
@@ -384,6 +399,10 @@ def check(doc, prd_text=None):
         if not ok_score:
             E(w, "score 必须含 %s，每项 0–2 的整数" % "/".join(DIMS))
         if t.get("status") not in ("done", "dropped"):  # finished and cancelled tasks are history, not re-judged
+            for i, a in enumerate(t.get("acceptance") if is_str_list(t.get("acceptance")) else []):
+                if vague_acceptance(a):
+                    E(w, "acceptance 第 %d 条“%s”无法检验：写成能判定对错的条件，例如“断网时显示重试按钮”“密码错 5 次锁定 10 分钟”"
+                      % (i + 1, a.strip()))
             vl = t.get("verify_level")
             if vl in NEED_CMD and not is_str(t.get("verify_cmd")):
                 E(w, "verify_level 为 %s 时必须写 verify_cmd（能复跑的验证命令）" % vl)

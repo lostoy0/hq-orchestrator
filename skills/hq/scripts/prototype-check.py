@@ -26,6 +26,8 @@ SCHEMA = "hq-prototype/1"
 PLATFORMS = {"web", "ios", "android", "mini"}
 STATES = ["default", "empty", "loading", "error", "forbidden", "first"]
 ACTIONS = {"goto", "click", "fill", "select", "expect", "see"}
+OPERATIONS = ("click", "fill", "select")  # what a user does; goto alone only opens a page
+NOT_CONTENT_TAGS = {"script", "style", "template", "noscript"}
 REQUIRED_INCLUDES = ["../manifest.js", "../data/seed.js", "../assets/app.js", "../assets/tokens.css", "../assets/base.css"]
 HEX_RE = re.compile(r"#[0-9a-fA-F]{3,8}\b")
 TESTID_RE = re.compile(r"^\[data-testid=['\"]?([\w-]+)['\"]?\]$")
@@ -62,9 +64,35 @@ class Page(HTMLParser):
         self.body_page = None
         self.style_text = []
         self._in_style = False
+        self._in_hidden = 0  # inside script/style/template/noscript
+        self.filled = {}  # state -> True when at least one of its blocks has content
+        self._blocks = []  # open state blocks: [tag, states, same-tag nesting, has content]
+
+    def _content(self):
+        for b in self._blocks:
+            b[3] = True
+
+    def _close(self, b):
+        for s in b[1]:
+            self.filled[s] = self.filled.get(s, False) or b[3]
+
+    def close(self):
+        super().close()
+        for b in self._blocks:
+            self._close(b)
+        self._blocks = []
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
+        for b in self._blocks:
+            if b[0] == tag:
+                b[2] += 1
+        if tag in NOT_CONTENT_TAGS:
+            self._in_hidden += 1
+        elif not self._in_hidden:
+            self._content()  # any element counts: a list the page script fills, an icon, an input
+        if a.get("data-hq-state") and not self._in_hidden:
+            self._blocks.append([tag, a["data-hq-state"].split(), 0, False])
         if tag == "body":
             self.body_page = a.get("data-hq-page")
         for k in ("href", "src"):
@@ -90,16 +118,32 @@ class Page(HTMLParser):
     def handle_endtag(self, tag):
         if tag == "style":
             self._in_style = False
+        if tag in NOT_CONTENT_TAGS and self._in_hidden:
+            self._in_hidden -= 1
+        for b in list(self._blocks):
+            if b[0] == tag:
+                if b[2]:
+                    b[2] -= 1
+                else:
+                    self._close(b)
+                    self._blocks.remove(b)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
 
     def handle_data(self, data):
         if self._in_style:
             self.style_text.append(data)
+        if data.strip() and not self._in_hidden:
+            self._content()
 
 
 def parse_html(path):
     p = Page()
     with open(path, encoding="utf-8", errors="replace") as fh:
         p.feed(fh.read())
+    p.close()
     return p
 
 
@@ -111,8 +155,15 @@ def load_doc_check():
     return mod
 
 
+def smoke_flow(steps):
+    """True when a flow only opens pages: no click/fill/select, or no expect/see after the last of them."""
+    acts = [next((k for k in s if k in ACTIONS), None) if isinstance(s, dict) else None for s in steps]
+    last = max([i for i, k in enumerate(acts) if k in OPERATIONS] or [-1])
+    return last < 0 or not any(k in ("expect", "see") for k in acts[last + 1:])
+
+
 def prd_ui_requirements(text):
-    """{id: priority} for F- requirements that have a UI (界面状态 not 不适用)."""
+    """{id: priority} for F- requirements that have a UI (界面状态 not “不适用（原因）”)."""
     dc = load_doc_check()
     _, body, _ = dc.split_frontmatter(text.replace("\r\n", "\n"))
     body = dc.COMMENT_RE.sub("", body)
@@ -124,13 +175,14 @@ def prd_ui_requirements(text):
         f = dc.fields(body[st:end])
         pr = (f.get("优先级") or [""])[0]
         allf[m.group(1)] = pr
-        if not " ".join(f.get("界面状态", [])).startswith("不适用"):
+        if not dc.ui_not_applicable(" ".join(f.get("界面状态", []))):  # “不适用” without a reason waives nothing
             out[m.group(1)] = pr
     return out, allf
 
 
 def check(root, prd_text=None):
     errs, warns = [], []
+    dc = load_doc_check()
     E = lambda w, m: errs.append("%s: %s" % (w, m))
     W = lambda w, m: warns.append("%s: %s" % (w, m))
     try:
@@ -191,9 +243,14 @@ def check(root, prd_text=None):
                 E(pid, "未知状态 %s" % s)
             elif s not in h.states:
                 E(pid, "声明了 %s 状态，但页面里没有 data-hq-state=\"%s\" 的区块" % (s, s))
+            elif not h.filled.get(s):
+                E(pid, "声明了 %s 状态，但 data-hq-state=\"%s\" 的区块是空的（照模板拷来没填？把这个状态的界面做出来，"
+                       "或者从 states 去掉、在 na 里写原因）" % (s, s))
         for s in STATES:
             if s not in states and not (isinstance(na.get(s), str) and na[s].strip()):
                 E(pid, "没做 %s 状态，也没在 na 里写原因" % s)
+            elif s not in states and not dc.reason_ok(na[s]):
+                E(pid, "na 里 %s 的原因“%s”说不清为什么不做：写明原因，如“登录页没有列表数据”" % (s, na[s].strip()))
         got = {os.path.normpath(os.path.join(os.path.dirname(path), r.split("?")[0])) for r in h.refs}
         for inc in REQUIRED_INCLUDES:  # resolved against the prototype root, wherever the page lives
             want = os.path.normpath(os.path.join(root, inc[3:]))
@@ -269,7 +326,7 @@ def check(root, prd_text=None):
                 W(pid, "从入口 %s 顺着链接走不到这一页（也没有流程用到它）" % entry)
 
     # flows
-    fids = set()
+    fids, smoke = set(), []
     for i, fl in enumerate(flows):
         if not isinstance(fl, dict) or not re.match(r"^FL-\d{2,}$", str(fl.get("id", ""))):
             E("flows[%d]" % i, "id 必须形如 FL-01"); continue
@@ -286,6 +343,8 @@ def check(root, prd_text=None):
         steps = fl.get("steps") if isinstance(fl.get("steps"), list) else []
         if not steps:
             E(w, "steps 不能为空"); continue
+        if smoke_flow(steps):
+            smoke.append(w)
         for j, st in enumerate(steps, 1):
             acts = [k for k in st if k in ACTIONS] if isinstance(st, dict) else []
             if len(acts) != 1:
@@ -314,7 +373,14 @@ def check(root, prd_text=None):
     if prd_text is not None:
         ui, allf = prd_ui_requirements(prd_text)
         on_pages = {r for p in byid.values() for r in (p.get("requirements") or [])}
-        in_flows = {r for f in flows if isinstance(f, dict) for r in (f.get("requirements") or [])}
+        in_flows = {r for f in flows if isinstance(f, dict) and f.get("id") not in smoke
+                    for r in (f.get("requirements") if isinstance(f.get("requirements"), list) else [])}
+        for f in flows:
+            if isinstance(f, dict) and f.get("id") in smoke and isinstance(f.get("requirements"), list):
+                p0 = [r for r in f["requirements"] if allf.get(r) == "P0"]
+                if p0:
+                    E(f["id"], "覆盖 P0 需求 %s，但只是直达页面的冒烟流程：P0 流程要有点击、输入或选择，并在最后一个操作之后用 "
+                               "expect / see 断言最终状态" % "、".join(p0))
         for r in sorted(on_pages | in_flows):
             if r not in allf and re.match(r"^F-\d{3,}$", str(r)):
                 E("需求", "%s 在需求文档里不存在" % r)
@@ -324,7 +390,7 @@ def check(root, prd_text=None):
             if pr == "P0" and r not in in_flows:
                 W("需求", "%s（P0）没有流程覆盖" % r)
     summary = {"pages": len(byid), "flows": len(fids), "accounts": len(accounts), "platform": man.get("platform"),
-               "reachable": len(seen)}
+               "reachable": len(seen), "smoke_flows": smoke}
     return man, errs, warns, summary
 
 

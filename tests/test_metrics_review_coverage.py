@@ -129,8 +129,9 @@ class ReviewedDenominatorTest(Base):
 
     def test_low_risk_downgrade_over_reviewed(self):
         # 5 reviewed low-risk passes + 2 unreviewed low-risk tasks still allow the downgrade hint
-        rows = [task(i, tier="T3", risk="low", attempts=1, review_outcome="pass", est_min=10, actual_min=10)
-                for i in range(5)]
+        # C3 (2026-12-15): the hint's sample also needs the verification result (verify_pass)
+        rows = [task(i, tier="T3", risk="low", attempts=1, review_outcome="pass", est_min=10, actual_min=10,
+                     verify_pass=True) for i in range(5)]
         rows += [task(10 + i, tier="T3", risk="low", est_min=10, actual_min=10) for i in range(2)]
         rows += [task(20 + i, tier="T1", est_min=10, actual_min=40, attempts=1, review_outcome="pass") for i in range(7)]
         r = self.rep(rows)

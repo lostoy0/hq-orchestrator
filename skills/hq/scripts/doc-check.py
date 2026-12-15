@@ -33,10 +33,24 @@ COMP_TYPES = {"直接", "间接", "替代"}
 COMP_DEPTH = {"深挖", "简析"}
 MIN_CITES = {"深挖": 5, "简析": 2}
 OFFLINE_BANNER = "未联网"
+# search engine result pages: a search snippet is not a source (stages/common.md section 7)
+SEARCH_HOST_RE = re.compile(r"(^|\.)(google|bing|baidu|sogou|so|sm|yandex|duckduckgo|yahoo|naver|ecosia|startpage|brave|360)\.[a-z.]+$", re.I)
+SEARCH_QUERY_RE = re.compile(r"(^|&)(q|wd|word|query|p|text|keyword|search_query)=", re.I)
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 CITE_RE = re.compile(r"\[(S\d+)\]")
 COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
-PLACEHOLDER_RE = re.compile(r"<[^<>\n/]{1,20}>")  # template placeholders such as <功能名>
+# Template placeholders such as <功能名>: the templates are Chinese, so a placeholder has a CJK character inside;
+# it does not follow a letter or digit (List<Item>, Promise<订单>), does not start with a space, a digit, `!` or `/`
+# (`< 1.5s，成功率 >`, `<200ms 且 >`, comments, closing tags) and is not an HTML tag with attributes
+# (<input placeholder="邮箱">). Code blocks and inline code are never searched.
+PLACEHOLDER_RE = re.compile(r"(?<![A-Za-z0-9_])<(?![\s\d!/])([^<>\n/]{1,40})>")
+CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
+HTML_TAG_RE = re.compile(r"^[A-Za-z][\w-]*(\s+[\w:-]+(\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s\"'=]+))?)+\s*$")
+ELLIPSIS_LINE_RE = re.compile(r"^[ \t]*(?:[-*+][ \t]*|\d+[.、)][ \t]*)?(?:…+|\.{3,})[ \t]*$", re.M)
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+# a reason that says nothing: "不适用（无）", "不做：-", na: {"empty": "无"}
+VAGUE_REASON_RE = re.compile(r"^(无|没有|略|不适用|不需要|无需|暂无|暂不|同上|待定|待补|n/?a|na|none|nil|tbd|todo|-+|—+|…+|\.+)$", re.I)
 FIELD_RE = re.compile(r"^- ([^：:\s][^：:]{0,15})[：:]\s*(.*)$")
 
 
@@ -56,9 +70,67 @@ def split_frontmatter(text):
     return meta, text[end + 4:].lstrip("\n"), True
 
 
+def fence_ranges(text):
+    """[(start, end)] character ranges of fenced code blocks (``` or ~~~, closed by the same character at least as
+    long; an unclosed fence runs to the end)."""
+    out, pos, open_ = [], 0, None
+    for line in text.splitlines(keepends=True):
+        m = FENCE_RE.match(line.rstrip("\n"))
+        if open_ is None:
+            if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+                open_ = (pos, m.group(1)[0], len(m.group(1)))
+        elif m and m.group(1)[0] == open_[1] and len(m.group(1)) >= open_[2] and not m.group(2).strip():
+            out.append((open_[0], pos + len(line)))
+            open_ = None
+        pos += len(line)
+    if open_ is not None:
+        out.append((open_[0], len(text)))
+    return out
+
+
+def strip_code(text):
+    """The text with fenced code blocks and inline code blanked out (same length, newlines kept)."""
+    blank_ = lambda s: re.sub(r"[^\n]", " ", s)
+    for a, b in reversed(fence_ranges(text)):
+        text = text[:a] + blank_(text[a:b]) + text[b:]
+    return INLINE_CODE_RE.sub(lambda m: blank_(m.group(0)), text)
+
+
+def find_placeholders(text):
+    """Template placeholders left in the text: <中文说明> and a line that is only "…"."""
+    t = strip_code(text)
+    out = [m.group(0) for m in PLACEHOLDER_RE.finditer(t)
+           if CJK_RE.search(m.group(1)) and not HTML_TAG_RE.match(m.group(1))]
+    if ELLIPSIS_LINE_RE.search(t):
+        out.append("…")
+    return out
+
+
+def reason_ok(text):
+    """A real reason, not 无 / - / 略 (punctuation and brackets around it do not count)."""
+    r = re.sub(r"^[\s（(：:，,、/／;；\-—]+|[\s）)。.!！，,;；]+$", "", text or "")
+    return len(r) >= 2 and not VAGUE_REASON_RE.match(r)
+
+
+def na_reason(rest):
+    """The reason written right after “不适用”: “（原因）” or “：原因”; '' when there is none."""
+    rest = rest.lstrip()
+    m = re.match(r"^[（(]([^）)]*)[）)]", rest) or re.match(r"^[：:]\s*([^/／；;]*)", rest)
+    return m.group(1).strip() if m else ""
+
+
+def ui_not_applicable(states):
+    """True when a feature's 界面状态 says the whole feature has no UI and gives a reason: “不适用（原因）”."""
+    s = (states or "").strip()
+    return s.startswith("不适用") and reason_ok(na_reason(s[3:]))
+
+
 def headings(body):
-    """[(level, title, start, end)] — end is where the next heading of the same or higher level starts."""
-    hs = [(len(m.group(1)), m.group(2).strip(), m.start()) for m in re.finditer(r"^(#{1,6})\s+(.+?)\s*$", body, re.M)]
+    """[(level, title, start, end)] — end is where the next heading of the same or higher level starts.
+    Lines inside fenced code blocks are not headings (a `# comment` in a bash block must not cut the section)."""
+    fences = fence_ranges(body)
+    hs = [(len(m.group(1)), m.group(2).strip(), m.start()) for m in re.finditer(r"^(#{1,6})\s+(.+?)\s*$", body, re.M)
+          if not any(a <= m.start() < b for a, b in fences)]
     out = []
     for i, (lv, t, st) in enumerate(hs):
         end = len(body)
@@ -127,6 +199,19 @@ def check_common(meta, has_fm, stage, E, W):
         E("元数据", "缺 based_on（没有上游写 []）")
 
 
+def placeholder_errors(body, hs, E, skip=()):
+    """Template placeholders anywhere in the body, reported per level-2 section (before the first one: 标题).
+    skip: (start, end) ranges already checked elsewhere (e.g. requirement blocks with their own message)."""
+    for a, b in skip:
+        body = body[:a] + re.sub(r"[^\n]", " ", body[a:b]) + body[b:]
+    cuts = [(0, "标题")] + [(st, re.sub(r"^\d+(\.\d+)*[.、)]?\s*", "", t)) for lv, t, st, _ in hs if lv == 2]
+    for i, (st, name) in enumerate(cuts):
+        end = cuts[i + 1][0] if i + 1 < len(cuts) else len(body)
+        ph = find_placeholders(body[st:end])
+        if ph:
+            E(name, "还有占位符：%s（模板没填完；确实是正文的写法用反引号括起来）" % "、".join(sorted(set(ph))[:3]))
+
+
 def open_decisions(body, hs):
     s = section(body, hs, "假设与待确认") or ""
     return sorted(set(re.findall(r"\bD-\d{2,}\b", s)))
@@ -144,7 +229,7 @@ def check_prd(text):
         if section(body, hs, k) is None:
             E("章节", "缺少二级标题“%s”" % k)
 
-    feats, nfrs = {}, {}
+    feats, nfrs, req_blocks = {}, {}, []
     for lv, t, st, end in hs:
         m = re.match(r"^(F|NFR)-(\d{3,})\b\s*(.*)$", t)
         if lv != 3 or not m:
@@ -156,9 +241,10 @@ def check_prd(text):
             E(w, "编号重复"); continue
         f = fields(body[st:end])
         target[rid] = f
-        if blank(name) or PLACEHOLDER_RE.search(name):
+        req_blocks.append((st, end))
+        if blank(name) or find_placeholders(name):
             E(w, "标题缺少名称")
-        ph = PLACEHOLDER_RE.findall(body[st:end].split("\n", 1)[-1])
+        ph = find_placeholders(body[st:end].split("\n", 1)[-1])
         if ph:
             E(w, "还有占位符：%s" % "、".join(sorted(set(ph))[:3]))
         prio = (f.get("优先级") or [""])[0]
@@ -168,19 +254,25 @@ def check_prd(text):
             E(w, "验收标准至少 1 条（写成编号列表）")
         if m.group(1) == "F":
             story = (f.get("用户故事") or [""])[0]
-            if blank(story) or "<" in story:
+            if blank(story) or find_placeholders(story):
                 E(w, "缺用户故事")
             elif not ("作为" in story and "我想" in story and "以便" in story):
                 W(w, "用户故事建议写成“作为…，我想…，以便…”")
             st_ = " ".join(f.get("界面状态", []))
             if not st_:
                 E(w, "缺界面状态（空、加载、错误、无权限、首次使用；不适用的写“不适用（原因）”）")
-            elif not st_.startswith("不适用"):
+            elif st_.startswith("不适用"):
+                if not ui_not_applicable(st_):
+                    E(w, "界面状态写了“不适用”，没写原因（或原因只是“无”“-”）：写成“不适用（原因）”，例如“不适用（后台定时任务，没有界面）”")
+            else:
                 miss = [s for s in UI_STATES if not re.search(r"(^|[/／\s；;])" + s + r"[：:]", st_)]
                 if miss:
                     E(w, "界面状态缺少：%s" % "、".join(miss))
                 if "…" in st_:
                     E(w, "界面状态还有占位符“…”")
+                bare = [m for m in re.finditer(r"不适用", st_) if not reason_ok(na_reason(st_[m.end():]))]
+                if bare:
+                    E(w, "界面状态里的“不适用”要写原因：写成“无权限：不适用（原因）”，原因不能只是“无”“-”")
             if blank((f.get("埋点") or [""])[0]):
                 W(w, "没写埋点")
         else:
@@ -234,15 +326,33 @@ def check_prd(text):
                 if not re.search(r"\b(F|NFR)-\d{3,}\b", ref):
                     E("上线必需项", "“%s”写了包含，但没写对应需求编号" % it)
             elif re.match(r"^(不做|不适用)[：:]\s*\S", v):
-                pass
+                if not reason_ok(re.split(r"[：:]", v, maxsplit=1)[1]):
+                    E("上线必需项", "“%s”写了“%s”，原因不能只是“无”“-”：写清为什么不做或不适用" % (it, v))
             else:
                 E("上线必需项", "“%s”的结论要写“包含（编号）”“不做：原因”或“不适用：原因”" % it)
 
+    placeholder_errors(body, hs, E, req_blocks)  # outside the requirement blocks, which were checked above
     ds = open_decisions(body, hs)
     if ds and meta.get("status") == "approved":
         E("元数据", "还有待决定事项 %s，status 不能是 approved" % ", ".join(ds))
     summary = {"features": len(feats), "p0": len(p0), "nfrs": len(nfrs), "open_decisions": ds}
     return errs, warns, summary
+
+
+def search_page(url):
+    """The search engine's host when the URL is a search results page, else None."""
+    m = re.match(r"^https?://([^/?#:]+)[^?#]*\??([^#]*)", url or "", re.I)
+    if m and SEARCH_HOST_RE.search(m.group(1)) and SEARCH_QUERY_RE.search(m.group(2)):
+        return m.group(1).lower()
+    return None
+
+
+def norm_url(url):
+    m = re.match(r"^(https?)://([^/?#]+)([^#]*)", url.strip(), re.I)
+    if not m:
+        return url.strip()
+    rest = m.group(3).rstrip("/") or ""
+    return "%s://%s%s" % (m.group(1).lower(), m.group(2).lower(), rest)
 
 
 def check_research(text):
@@ -263,6 +373,9 @@ def check_research(text):
         target = deep_target = None
     if mode == "offline" and OFFLINE_BANNER not in body.split("\n## ", 1)[0]:
         E("离线说明", "mode: offline 时，正文开头必须保留“本报告未联网…”的说明")
+    if mode == "offline":  # always said, however clean the rest is: nothing in an offline report was checked
+        W("离线说明", "mode: offline：报告未联网，来源和数字都没有核实，结论一律按“未核实”对待；只有用户明确同意降级时"
+                   "才能作为需求等下游阶段的依据（在“调研范围”写明），联网后要重跑")
     hs = headings(body)
     for k in RESEARCH_SECTIONS:
         if section(body, hs, k) is None:
@@ -270,7 +383,7 @@ def check_research(text):
 
     # sources
     src = section(body, hs, "来源") or ""
-    sources = {}
+    sources, urls = {}, {}
     for r in table_rows(src):
         if not r or not re.match(r"^S\d+$", r[0]):
             continue
@@ -280,6 +393,12 @@ def check_research(text):
         sources[sid] = r
         if len(r) < 4 or not re.match(r"^https?://\S+\.\S+", r[2]):
             E("来源", "%s 的链接必须是 http(s) 地址" % sid)
+        elif search_page(r[2]):
+            E("来源", "%s 是搜索结果页（%s），不算来源：打开搜到的原始页面，链接写原文地址" % (sid, search_page(r[2])))
+        else:
+            first = urls.setdefault(norm_url(r[2]), sid)
+            if first != sid:
+                W("来源", "%s 和 %s 是同一个链接，算一个来源" % (sid, first))
         if len(r) < 4 or not DATE_RE.match(r[3]):
             E("来源", "%s 的访问日期必须是 YYYY-MM-DD" % sid)
     body_wo_src = body.replace(src, "") if src else body
@@ -301,7 +420,7 @@ def check_research(text):
         blk = body[st:end]
         f = fields(blk)
         comps[cid] = f
-        if blank(m.group(2)) or "<" in m.group(2):
+        if blank(m.group(2)) or find_placeholders(m.group(2)):
             E(cid, "标题缺少名称")
         typ, dep = (f.get("类型") or [""])[0], (f.get("深度") or [""])[0]
         if typ not in COMP_TYPES:
@@ -309,9 +428,13 @@ def check_research(text):
         if dep not in COMP_DEPTH:
             E(cid, "深度必须是 深挖/简析")
         if mode == "online" and dep in MIN_CITES:
-            n = len(set(CITE_RE.findall(blk)))
+            # different pages, not different ids: a search results page or the same link under another id adds nothing
+            ids = set(CITE_RE.findall(blk))
+            n = len({norm_url(sources[s][2]) for s in ids if s in sources and len(sources[s]) >= 4
+                     and re.match(r"^https?://", sources[s][2]) and not search_page(sources[s][2])})
             if n < MIN_CITES[dep]:
-                E(cid, "%s的竞品至少引用 %d 个不同来源，现在 %d 个" % (dep, MIN_CITES[dep], n))
+                E(cid, "%s的竞品至少引用 %d 个不同来源，现在 %d 个%s" % (
+                    dep, MIN_CITES[dep], n, "（搜索结果页、重复链接、来源表里没有的编号不算）" if n < len(ids) else ""))
     deep = [c for c, f in comps.items() if (f.get("深度") or [""])[0] == "深挖"]
     if not comps:
         E("竞品详情", "没有任何竞品（三级标题“### C-01 名称”）")
@@ -332,8 +455,9 @@ def check_research(text):
         E("对需求的建议", "不能为空")
     if mode == "online" and OFFLINE_BANNER in body.split("\n## ", 1)[0]:
         W("离线说明", "mode: online，却保留了“未联网”说明，确认后删掉")
+    placeholder_errors(body, hs, E)
     summary = {"competitors": len(comps), "deep": len(deep), "sources": len(sources), "mode": mode,
-               "open_decisions": open_decisions(body, hs)}
+               "unverified": mode != "online", "open_decisions": open_decisions(body, hs)}
     return errs, warns, summary
 
 
@@ -349,6 +473,9 @@ MAX_NODES = 20
 MERMAID_RE = re.compile(r"```mermaid[ \t]*\n(.*?)```", re.S)
 NODE_RE = re.compile(r"(?<![\w-])([A-Za-z_]\w*)\s*(?:\(\[|\[\(|\(\(|\[\[|\[|\(|\{)")
 EDGE_RE = re.compile(r"(?:-->|-\.->|==>)(\|[^|]*\|)?")
+# a module named in 依赖, optionally followed by a bracket; “存量” in the bracket marks a dependency that already
+# exists in the code: a cycle made only of such edges is old (warning), a cycle with any other edge is new (error)
+MOD_DEP_RE = re.compile(r"(M-\d{2,})(?![\w-])\s*(?:[（(]([^）)]*)[）)])?")
 
 
 def diagram_kind(block):
@@ -394,6 +521,66 @@ def prd_requirements(text, live_only=False):
     return out
 
 
+def module_cycles(mods):
+    """[(cycle as a list of module ids, first == last, legacy)] — one example cycle per strongly connected group of
+    modules (or self-dependency) in the 依赖 fields. legacy: every edge inside the group is marked “存量”."""
+    edges = {}
+    for a, f in mods.items():
+        for m in MOD_DEP_RE.finditer(" ".join(f.get("依赖", []))):
+            if m.group(1) in mods:
+                e = (a, m.group(1))
+                edges[e] = edges.get(e, True) and "存量" in (m.group(2) or "")
+    adj = {a: [b for (x, b) in edges if x == a] for a in mods}
+    index, low, stack, on, groups = {}, {}, [], set(), []
+
+    def strong(v):  # Tarjan; module counts are small, recursion is fine
+        index[v] = low[v] = len(index)
+        stack.append(v)
+        on.add(v)
+        for w in adj[v]:
+            if w not in index:
+                strong(w)
+                low[v] = min(low[v], low[w])
+            elif w in on:
+                low[v] = min(low[v], index[w])
+        if low[v] == index[v]:
+            g = []
+            while True:
+                w = stack.pop()
+                on.discard(w)
+                g.append(w)
+                if w == v:
+                    break
+            groups.append(set(g))
+
+    for v in mods:
+        if v not in index:
+            strong(v)
+    out = []
+    for g in groups:
+        inner = [e for e in edges if e[0] in g and e[1] in g]
+        if not inner or (len(g) == 1 and (next(iter(g)),) * 2 not in edges):
+            continue
+        new = [e for e in inner if not edges[e]]
+        a, b = (new or inner)[0]
+        path, prev, todo = None, {b: None}, [b]  # shortest way back from b to a inside the group
+        while todo and path is None:
+            n = todo.pop(0)
+            if n == a:
+                path = []
+                while n is not None:
+                    path.append(n)
+                    n = prev[n]
+                path.reverse()
+                break
+            for w in adj[n]:
+                if w in g and w not in prev:
+                    prev[w] = n
+                    todo.append(w)
+        out.append(([a] + (path or [b]), not new))
+    return sorted(out)
+
+
 def check_adrs(adr_dir, E, W):
     import os
     found = {}
@@ -423,6 +610,9 @@ def check_adrs(adr_dir, E, W):
         opts = section(t, hs, "选项") or ""
         if len(re.findall(r"^\s*(?:\d+[.、)]|[-*])\s*\S", opts, re.M)) < 2:
             E(w, "选项至少写 2 个")
+        ph = find_placeholders(t)
+        if ph:
+            E(w, "还有占位符：%s" % "、".join(sorted(set(ph))[:3]))
     return found
 
 
@@ -463,7 +653,7 @@ def check_arch(text, path=None, detailed=None, prd=None):
         if edges and labeled / edges < 0.5:
             W(w, "%d 条连线里只有 %d 条写了标签" % (edges, labeled))
 
-    mods = {}
+    mods, titles = {}, []
     for lv, t, st, end in hs:
         m = re.match(r"^(M-\d{2,})\b\s*(.*)$", t)
         if lv != 3 or not m:
@@ -473,14 +663,23 @@ def check_arch(text, path=None, detailed=None, prd=None):
             E(mid, "编号重复"); continue
         f = fields(body[st:end])
         mods[mid] = f
-        if blank(m.group(2)) or PLACEHOLDER_RE.search(m.group(2)):
+        titles.append((st, st + len(body[st:end].split("\n", 1)[0])))
+        if blank(m.group(2)) or find_placeholders(m.group(2)):
             E(mid, "标题缺少名称")
         for k in ("职责", "依赖", "关联需求"):
             v = " ".join(f.get(k, []))
-            if blank(v) or PLACEHOLDER_RE.search(v):
+            # a base module depends on nothing: “依赖：无” is an answer, not a blank
+            if (blank(v) and not (k == "依赖" and v.strip() == "无")) or find_placeholders(v):
                 E(mid, "缺“%s”" % k)
     if not mods:
         E("模块", "没有任何模块（三级标题“### M-01 名称”）")
+    cycles = module_cycles(mods)
+    for cyc, legacy in cycles:
+        if legacy:
+            W("模块", "存量循环依赖：%s（依赖里都标了“存量”）；拆开之前不要再往这个环里加依赖" % " → ".join(cyc))
+        else:
+            E("模块", "依赖有环：%s；改成单向依赖（或把共用部分抽成新模块）。代码里早就有的环，在依赖里写成"
+                     "“M-xx（存量：原因）”标出来，只拦新加的环" % " → ".join(cyc))
 
     reqs = prd_requirements(prd) if prd is not None else {}
     mapped = {}
@@ -536,12 +735,14 @@ def check_arch(text, path=None, detailed=None, prd=None):
         api = section(dbody, dhs, "接口")
         if api is not None and not [r for r in table_rows(api) if r and not blank(r[0])]:
             W("详细设计", "接口表是空的")
+        placeholder_errors(dbody, dhs, lambda w, m: E("详细设计 " + w, m))
 
+    placeholder_errors(body, hs, E, titles)  # module titles already said “标题缺少名称”
     ds = open_decisions(body, hs)
     if ds and meta.get("status") == "approved":
         E("元数据", "还有待决定事项 %s，status 不能是 approved" % ", ".join(ds))
     summary = {"modules": len(mods), "diagrams": diagrams, "adrs": len(adrs), "mapped": len(mapped),
-               "open_decisions": ds}
+               "cycles": len(cycles), "open_decisions": ds}
     return errs, warns, summary
 
 

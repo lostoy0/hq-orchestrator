@@ -270,7 +270,12 @@ class ShardFormulaEdges(unittest.TestCase):
                 n -= 1
             p = scale.shard_plan(units, um, ov, t, limit=lim, reserve=res, max_overhead_ratio=ratio)
             self.assertEqual(p["shards"], n, (units, um))
-            self.assertEqual(p["needed_limit"], res + max(1, min(units, by_t)))
+            # 2026-12-15, B5: needed_limit is the limit that gives the most shards after the overhead rule, and is
+            # only above the limit when that is faster (it was res + min(units, by_target), overhead ignored)
+            best = max(1, min(units, by_t))
+            while best > 1 and ov / (work / best + ov) > ratio + 1e-9:
+                best -= 1
+            self.assertEqual(p["needed_limit"], res + best if best > n or res + best <= lim else lim)
 
     def test_overhead_ratio_exactly_at_limit_keeps_shard(self):
         # 70 units x 1 min, target 7 -> 10 shards of 7 + 3 min: overhead exactly 30%, kept
@@ -376,8 +381,11 @@ class StragglerEdges(unittest.TestCase):
         base = {"id": "a", "elapsed_min": 90, "est_min": 40}
         for bad in ({"done": "20", "total": 150}, {"done": 20, "total": "150"}, {"done": True, "total": 150},
                     {"done": 20, "total": True}, {"done": 20, "total": 0}, {"done": -1, "total": 150}):
+            r = scale.straggler_check(dict(base, elapsed_min=60, **bad), free_slots=3)
+            self.assertEqual((r["action"], r["reason"]), ("none", "no_progress_data"), bad)
+            # 2026-12-15, B2 (B-10): past 2 x the estimate, no usable progress is reported, never re-split
             r = scale.straggler_check(dict(base, **bad), free_slots=3)
-            self.assertEqual(r["action"], "none", bad)
+            self.assertEqual((r["action"], r["reason"]), ("report", "stalled_zero_progress"), bad)
         r = scale.straggler_check({"id": "a", "elapsed_min": -5, "est_min": 40, "done": 2, "total": 10})
         self.assertEqual(r["reason"], "no_progress_data")
         for est in (0, -10, "40"):

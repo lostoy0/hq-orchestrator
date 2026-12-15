@@ -62,13 +62,38 @@ def die(msg, code=2):
     sys.exit(code)
 
 
-# ---------- tiny YAML subset: nested maps, {a: b} flow maps, [a, b] flow lists, scalars, # comments ----------
+# ---------- tiny YAML subset: nested maps, {a: b} flow maps, [a, b] flow lists, "- x" lists of scalars, scalars,
+# # comments. Anything else is reported with its line number instead of being skipped (it used to be read as
+# "not set": a block list under use: turned assist off without a word).
+
+KNOWN_ASSIST_KEYS = ("use", "max_tier", "max_failures", "profiles")
+KNOWN_PROFILE_KEYS = ("cli", "env_file", "models", "effort")
+
 
 def _strip_comment(line):
-    if line.lstrip().startswith("#"):
-        return ""
-    i = line.find(" #")
-    return line if i < 0 else line[:i]
+    """The line without its # comment: a # at the line start or after a blank, outside quotes. A quote opens
+    only where a value or key starts (line start, after `:`, `-`, `[`, `{` or `,`), so it's in a word is text."""
+    q, prev = None, ""
+    for i, ch in enumerate(line):
+        if q:
+            if ch == q:
+                q, prev = None, ch
+            continue
+        if ch in "'\"" and prev in ("", ":", "-", "[", "{", ","):
+            q = ch
+            continue
+        if ch == "#" and (i == 0 or line[i - 1] in " \t"):
+            return line[:i]
+        if not ch.isspace():
+            prev = ch
+    return line
+
+
+def _unquote(v):
+    v = v.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+        return v[1:-1]
+    return v
 
 
 def _scalar(v):
@@ -82,40 +107,159 @@ def _scalar(v):
     return v
 
 
+def _split_flow(s):
+    """Items of a flow list or map body, split at commas outside quotes."""
+    parts, cur, q = [], "", None
+    for ch in s:
+        if q:
+            cur += ch
+            if ch == q:
+                q = None
+        elif ch in "'\"" and not cur.strip():
+            q = ch
+            cur += ch
+        elif ch == ",":
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    parts.append(cur)
+    return [p for p in parts if p.strip()]
+
+
 def _value(v):
+    """(value, error message or None) of what follows `key:` on one line."""
     v = v.strip()
-    if v.startswith("{") and v.endswith("}"):
+    if v[0] in "'\"" and not (len(v) >= 2 and v[-1] == v[0]):
+        return None, "引号没有闭合：%s" % v
+    if v[0] in "|>":
+        return None, "不支持多行文本写法（| 或 >）：%s" % v
+    if v[0] in "&*!":
+        return None, "不支持锚点、引用或类型标记：%s" % v
+    if v[0] in "{[":
+        close = "}" if v[0] == "{" else "]"
+        if not v.endswith(close):
+            return None, "%s…%s 要在同一行写完：%s" % (v[0], close, v)
+        items = _split_flow(v[1:-1])
+        if any(x.strip()[:1] in ("{", "[") for x in items) or any(
+                x.strip()[:1] in ("{", "[") for x in (i.partition(":")[2] for i in items)):
+            return None, "不支持嵌套的 {…} 或 […]：%s" % v
+        if v[0] == "[":
+            return [_scalar(x) for x in items], None
         out = {}
-        for part in v[1:-1].split(","):
-            if part.strip():
-                k, _, x = part.partition(":")
-                out[k.strip()] = _scalar(x)
-        return out
-    if v.startswith("[") and v.endswith("]"):
-        return [_scalar(x) for x in v[1:-1].split(",") if x.strip()]
-    return _scalar(v)
+        for part in items:
+            k, sep, x = part.partition(":")
+            if not sep or not _unquote(k):
+                return None, "{…} 里每一项要写成“键: 值”：%s" % part.strip()
+            out[_unquote(k)] = _scalar(x)
+        return out, None
+    return _scalar(v), None
 
 
-def parse_yaml(text):
+def parse_yaml(text, first=1):
+    """(tree, errors, where): errors are (line number, message) for lines this subset does not understand
+    (they are left out of the tree); where maps a key path (tuple) to its line number. `first` is the line
+    number of the first line of `text` in its file."""
     root = {}
-    stack = [(-1, root)]
-    for raw in text.splitlines():
-        line = _strip_comment(raw).rstrip()
-        if not line.strip() or line.strip().startswith("```"):
+    stack = [(-1, root, None, None, ())]  # (indent, container, parent, key, path) of the open blocks
+    errors, where = [], {}
+    prev_ind, prev_open = -1, True        # the previous entry's indent; whether it opened a block
+    for n, raw in enumerate(text.splitlines(), first):
+        if raw.strip().startswith("```"):
             continue
-        ind = len(line) - len(line.lstrip())
-        key, sep, val = line.strip().partition(":")
-        if not sep:
+        line = _strip_comment(raw).rstrip()
+        if not line.strip():
+            continue
+        lead = line[:len(line) - len(line.lstrip())]
+        if "\t" in lead:
+            errors.append((n, "缩进里有制表符，YAML 只能用空格缩进"))
+            continue
+        ind, s = len(lead), line.strip()
+        if ind > prev_ind >= 0 and not prev_open:
+            errors.append((n, "缩进不对：上一行的值已经写完，这一行不该缩进得更深：%s" % s))
             continue
         while stack[-1][0] >= ind:
             stack.pop()
-        parent = stack[-1][1]
-        if val.strip() == "":
-            parent[key.strip()] = {}
-            stack.append((ind, parent[key.strip()]))
+        top_ind, cont, parent, key, path = stack[-1]
+        if s == "-" or s.startswith("- "):
+            if isinstance(cont, dict) and not cont and parent is not None:
+                cont = []
+                parent[key] = cont
+                stack[-1] = (top_ind, cont, parent, key, path)
+            if not isinstance(cont, list):
+                errors.append((n, "列表项要写在一个没写值的键下面、比键多缩进（如 use: 下一行写“    - codex”）：%s" % s))
+                continue
+            item = s[1:].strip()
+            if not item or item[0] in "{[" or (":" in item and item[0] not in "'\""):
+                errors.append((n, "列表项只支持简单的值（如 - codex）：%s" % s))
+                continue
+            v, err = _value(item)
+            if err:
+                errors.append((n, err))
+                continue
+            cont.append(v)
+            prev_ind, prev_open = ind, False
+            continue
+        k, sep, val = s.partition(":")
+        name = _unquote(k)
+        if not sep or (val and not val[0].isspace()) or not name or not isinstance(cont, dict):
+            errors.append((n, "不认识的写法（既不是“键: 值”，也不是“- 列表项”）：%s" % s))
+            continue
+        p = path + (name,)
+        where.setdefault(p, n)
+        if not val.strip():
+            cont[name] = {}
+            stack.append((ind, cont[name], cont, name, p))
+            prev_ind, prev_open = ind, True
+            continue
+        v, err = _value(val)
+        if err:
+            errors.append((n, err))
         else:
-            parent[key.strip()] = _value(val)
-    return root
+            cont[name] = v
+        prev_ind, prev_open = ind, False
+    return root, errors, where
+
+
+def lint_assist(a, where, label):
+    """(errors, warnings) for an assist block whose shape this script cannot use: a wrong type is an error,
+    an unknown key (a typo like max_teir, model) a warning, both with the line number."""
+    errs, warns = [], []
+
+    def at(*path):
+        n = where.get(("assist",) + path)
+        return "%s 第 %d 行" % (label, n) if n else label
+    if a is None or a == {}:
+        return errs, warns
+    if not isinstance(a, dict):
+        return ["%s：assist 下面要写成“键: 值”（use、max_tier、max_failures、profiles）" % at()], warns
+    for k in a:
+        if k not in KNOWN_ASSIST_KEYS:
+            warns.append("%s：assist.%s 不认识，这一项不生效（可写的有 %s）" % (at(k), k, "、".join(KNOWN_ASSIST_KEYS)))
+    if isinstance(a.get("use"), dict) and a["use"]:
+        errs.append("%s：use 要写成 [codex, kimi]、逐行的 - codex 或 off" % at("use"))
+    profs = a.get("profiles")
+    if profs is not None and not isinstance(profs, dict):
+        errs.append("%s：profiles 要写成映射（下一行缩进写 codex:、kimi: 等）" % at("profiles"))
+        profs = {}
+    for name, p in (profs or {}).items():
+        if p is None or p == {}:
+            continue
+        if not isinstance(p, dict):
+            errs.append("%s：profiles.%s 要写成映射（cli、env_file、models、effort）" % (at("profiles", name), name))
+            continue
+        for k, v in p.items():
+            if k not in KNOWN_PROFILE_KEYS:
+                warns.append("%s：profiles.%s.%s 不认识，这一项不生效（可写的有 %s）" % (
+                    at("profiles", name, k), name, k, "、".join(KNOWN_PROFILE_KEYS)))
+            elif k in ("models", "effort") and v is not None and not isinstance(v, dict):
+                errs.append("%s：profiles.%s.%s 要写成 {T0: …, T1: …}" % (at("profiles", name, k), name, k))
+            elif k in ("models", "effort"):
+                bad = [t for t in v if t not in TIERS]
+                if bad:
+                    errs.append("%s：profiles.%s.%s 的档位只能是 T0–T4：%s" % (
+                        at("profiles", name, k), name, k, "、".join(map(str, bad))))
+    return errs, warns
 
 
 # ---------- assist settings ----------
@@ -147,7 +291,7 @@ def normalize(a):
         if _set(a.get(k)) is not None:
             out[k] = a[k]
     profs = {}
-    for name, p in (a.get("profiles") or {}).items():
+    for name, p in (a.get("profiles") if isinstance(a.get("profiles"), dict) else {}).items():
         if not isinstance(p, dict):
             continue
         q = {}
@@ -203,45 +347,83 @@ def _read(path):
         die("读不了 %s: %s" % (path, e))
 
 
-def _assist_span(lines):
-    """(start, end) line indexes of the top-level `assist:` block inside a ```yaml fence, or None."""
+def _read_keep(path):
+    """(text with \\n line ends, whether the file used \\r\\n), or (None, False) when there is no file."""
+    try:
+        with open(path, encoding="utf-8", newline="") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return None, False
+    except OSError as e:
+        die("读不了 %s: %s" % (path, e))
+    return raw.replace("\r\n", "\n"), "\r\n" in raw
+
+
+def _assist_span(lines, fenced=True):
+    """(start, end) line indexes of the top-level `assist:` block (inside a ```yaml fence when fenced), or None.
+    Blank lines and column-0 comments at the end belong to what follows, not to the block."""
     fence = False
     for i, l in enumerate(lines):
         if l.strip().startswith("```"):
             fence = not fence
             continue
-        if fence and re.match(r"^assist:", l):
+        if (fence or not fenced) and re.match(r"""^["']?assist["']?\s*:""", l):
             j = i + 1
             while j < len(lines):
                 s = lines[j]
                 if s.strip().startswith("```") or (s and not s[0].isspace() and not s.startswith("#")):
                     break
                 j += 1
+            while j > i + 1 and (not lines[j - 1].strip() or lines[j - 1].startswith("#")):
+                j -= 1
             return i, j
     return None
 
 
+def _layer(text, fenced, label):
+    """(assist settings, errors, warnings, span) of one settings file: the user config.yaml (not fenced) or a
+    PLAYBOOK.md (the assist block inside its ```yaml fence). Only the assist block is read."""
+    if not text:
+        return {}, [], [], None
+    lines = text.splitlines()
+    span = _assist_span(lines, fenced)
+    if not span:
+        return {}, [], [], span
+    raw = lines[span[0]:span[1]]
+    if fenced:  # template defaults left untouched are not a choice: blank them out, keeping line numbers
+        raw = ["" if LEGACY_MAX_TIER.match(l) or (LEGACY_EFFORT.match(l) and i > 0 and LEGACY_MODELS.match(raw[i - 1]))
+               else l for i, l in enumerate(raw)]
+    tree, perrs, where = parse_yaml("\n".join(raw), span[0] + 1)
+    a = tree.get("assist")
+    errs = ["%s 第 %d 行：%s" % (label, n, m) for n, m in perrs]
+    e2, w2 = lint_assist(a, where, label)
+    return normalize(a), errs + e2, w2, span
+
+
+def read_user():
+    return _layer(_read_keep(user_path())[0], False, user_path())
+
+
+def read_project(project):
+    return _layer(_read_keep(playbook_path(project))[0], True, os.path.abspath(playbook_path(project)))
+
+
 def load_user():
-    text = _read(user_path())
-    return normalize(parse_yaml(text).get("assist")) if text else {}
+    return read_user()[0]
 
 
 def load_project(project):
-    text = _read(playbook_path(project))
-    if not text:
-        return {}
-    lines = text.splitlines()
-    span = _assist_span(lines)
-    if not span:
-        return {}
-    raw = lines[span[0]:span[1]]
-    block = [l for i, l in enumerate(raw) if not LEGACY_MAX_TIER.match(l)
-             and not (LEGACY_EFFORT.match(l) and i > 0 and LEGACY_MODELS.match(raw[i - 1]))]
-    return normalize(parse_yaml("\n".join(block)).get("assist"))
+    return read_project(project)[0]
 
 
 def effective(project):
     return merge([("user", load_user()), ("project", load_project(project))])
+
+
+def diagnostics(project):
+    """(errors, warnings) about how the two settings files are written."""
+    u, p = read_user(), read_project(project)
+    return u[1] + p[1], u[2] + p[2]
 
 
 def _flow(m):
@@ -395,7 +577,9 @@ def cmd_suggest(args):
     if not cat:
         die("拿不到 %s 的模型目录（%s）" % (args.cli, err), 4)
     s = suggest(cat)
-    mm = ",".join("%s=%s" % (t, s[t]["model"]) for t in TIERS if t in s)
+    # model#effort: the effort is the one the model supports (a model that only does high gets #high, not the
+    # tier default low), so render.sh / install.sh --model-map auto write what the catalog allows
+    mm = ",".join("%s=%s#%s" % (t, s[t]["model"], s[t]["effort"]) for t in TIERS if t in s)
     if args.model_map:
         print(mm)
     elif args.json:
@@ -412,18 +596,26 @@ def cmd_suggest(args):
 
 def cmd_show(args):
     eff, src = effective(args.project)
+    derrs, dwarns = diagnostics(args.project)
+    rc = 1 if derrs else 0
     if args.json:
-        print(json.dumps({"effective": eff, "sources": src, "files": {"user": user_path(), "project": playbook_path(args.project)}},
-                         ensure_ascii=False, indent=2))
-        return 0
+        print(json.dumps({"effective": eff, "sources": src, "files": {"user": user_path(), "project": playbook_path(args.project)},
+                          "errors": derrs, "warnings": dwarns}, ensure_ascii=False, indent=2))
+        return rc
     name = {"user": "用户级", "project": "项目级"}
     up, pp = user_path(), os.path.abspath(playbook_path(args.project))
     print("用户级（所有项目）：%s%s" % (up, "" if os.path.exists(up) else "（还没有）"))
     print("项目级（本项目）  ：%s%s\n" % (pp, "" if os.path.exists(pp) else "（还没有）"))
+    for e in derrs:
+        print("错误：" + e)
+    for w in dwarns:
+        print("提醒：" + w)
+    if derrs or dwarns:
+        print("（上面这些行没有生效，下面是去掉它们之后的设置）\n")
     use = eff.get("use")
     if not use or use == "off":
         print("辅助执行者：关闭%s" % ("（来源：%s）" % name.get(src.get("use"), src.get("use")) if use == "off" else "（没有配置）"))
-        return 0
+        return rc
     print("辅助执行者：%s，最多承接到 %s，累计失败 %s 次停用（名单来源：%s）" % (
         " > ".join(use), max_tier_of(eff), eff.get("max_failures", 2), name.get(src.get("use"), src.get("use"))))
     for n in use:
@@ -447,7 +639,7 @@ def cmd_show(args):
     print("\n" + host_note(eff))
     for w in override_warnings(args.project):
         print("提醒：" + w)
-    return 0
+    return rc
 
 
 def override_warnings(project):
@@ -468,15 +660,21 @@ def override_warnings(project):
     return out
 
 
-def check(eff, catalog_file=None):
+def check(eff, catalog_file=None, also=(), src=None):
+    """(errors, warnings, fills) of merged settings. Profiles in `use` are checked in full; the ones named in
+    `also` (the profile a set command just wrote) have their configured models and efforts checked even when
+    they are not in use. With `src` (from merge), a profile whose cli and env_file come from different files
+    is flagged: switching the CLI in one file keeps an environment file written for another CLI."""
     errors, warnings, fills = [], [], {}
     use = eff.get("use")
     if eff.get("max_tier") is not None and eff["max_tier"] not in ASSIST_TIERS:
         errors.append("max_tier 只能是 T0、T1、T2、T3、T4：%s" % eff["max_tier"])
-    if not use or use == "off":
-        return errors, warnings, fills
+    active = list(use) if use and use != "off" else []
+    names = active + [n for n in also if n and n not in active]
+    where = {"user": "用户级", "project": "项目级"}
     cats = {}
-    for name in use:
+    for name in names:
+        in_use = name in active
         p = eff.get("profiles", {}).get(name, {})
         cli = p.get("cli") or (name if name in KNOWN_CLIS else None)
         if not cli:
@@ -486,7 +684,7 @@ def check(eff, catalog_file=None):
             errors.append("%s：cli 必须是 %s 之一：%s" % (name, "、".join(KNOWN_CLIS), cli))
             continue
         exe = CLI_EXE.get(cli, cli)
-        if not shutil.which(exe):
+        if in_use and not shutil.which(exe):
             warnings.append("%s：PATH 上没有 %s" % (name, exe))
         ef = p.get("env_file")
         if ef:
@@ -495,7 +693,13 @@ def check(eff, catalog_file=None):
                 errors.append("%s：env_file 不存在：%s" % (name, ef))
             elif os.stat(fp).st_mode & 0o077:
                 errors.append("%s：env_file 权限必须是 600：%s" % (name, ef))
+            sc, se = (src or {}).get("profiles.%s.cli" % name), (src or {}).get("profiles.%s.env_file" % name)
+            if sc and se and sc != se:
+                warnings.append("%s：cli: %s 写在%s，env_file 写在%s；换了 CLI 时先确认这个环境文件适用于 %s，不适用就在同一处一起改" % (
+                    name, cli, where.get(sc, sc), where.get(se, se), cli))
         if cli not in CATALOG_CLIS:
+            if not in_use:
+                continue
             need = [t for t in opted_high(eff) if t not in p.get("models", {})]
             if need:
                 errors.append("%s：max_tier 是 %s，但 %s 没填模型；%s 没有可读的模型目录，用 --profile %s --models %s 指定" % (
@@ -512,11 +716,11 @@ def check(eff, catalog_file=None):
             continue
         idx = {m["slug"]: m for m in cat["models"]}
         sug = suggest(cat)
-        for t in active_tiers(eff, p):
+        for t in (active_tiers(eff, p) if in_use else [t for t in TIERS if t in p.get("models", {})]):
             model = p.get("models", {}).get(t)
             effort = p.get("effort", {}).get(t) or TIER_EFFORT[t]
             if not model:
-                if t in sug and (t in BASE_TIERS or t in opted_high(eff)):
+                if in_use and t in sug and (t in BASE_TIERS or t in opted_high(eff)):
                     fills.setdefault(name, {})[t] = sug[t]
                     warnings.append("%s：%s 没填模型，本次用推荐的 %s/%s" % (name, t, sug[t]["model"], sug[t]["effort"]))
                 continue
@@ -532,8 +736,10 @@ def check(eff, catalog_file=None):
 
 
 def cmd_check(args):
-    eff, _ = effective(args.project)
-    errors, warnings, fills = check(eff, args.catalog)
+    eff, src = effective(args.project)
+    derrs, dwarns = diagnostics(args.project)
+    errors, warnings, fills = check(eff, args.catalog, src=src)
+    errors, warnings = derrs + errors, dwarns + warnings
     warnings += override_warnings(args.project)
     if args.json:
         print(json.dumps({"ok": not errors, "errors": errors, "warnings": warnings, "fills": fills, "effective": eff},
@@ -570,18 +776,24 @@ def _kv(s, what, keys, values=None):
 
 
 def cmd_set(args):
-    if args.scope == "user":
-        path = user_path()
-        text = _read(path) or ""
-        cur = normalize(parse_yaml(text).get("assist"))
-    else:
-        path = playbook_path(args.project)
-        text = _read(path)
-        if text is None:
+    """Write one layer. Precedence is explicit value > project > user > catalog suggestion: --auto-models fills
+    only tiers that have no model in the merged settings, and never replaces an effort that is set. The merged
+    result (user + project for --scope project) is checked before anything is written."""
+    label = path = user_path() if args.scope == "user" else playbook_path(args.project)
+    text, crlf = _read_keep(path)
+    fresh = text is None
+    if args.scope == "project":
+        label = os.path.abspath(path)
+        if fresh:
             text = _read(TEMPLATE)
             if text is None:
                 die("没有 %s，也找不到模板 %s" % (path, TEMPLATE))
-        cur = load_project(args.project) if os.path.exists(path) else {}
+    cur, perrs, pwarns, span = _layer(text, args.scope == "project", label)
+    if fresh:
+        cur = {}
+    if (perrs or pwarns) and not fresh and not args.force:
+        die("没有保存：%s 的 assist 里有本脚本读不懂或不认识的内容，重写这一块会丢掉它们：\n  %s\n"
+            "  改正或删掉这些行后再保存；确认可以丢掉就加 --force" % (label, "\n  ".join(perrs + pwarns)), 1)
     new = copy.deepcopy(cur)
     if args.use is not None:
         use = [x.strip() for x in args.use.split(",") if x.strip()]
@@ -621,57 +833,79 @@ def cmd_set(args):
             p.setdefault("effort", {}).update(_kv(args.effort, "--effort", ASSIST_TIERS, EFFORTS))
     elif args.cli or args.models or args.effort or args.env_file:
         die("--cli/--models/--effort/--env-file 要配合 --profile")
+    # the user level is the base: naming a CLI in use gives it a profile there. A project only switches it on
+    # and inherits the user-level profile (writing cli: kimi here would replace an inherited cli: claude)
     use = new.get("use") if isinstance(new.get("use"), list) else []
-    for name in use:
-        if name in KNOWN_CLIS and name not in profs:
-            profs[name] = {"cli": name}
+    if args.scope == "user":
+        for name in use:
+            if name in KNOWN_CLIS and name not in profs:
+                profs[name] = {"cli": name}
+    lower = [("user", load_user())] if args.scope == "project" else []
     if args.auto_models:
-        targets = [args.profile] if args.profile else use
+        base = merge(lower + [(args.scope, new)])[0]
+        busy = base.get("use") if isinstance(base.get("use"), list) else []
+        targets = [args.profile] if args.profile else busy
         filled = False
         for name in targets:
-            p = profs.get(name, {})
-            cli = p.get("cli") or (name if name in KNOWN_CLIS else None)
+            bp = base.get("profiles", {}).get(name, {})
+            cli = bp.get("cli") or (name if name in KNOWN_CLIS else None)
             if cli not in CATALOG_CLIS:
-                print("提醒：%s 没有可读的模型目录（目前只支持 codex），--auto-models 跳过；用 --profile %s --models T0=…,T1=…,T2=…%s 手填" % (name, name, "".join(",%s=…" % t for t in opted_high(new))), file=sys.stderr)
+                print("提醒：%s 没有可读的模型目录（目前只支持 codex），--auto-models 跳过；用 --profile %s --models T0=…,T1=…,T2=…%s 手填" % (name, name, "".join(",%s=…" % t for t in opted_high(base))), file=sys.stderr)
                 continue
             cat, err = load_catalog(cli, args.catalog)
             if not cat:
                 die("拿不到 %s 的模型目录（%s）" % (cli, err), 4)
             s = suggest(cat)
-            for t in active_tiers(new, p):
-                if t in s and t not in p.get("models", {}):
+            p = profs.setdefault(name, {})
+            for t in active_tiers(base, bp):
+                if t in s and t not in bp.get("models", {}):
                     p.setdefault("models", {})[t] = s[t]["model"]
-                    p.setdefault("effort", {})[t] = s[t]["effort"]
+                    if t not in bp.get("effort", {}):  # an effort given now or inherited stays
+                        p.setdefault("effort", {})[t] = s[t]["effort"]
                     filled = True
-            profs[name] = p
+            if not p:
+                profs.pop(name)
         if not filled and targets:
             print("提醒：没有需要自动填的模型（已经填过的不会覆盖）", file=sys.stderr)
     if not profs:
         new.pop("profiles", None)
-    errors = [e for e in check(merge([("new", new)])[0], args.catalog)[0] if "env_file" not in e]
+    eff, src = merge(lower + [(args.scope, new)])
+    errors = [e for e in check(eff, args.catalog, [args.profile] if args.profile else [], src)[0] if "env_file" not in e]
+    if args.scope == "project":
+        errors = read_user()[1] + errors
     if errors and not args.force:
         die("没有保存：\n  " + "\n  ".join(errors) + "\n  确认无误可加 --force", 1)
     block = render(new)
-    if args.scope == "user":
-        body = "# hq 用户级配置：所有项目共用；项目 .hq/PLAYBOOK.md 里写了的项优先。由 assist-config.py 维护。\n" + "\n".join(block) + "\n"
+    lines = text.splitlines() if text else []
+    if span:
+        lines[span[0]:span[1]] = block
+    elif args.scope == "user":
+        if not lines:
+            lines = ["# hq 用户级配置：所有项目共用；项目 .hq/PLAYBOOK.md 里写了的项优先。由 assist-config.py 维护。"]
+        elif lines[-1].strip():
+            lines.append("")
+        lines += block
     else:
-        lines = text.splitlines()
-        span = _assist_span(lines)
-        if span:
-            lines[span[0]:span[1]] = block
+        fence = next((i for i, l in enumerate(lines) if l.strip() == "```yaml"), None)
+        if fence is None:
+            lines += ["", "## 授权", "", "```yaml"] + block + ["```"]
         else:
-            fence = next((i for i, l in enumerate(lines) if l.strip() == "```yaml"), None)
-            if fence is None:
-                lines += ["", "## 授权", "", "```yaml"] + block + ["```"]
-            else:
-                end = next((i for i in range(fence + 1, len(lines)) if lines[i].strip().startswith("```")), len(lines))
-                lines[end:end] = block
-        body = "\n".join(lines) + "\n"
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+            end = next((i for i in range(fence + 1, len(lines)) if lines[i].strip().startswith("```")), len(lines))
+            lines[end:end] = block
+    body = "\n".join(lines) + "\n"
+    if crlf:
+        body = body.replace("\n", "\r\n")
+    # write where a symlink points, keep the file's permissions and line ends (other keys and comments outside
+    # the assist block are kept as they are)
+    target = os.path.realpath(path) if os.path.islink(path) else path
+    mode = os.stat(target).st_mode & 0o7777 if os.path.exists(target) else None
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    tmp = target + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
         f.write(body)
-    os.replace(tmp, path)
+    if mode is not None:
+        os.chmod(tmp, mode)
+    os.replace(tmp, target)
     print("已写入 %s\n" % path + "\n".join(block))
     return 0
 

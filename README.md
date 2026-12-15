@@ -390,7 +390,7 @@ S=$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skill
 
 **Notes**
 - Reading the global file needs hq v0.10.5 or later in the project. An older per-project copy (`.claude/skills/hq`) ignores `~/.hq/config.yaml`; upgrade it first: `./install.sh --update --scope project --project-dir <path>`.
-- The codex suggestion is inferred from keywords in the model descriptions (the catalog has no price field); check `show` after saving and fix a tier with `--assist-models` if needed. `--auto-models` never overwrites a tier you set.
+- The codex suggestion is inferred from keywords in the model descriptions (the catalog has no price field); check `show` after saving and fix a tier with `--assist-models` if needed. `--auto-models` never overwrites a tier or effort you set; at project level it only fills what the user level leaves empty.
 - The config holds only the `env_file` path; keys stay in that file, and the script never reads or prints its contents.
 - Kimi can be reached two ways: the native Kimi Code CLI (`--cli kimi`, least setup, but no sandbox and no read-only; each project needs your one-time authorization before first use), or the `claude` CLI pointed at its Anthropic-compatible API, where `cli-worker.sh --env-file` injects the endpoint and key into that worker process only and never logs the values.
 
@@ -652,6 +652,8 @@ bash "$W" status --id t2        # state (JSON): running / done / failed / commit
 bash "$W" usage --id t2         # usage (JSON): tokens, cost_usd
 bash "$W" stop --id t2          # abort
 bash "$W" list                  # all workers
+bash "$W" wait --timeout 30      # wait until any worker ends or the timeout passes (JSON; exit code 124 on timeout)
+bash "$W" clean --id t2         # after merging, remove the worktree and branch; the same id can then start again
 ```
 
 | Option | What it does | Example |
@@ -667,11 +669,14 @@ bash "$W" list                  # all workers
 | `--owns <path or glob>` | The task's owned files, repeatable; the proxy commit only commits owned changes, and anything else stays in the worktree and is listed in `status` | `--owns src/auth --owns 'tests/**/test_auth*.py'` |
 | `--env-file <file>` | `KEY=VALUE` file injected into this worker's CLI process only (must be mode 600); parsed as data, never run as a script; values never reach the logs | `--env-file ~/.hq/env/kimi.env` |
 | `--label <name>` | Assist worker name; records write the model as `<name>:<model>` | `--label kimi` |
+| `--verify-cmd <command>` | A project-approved verification command given by the main session; run in the worktree after a successful proxy commit, result in `status`'s `verify`; commands the worker suggests are never run | `--verify-cmd 'npm test -- auth'` |
+| `wait [--id <id>]… [--timeout <minutes>]` | Block until any worker ends or the timeout passes; on timeout it adds `idle_sec` and resource readings | `bash "$W" wait --timeout 30` |
+| `clean --id <id> [--force]` | Clean up a finished attempt; refuses when not merged, with unlisted changes or nothing delivered; `--force` removes anyway and prints the branch commit | `bash "$W" clean --id t2` |
 | `commit --id <id> [--allow <path>]…` | Retry a proxy commit that failed or was blocked, after fixing the cause; `--allow` names a checked file to let through | `bash "$W" commit --id t2` |
 | `allow-unsandboxed --cli <cli> [--sandbox <level>]` | After you agree, authorize for this project a backend that cannot provide the requested isolation (`workspace-write` on opencode, cursor, kimi); `revoke-unsandboxed` undoes it | `bash "$W" allow-unsandboxed --cli kimi` |
 | `codex-rules [paths…]` | Print the Codex allow rules (for Codex as the host) | `bash "$W" codex-rules "$W" > ~/.codex/rules/hq.rules` |
 
-Exit codes: 0 success; 1 runtime error; 2 bad arguments, or the backend cannot provide the requested isolation and this project has not authorized it; 3 blocked by the host sandbox (cannot create the worktree), with the fix in the output.
+Exit codes: 0 success; 1 runtime error (including a refused `clean` or a worker process that did not start); 2 bad arguments, CLI not installed, empty or oversized brief, or the backend cannot provide the requested isolation and this project has not authorized it; 3 blocked by the host sandbox (cannot create the worktree), with the fix in the output; `wait` also returns 124 (timeout) and 4 (no worker to wait for).
 - **Turning it on**: using a CLI from a different vendor than the host as a worker (cross-vendor) requires `worker_clis` (e.g. `[codex, claude]`) in the Authorization section of `.hq/PLAYBOOK.md`. The host's own CLI (e.g. `--cli cursor` on a Cursor host) needs no authorization, and is how Cursor hosts get tiers to apply.
 - **Sandbox**: defaults to `workspace-write`. `danger-full-access` disables all protection and **requires `--allow-dangerous` as well**; otherwise it is refused with exit code 2.
 - **Commits**: workers do not commit themselves. Except in `read-only`, once the CLI exits cleanly cli-worker commits the changes to `hq/<id>` from outside the worker sandbox, naming the git directory explicitly and with hooks, fsmonitor and signing turned off. With `--owns` only owned files are committed; new files that look like secrets (`.env`, `*.pem`, `id_rsa` and so on), files over 10 MB (`HQ_COMMIT_MAX_MB`) and nested repositories are blocked, and then nothing is committed. The result is reported separately under `commit` in `status`; when the commit fails or is blocked the state is `commit_failed` / `commit_blocked`, which does not count as delivered: the changes stay in the worktree, do not clean it up, and retry with `commit` once the cause is fixed. So codex, dsh and antigravity keep their OS sandboxes and are not loosened just to commit. Those sandboxes keep `.git` read-only on purpose, so that a worker cannot plant hooks or config.
@@ -719,16 +724,16 @@ When not run from inside the repository, the script first uses git to download t
 | `--scope user\|project` | `user` (default) installs to the personal directory, usable in every project; `project` installs into one project | `--scope project` |
 | `--project-dir <path>` | With `--scope project`, the project to install into; defaults to the current directory | `--scope project --project-dir ~/code/my-app` |
 | `--layout minimal\|per-host` | `minimal` (default) installs only into the fewest directories that cover the chosen tools; `per-host` uses each tool's own directory | `--host claude,codex --layout per-host` |
-| `--with-agents` | Also install the tier sub-agent templates `hq-t0…hq-t4` (codex and opencode have templates) | `--host codex --with-agents` |
-| `--model-map <map>` | Fill in models while generating templates, for one host only; codex takes model names, opencode takes `provider/model[#effort]`; codex accepts `auto` | `--model-map auto`<br>`--model-map 'T0=<model>,T3=<model>'` |
+| `--with-agents` | Also install the tier sub-agent templates `hq-t0…hq-t4` (codex and opencode have templates); with `--update`, refresh the installed templates, keeping the models and efforts filled in | `--host codex --with-agents`<br>`--update --with-agents` |
+| `--model-map <map>` | Fill in models while generating templates, for one host only; codex takes model names, optionally with `#effort` (needed when the model supports only some efforts; `auto` fills it in), opencode takes `provider/model[#effort]`; codex accepts `auto` | `--model-map auto`<br>`--model-map 'T0=<model>,T3=<model>'` |
 | `--with-codex-agents` | Old spelling: install only the Codex templates, whatever `--host` says | `--host claude --with-codex-agents` |
-| `--with-codex-rules` | For Codex as the main host: writes `~/.codex/rules/hq.rules` (project scope: `<project>/.codex/rules/`) so that the installed `cli-worker.sh` and the few git write commands hq uses run outside the Codex sandbox. Nothing is written without this flag; delete the file to undo | `--host codex --with-codex-rules` |
+| `--with-codex-rules` | For Codex as the main host: writes `~/.codex/rules/hq.rules` (project scope: `<project>/.codex/rules/`) so that the installed `cli-worker.sh` and the few git write commands hq uses run outside the Codex sandbox. Nothing is written without this flag; delete the file to undo. With `--update`, regenerate an existing rules file for the new version | `--host codex --with-codex-rules`<br>`--update --with-codex-rules` |
 | `--dry-run` | Print what would be done, write nothing | `--host auto --dry-run` |
-| `--force` | Overwrite existing targets (by default it refuses, exit code 3) | `--host claude --force` |
+| `--force` | Overwrite existing targets (by default it refuses, exit code 3); with `--update`, overwrite local changes or downgrade, saving the old copy under `~/.hq-orchestrator/backup/` | `--host claude --force`<br>`--update --force` |
 | `--list` | Show detected tools, installed copies and the install plan; writes nothing | `--list --scope project` |
-| `--update` | Update copies this script installed to the current version | `--update --scope project --project-dir ~/code/my-app` |
+| `--update` | Update copies this script installed to the current version; if a copy has local changes or would be downgraded, show the differences and change nothing (exit code 3); with `--host`, only those tools' copies | `--update --scope project --project-dir ~/code/my-app` |
 | `--latest` | First look up the repository's latest release tag; if it is newer than this script, download that version and run it (usually with `--update` or `--list`). Cannot be combined with `HQ_REF` | `--update --latest` |
-| `--uninstall` | Remove copies this script installed (only those with an install record) | `--uninstall` |
+| `--uninstall` | Remove copies this script installed (only those with an install record); with `--host`, only those tools' copies, keeping directories other tools also read | `--uninstall`<br>`--uninstall --host codex` |
 
 **Environment variables**
 
@@ -757,7 +762,7 @@ OpenCode reads both of the first two, so with Claude Code and Codex both install
 ./install.sh --host opencode --with-agents --model-map 'T0=<p/small>,T1=<p/mid>,T2=<p/mid>,T3=<p/best>,T4=<p/best>'
 ```
 
-**Install records and exit codes**: it only copies files and changes no config (the one exception: an explicit `--with-codex-rules` writes one rules file); all targets are checked first, so it never installs halfway. Each copy gets a `.hq-install.json` (version, source, hosts); personal scope also writes `~/.hq/skill-path` so the skill can find its scripts. Exit codes: 0 success; 2 invalid arguments; 3 target exists (add `--force`, or use `--update`); 4 nothing to act on (no tool detected, nothing to update or remove); 5 download failed.
+**Install records and exit codes**: it only copies files and changes no config (the one exception: an explicit `--with-codex-rules` writes one rules file); all targets are checked first, then the full set of new files is staged next to them and verified, and only then swapped in; if anything fails midway the old copies are restored, so it never installs halfway. Each copy gets a `.hq-install.json` (version, source, hosts) and a `.hq-install.sum` (a checksum per file, used on upgrade to spot local changes); the `hq` copy also carries `CHANGELOG.md`; personal scope also writes `~/.hq/skill-path` so the skill can find its scripts. Exit codes: 0 success; 2 invalid arguments; 3 target exists (add `--force`, or use `--update`), or on `--update` a copy has local changes or a newer version (add `--force` after reading the differences); 4 nothing to act on (no tool detected, nothing to update or remove); 5 download failed or incomplete package; 6 write failed (old copies restored).
 
 **After installing**: Codex usage in `hosts/codex.md`; dsh first-run steps in `hosts/dsh.md`; OpenCode in `hosts/opencode.md`; Antigravity in section 4 of `hosts/antigravity.md`; Cursor in `hosts/generic.md`.
 
@@ -839,13 +844,14 @@ Outside a session, first check what you have: `./install.sh --list` shows each i
 
 Notes:
 
-- `--update` updates copies to the version of **the script you are running**. With `--latest` it first uses git to look up the repository's latest release tag (vX.Y.Z) and, if that is newer than the script, downloads and runs that version's script; it never downgrades. Without it nothing goes online, so get the new script first (the one-line command with the new tag, or `git pull`).
-- Skills added in a new version (such as `hq-plan` in v0.6.0, `hq-blueprint` and `hq-launch` in v0.9.0): `--update` installs them next to each updated `hq`.
+- `--update` updates copies to the version of **the script you are running**. With `--latest` it first uses git to look up the repository's latest release tag (vX.Y.Z) and, if that is newer than the script, downloads and runs that version's script. Without it nothing goes online, so get the new script first (the one-line command with the new tag, or `git pull`). If an installed copy is newer than the script, `--update` refuses (exit code 3); it never downgrades.
+- If you edited an installed copy (for example added your own mapping to `calibration.md`), `--update` first lists the changed files and the differences and changes nothing (exit code 3). To keep them, skip the upgrade or move the change into the project's own files (such as `.hq/PLAYBOOK.md`); to overwrite, add `--force` and the old copy is saved under `~/.hq-orchestrator/backup/<time>/`. Copies installed by v0.24.6 or earlier have no file list; when it cannot tell, it also saves the old copy before updating.
+- Skills added in a new version (such as `hq-plan` in v0.6.0, `hq-blueprint` and `hq-launch` in v0.9.0): `--update` installs them next to each updated `hq`. Skills a new version removed, and copies in directories no longer supported (such as `~/.gemini/skills`), are marked "orphan" by `--list`, moved to the backup directory by `--update` and deleted by `--uninstall`.
 - `--update` only touches copies with an install record. Copies installed by v0.3 or earlier, or copied by hand, are skipped with a notice; reinstall once with `./install.sh --host <host> --force` and `--update` will handle them from then on.
-- `--update` **does not update sub-agent templates** (`hq-t0…t4` installed with `--with-agents`). When a release changes them (see `CHANGELOG.md`), reinstall with your original flags plus `--force`: `./install.sh --host <host> --with-agents [--model-map '…'] --force`. `--force` overwrites templates you edited by hand.
+- Sub-agent templates (`hq-t0…t4` installed with `--with-agents`) and the Codex rules file (`hq.rules`): `--update` compares them with the new version and, when they differ, shows the differences and the refresh command without changing them. Add `--with-agents` to refresh the templates (keeping the models and efforts filled in) or `--with-codex-rules` to refresh the rules; the old files are saved. To change models, reinstall with `./install.sh --host <host> --with-agents --model-map '…' --force`.
 - Start a new session after upgrading so the host picks up the new skills (in Claude Code you can also run `/reload-skills`).
 
-**Uninstalling**: `./install.sh --uninstall` (for project scope add `--scope project --project-dir <path>`) removes only copies this script installed and recorded. Remove the plugin with `/plugin`.
+**Uninstalling**: `./install.sh --uninstall` (for project scope add `--scope project --project-dir <path>`) removes only copies this script installed and recorded; add `--host <host>` to remove only those tools' copies (directories other tools also read are kept, with a notice). Remove the plugin with `/plugin`.
 
 ---
 
@@ -855,7 +861,7 @@ Notes:
 
 1. **Record**: when each task and each run ends, the main session appends a line to `.hq/runs/<run_id>.jsonl` (format in `metrics-schema.md`, including `host`; local runs also keep a copy in `~/.claude/hq/runs/`, which the Codex host uses too). Cost is measured mainly by `cost_usd`; `tokens` excludes cache reads.
 2. **Retro**: after roughly 5 runs or 20 tasks, the main session reminds you to run `/hq-retro`. It produces a metrics report with `metrics.py`, first checks earlier changes against their acceptance metrics in `CHANGELOG.md`, then has an independent sub-agent draft evidence-backed suggestions (a pattern must appear in at least 3 tasks or 2 runs). Project-specific lessons go straight into `.hq/PLAYBOOK.md`. Whether an earlier change met its target is decided, where possible, by `metrics.py --check-changelog` from the machine-checkable "验收判定" expressions in `CHANGELOG.md`, on data split by plugin version and with a quality guard; the report also groups results by version, verification level, rule flags (`flags`) and standing-mode recommendation acceptance.
-3. **Change the plugin**: suggestions about the plugin itself need your approval. The report ends with a prompt you copy into a session on the hq-orchestrator repository; it edits the files, runs the tests, adds a "pending verification" entry to `CHANGELOG.md` and bumps the patch version. The next retro verifies the change and reverts it if it missed its target.
+3. **Change the plugin**: suggestions about the plugin itself need your approval. The report ends with a prompt you copy into a session on the hq-orchestrator repository; it edits the files, runs the same tests as CI and adds a "pending verification" entry to the unreleased section of `CHANGELOG.md`, leaving the version alone (the maintainer bumps every version string at release time with `scripts/bump-version.sh`). The next retro verifies the change and reverts it if it missed its target.
 
 ### Common commands
 
@@ -883,7 +889,7 @@ In a terminal (`$D` is the hq skill's `scripts/` directory, found as shown at th
 | Export anonymized data (with per-record rows) | `python3 "$D/metrics.py" .hq/runs --export-anon --raw` |
 | Save run records to the `hq/runs` branch and push | `bash "$D/runs-persist.sh" save branch` |
 | Don't push (e.g. when wrapping up with `/hq --stop --no-push`): write only the local `hq/runs` branch, nothing goes to the remote | `bash "$D/runs-persist.sh" save branch --no-push` |
-| Commit to the current branch when `hq/runs` cannot be pushed | `bash "$D/runs-persist.sh" save commit` |
+| Commit to the current branch (when the PLAYBOOK sets `runs_persist: commit`, or you agreed to it for this batch) | `bash "$D/runs-persist.sh" save commit` |
 | Fetch records from `hq/runs` (into `.hq/runs-archive/`) | `bash "$D/runs-persist.sh" fetch` |
 
 ### Saving run records
@@ -990,10 +996,11 @@ Scripts (skills/hq/scripts/)
   backlog-check.py                       backlog checker (read-only): ids, dependencies, tier vs score, requirement coverage, tasks on hold, critical path
   doc-check.py                           requirements doc, research report, architecture and launch checklist checker (read-only)
   prototype-check.py, prototype-walk.mjs static check and walk-through of clickable prototypes (walk-through needs Playwright; both adopt foreign prototypes)
-  stage-status.py                        reports each stage's outputs: complete or not, check results, stale or not (read-only)
+  stage-status.py                        reports each stage's outputs: complete or not, check results with the error text, stale or not; --require-ok works as a gate
   fetch-page.py                          fetches a page's text with curl through the session proxy (when the host's own fetch tool cannot reach sites)
 
 Adapters and installation
+  scripts/bump-version.sh                release: updates every version number in one go (--check only verifies)
   install.sh                             one-command install: detects tools, copies the skills into the smallest covering set of directories, supports --list/--update/--uninstall
   adapters/hosts.tsv, skill-dirs.tsv     host registry and skill directory registry (add a line for a new host)
   adapters/tiers.tsv, render.sh          tier registry and template generator (single source for sub-agent templates)
@@ -1058,7 +1065,7 @@ Ask codex to list the available agents and confirm hq-t0…hq-t4 are recognized.
 - dsh, the DeepSeek backend and OpenCode/Cursor have no real-machine run data yet (Codex native sub-agents are now verified); see the previous section. Cursor only has basic support for now, so tiers do not apply; OpenCode sub-agents share the main session's working directory, so hq creates a worktree first for code-changing tasks.
 - Whether the local CLI can create cloud sub-sessions directly depends on the CLI version (see channel D in runtimes.md). Monitoring these sub-sessions is weaker. When you need strong monitoring, put the main session in the cloud and handle local tasks through "connect computer".
 - In-process sub-agents share the same machine as the main session. Resource protection can only control dispatch pacing and cannot limit processes that sub-agents start themselves. So the parallelism limits in task briefs matter.
-- In-process sub-agents only report a token total that cannot be split out from cache reads, so `tokens` is left empty for those tasks; cost comparisons rely mainly on `cost_usd` from cloud sub-sessions.
+- In-process sub-agents only report a token total that cannot be split out from cache reads, so `tokens` is left empty for those tasks and the total goes to `tokens_incl_cache_read`, reported separately (a different basis, never added to `tokens`); cost comparisons rely mainly on `cost_usd` from cloud sub-sessions.
 - The tier table is an empirical default. You can adjust it in `skills/hq/calibration.md` based on your account and actual experience; adjusting it from data via `/hq-retro` is preferred.
 
 ---

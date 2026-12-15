@@ -31,5 +31,14 @@ jobs:
             echo "::endgroup::"
           done
           exit $status
+      - name: Install Playwright for the prototype walk tests
+        # outside the checkout, so the repository stays free of node_modules; the Python side stays stdlib only
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw"
+          npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/pw" playwright@1
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+          echo "NODE_PATH=$RUNNER_TEMP/pw/node_modules" >> "$GITHUB_ENV"
       - name: Python tests
+        env:
+          HQ_REQUIRE_PLAYWRIGHT: "1"  # the walk tests must run here, not skip
         run: python3 -m unittest discover tests

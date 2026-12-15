@@ -42,7 +42,10 @@ class MetricsTest(unittest.TestCase):
         self.assertAlmostEqual(q["overall"]["drift_rate"], 3 / 11)
         self.assertAlmostEqual(q["overall"]["verify_rate"], 7 / 11)
         self.assertEqual(q["overall"]["major_issues"], 1)
-        self.assertAlmostEqual(q["overall"]["rework_rate"], 2 / 11)
+        # C7 (2026-12-15): rework over reviewed tasks (9 of the 11 have a review outcome), coverage reported
+        self.assertAlmostEqual(q["overall"]["rework_rate"], 2 / 9)
+        self.assertEqual(q["overall"]["rework_n"], 9)
+        self.assertAlmostEqual(q["overall"]["review_coverage"], 9 / 11)
         self.assertAlmostEqual(q["overall"]["integration_pass_rate"], 0.5)
         per = {r["run_id"]: r for r in q["per_run"]}
         self.assertAlmostEqual(per["r1"]["drift_rate"], 0.2)
@@ -184,11 +187,15 @@ class MetricsTest(unittest.TestCase):
                 for rid in ("z", "a", "m"):
                     fh.write(json.dumps({"type": "task", "run_id": rid, "task_id": "t"}) + "\n")
             r = rep(d, "--last", "2")
-            self.assertEqual([e["run_id"] for e in r["efficiency"]], ["a", "m"])
+            # C7 (2026-12-15): runs with no time at all cannot be ordered; they are kept and listed, not dropped
+            self.assertEqual([e["run_id"] for e in r["efficiency"]], ["z", "a", "m"])
+            self.assertEqual(r["overview"]["runs_untimed"], ["z", "a", "m"])
 
     def test_adjust_section(self):
         a = rep(FIX)["adjust"]
-        self.assertEqual(a, {"escalated": 1, "escalated_after_checkpoint_rate": 0.0, "checkpoints": 0,
+        # C7 (2026-12-15): tier changes by direction; downgrades and changes of unknown direction counted apart
+        self.assertEqual(a, {"escalated": 1, "downgraded": 0, "tier_change_unknown": 0,
+                             "escalated_after_checkpoint_rate": 0.0, "checkpoints": 0,
                              "handoffs": 1, "derived_tasks": 0, "user_manual_adjust": 0})
         self.assertEqual(rep(FIX)["overview"]["missing_task_records"], 0)
 
@@ -215,7 +222,9 @@ class MetricsTest(unittest.TestCase):
                 fh.write('{"type":"run","run_id":"n","tasks":null}\n')
             r = rep(d)
             self.assertIsNone(r["overview"]["missing_task_records"])
-            self.assertEqual(r["adjust"]["escalated_after_checkpoint_rate"], 0.0)
+            # C7 (2026-12-15): tier_changes [1] has no direction: not an escalation, counted as unknown
+            self.assertIsNone(r["adjust"]["escalated_after_checkpoint_rate"])
+            self.assertEqual((r["adjust"]["escalated"], r["adjust"]["tier_change_unknown"]), (0, 1))
 
     def test_md_output(self):
         p = run(FIX)

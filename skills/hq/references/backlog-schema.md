@@ -60,7 +60,7 @@
 | requirements | 编号数组 | 是 | 实现哪些需求；纯基础设施任务可为空数组，但要在 `notes` 写明为谁服务 |
 | depends_on | 任务 id 数组 | 是 | 前置任务；只能依赖同一版本或更早版本的任务 |
 | owns | 字符串数组 | 是 | 负责的文件、目录或 glob（如 `src/auth/**`）；还不确定时写模块编号（如 `M-03`），`/hq` 派发时再落到文件。目录写成 `src/auth/` 或 `src/auth/**`（名字里带点的目录不加斜杠会被当成文件） |
-| acceptance | 字符串数组 | 是 | 验收标准，至少 1 条，可检验 |
+| acceptance | 字符串数组 | 是 | 验收标准，至少 1 条，可检验：写成能判定对错的条件（“密码错 5 次锁定 10 分钟”），整条只是“功能正常”“没问题”“符合预期”“测试通过”“works”这类话的会报错 |
 | verify_level | `doc` / `code` / `high` / `e2e` | 是 | 同 `SKILL.md` 第 8 步。风险（`score.risk`）为 2 的任务至少 `high`，不能是 `doc`、`code` |
 | verify_cmd | 字符串或 `null` | `code`、`high` 时必填 | 能复跑的验证命令；`doc`、`e2e` 可为 `null` |
 | score | 对象 | 是 | `calibration.md` 5 维打分：`{"scope":0-2,"ambiguity":0-2,"context":0-2,"risk":0-2,"verify":0-2}` |
@@ -136,6 +136,6 @@ python3 <hq 技能目录>/scripts/backlog-check.py docs/plan/backlog.json [--prd
 退出码 0 = 没有错误（可能有警告），1 = 有错误，2 = 参数错误或文件读不了。错误必须改掉；警告要么改，要么在 `notes` 或 `tier_note` 写明理由。
 
 - **需求来源**：`--prd` 给出的需求文档是计划和执行共用的需求索引，`/hq-plan` 的检查和 `/hq --backlog` 执行前的检查都带它。优先级只在定义处读：以编号开头的标题（下面的“优先级：P0”字段，或标题里直接写的 `〔P0〕`），和首列是编号的表格行；别处只是提到的编号算“优先级未识别”；标题或表格行里写了“已废弃”的编号不再要求进清单。没给 `--prd`，或需求文档里认不出编号时，输出写“需求来源：未核对”（`summary.prd_check.checked` 为 `false`），这时 P0 只按清单自己的需求索引检查。
-- **错误**：缺必填字段（含 `hold` 没写 `hold_reason`、有 `needs_human` 没写 `human_step`）；取值不合法；`ready_after` 引用了不存在的里程碑；没有 hold 的任务依赖了 hold 的任务（会一直等下去）；还没完成的任务依赖了已取消（`dropped`）的任务；编号重复；依赖不存在、有环、依赖了更晚的版本；`tier_score` 不等于 5 维之和；档位低于分数线又没写 `tier_note`；P0 需求没有安排版本，或所在版本里没有任务覆盖它（`hold` 和 `dropped` 的任务不算覆盖；写了 `implemented` 证据的需求不要求）；`implemented` 没写出证据；需求文档里是 P0（含非功能需求）、清单的需求索引里却没有的编号，以及需求文档里是 P0、清单降了级又没有任务的需求；`code`、`high` 级的任务没有 `verify_cmd`；风险 2 的任务 `verify_level` 是 `doc` 或 `code`（这两条不追溯已完成、已取消的任务）；任务引用了不存在的需求或版本。
+- **错误**：缺必填字段（含 `hold` 没写 `hold_reason`、有 `needs_human` 没写 `human_step`）；取值不合法；`ready_after` 引用了不存在的里程碑；没有 hold 的任务依赖了 hold 的任务（会一直等下去）；还没完成的任务依赖了已取消（`dropped`）的任务；编号重复；依赖不存在、有环、依赖了更晚的版本；`tier_score` 不等于 5 维之和；档位低于分数线又没写 `tier_note`；P0 需求没有安排版本，或所在版本里没有任务覆盖它（`hold` 和 `dropped` 的任务不算覆盖；写了 `implemented` 证据的需求不要求）；`implemented` 没写出证据；需求文档里是 P0（含非功能需求）、清单的需求索引里却没有的编号，以及需求文档里是 P0、清单降了级又没有任务的需求；`code`、`high` 级的任务没有 `verify_cmd`；风险 2 的任务 `verify_level` 是 `doc` 或 `code`；验收标准整条只是“功能正常”“没问题”这类无法检验的话（这三条不追溯已完成、已取消的任务）；任务引用了不存在的需求或版本。
 - **警告**：`est_min` 超过 120；档位低于分数线（已写 `tier_note`）；同一版本里没有依赖关系、都还没做完的两个任务 `owns` 重叠（并行时会改同一批文件）：条目相同、一个是目录而另一个在它下面、或通配能匹配到同一路径（如 `src/auth/**` 和 `src/auth/login.ts`），模块编号只比较是否相同；需求文档里出现、清单里却没有的非 P0 编号（认不出优先级的注明“是否 P0 未核对”）；清单里的优先级比需求文档低（按需求文档的优先级检查）；需求文档里认不出任何编号；P1 需求没有任务覆盖；写了 `human_step` 却没有 `needs_human`。
 - **汇总**（`summary`）：每个版本的任务数、预计用时、最早完成时间（`finish_min`）、hold 数；全项目的关键路径（`critical_path_min`、`critical_path`，任务按依赖和 `ready_after` 里程碑排，资源不限；被里程碑卡住时路径以里程碑 id 开头；不含 `hold`、`dropped`）；`critical_tasks` 是所有没有余量的任务（`critical_path` 只是其中一条示例路径，并列的最长前驱都算，和 `depends_on` 的书写顺序无关）；`hold` 任务列表和原因；`needs_human` 任务数，以及其中哪些在关键路径上（按 `critical_tasks` 算，这些最该提前安排人）；`implemented`（已有实现、不要求任务覆盖的需求和各自的证据）；`prd_check`（需求来源核对情况）。

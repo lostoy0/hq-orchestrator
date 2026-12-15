@@ -390,7 +390,7 @@ S=$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skill
 
 **注意**
 - 读取全局配置要求项目里的 hq 是 v0.10.5 或更新。按项目装的（`.claude/skills/hq`）旧副本不认 `~/.hq/config.yaml`，先在项目里升级：`./install.sh --update --scope project --project-dir <项目路径>`。
-- codex 的推荐是按模型说明里的关键词推断的（模型目录里没有价格字段），保存后看一眼 `show` 的结果，不合适就用 `--assist-models` 改那一档。`--auto-models` 不会覆盖你填过的档位。
+- codex 的推荐是按模型说明里的关键词推断的（模型目录里没有价格字段），保存后看一眼 `show` 的结果，不合适就用 `--assist-models` 改那一档。`--auto-models` 不会覆盖你填过的档位和思考深度；项目级只补用户级也没填的。
 - 配置里只写 `env_file` 的路径，密钥只放在那个文件里；脚本不会读出或打印它的内容。
 - Kimi 有两种接法：原生 Kimi Code CLI（`--cli kimi`，配置最少，但没有沙箱、不支持只读，每个项目第一次用要你同意并授权一次）；或经 `claude` CLI 接它的 Anthropic 兼容接口，`cli-worker.sh --env-file` 只把接口地址和密钥注入这个 worker 进程，值不写进日志。
 
@@ -652,6 +652,8 @@ bash "$W" status --id t2        # 状态（JSON）：running / done / failed / c
 bash "$W" usage --id t2         # 用量（JSON）：tokens、cost_usd
 bash "$W" stop --id t2          # 中止
 bash "$W" list                  # 所有 worker
+bash "$W" wait --timeout 30      # 等任一 worker 结束或超时（JSON；超时退出码 124）
+bash "$W" clean --id t2         # 合入后清理 worktree 和分支；之后可用同一任务号重新 start
 ```
 
 | 参数 | 作用 | 例子 |
@@ -667,11 +669,14 @@ bash "$W" list                  # 所有 worker
 | `--owns <路径或通配>` | 任务的归属文件，可重复；代提交只提交归属内的改动，归属外的留在 worktree 并列在 `status` 里 | `--owns src/auth --owns 'tests/**/test_auth*.py'` |
 | `--env-file <文件>` | 只注入这个 worker 的 CLI 进程的 `KEY=VALUE` 文件（权限必须是 600），按数据解析、不当脚本执行，值不写进日志 | `--env-file ~/.hq/env/kimi.env` |
 | `--label <名称>` | 辅助执行者的名字，记录时写成 `<名称>:<模型>` | `--label kimi` |
+| `--verify-cmd <命令>` | 主会话给的、项目已批准的验证命令；代提交成功后在 worktree 里跑，结果在 `status` 的 `verify`；绝不执行 worker 自己给的命令 | `--verify-cmd 'npm test -- auth'` |
+| `wait [--id <id>]… [--timeout <分钟>]` | 阻塞到任一 worker 结束或超时；超时附 `idle_sec` 和资源读数 | `bash "$W" wait --timeout 30` |
+| `clean --id <id> [--force]` | 清理已结束的尝试；没合入、有未登记改动、没交付时拒绝，`--force` 照删并输出分支提交号 | `bash "$W" clean --id t2` |
 | `commit --id <id> [--allow <路径>]…` | 代提交失败或被拦、处理掉原因后重试；`--allow` 点名放行核对过的文件 | `bash "$W" commit --id t2` |
 | `allow-unsandboxed --cli <cli> [--sandbox <档位>]` | 你同意后，按项目授权一个做不到所请求隔离的后端（opencode、cursor、kimi 的 `workspace-write`）；`revoke-unsandboxed` 撤销 | `bash "$W" allow-unsandboxed --cli kimi` |
 | `codex-rules [路径…]` | 输出 Codex 放行规则（Codex 当主宿主时用） | `bash "$W" codex-rules "$W" > ~/.codex/rules/hq.rules` |
 
-退出码：0 成功；1 运行出错；2 参数不对，或后端做不到所请求的隔离而本项目没有授权；3 被宿主沙箱挡住（建不了 worktree），输出里有放行办法。
+退出码：0 成功；1 运行出错（含 `clean` 拒绝、worker 进程没起来）；2 参数不对、命令行没装、简报为空或超长，或后端做不到所请求的隔离而本项目没有授权；3 被宿主沙箱挡住（建不了 worktree），输出里有放行办法；`wait` 另有 124（超时）、4（没有可等的 worker）。
 - **开启**：用和宿主不同厂商的 CLI 做 worker（跨厂商），需要在 `.hq/PLAYBOOK.md` 授权区写 `worker_clis`（如 `[codex, claude]`）。宿主自己的 CLI（如 Cursor 宿主用 `--cli cursor`）不需要授权，这也是 Cursor 宿主让档位生效的方式。
 - **沙箱**：默认 `workspace-write`。`danger-full-access` 会关闭全部防护，**必须同时传 `--allow-dangerous`**，否则拒绝并以退出码 2 退出。
 - **提交**：worker 不用自己提交。除 `read-only` 外，CLI 正常退出后由 cli-worker 在 worker 沙箱外把改动提交到 `hq/<id>`（显式指定 git 目录，禁用钩子、fsmonitor 和签名）。给了 `--owns` 就只提交归属内的文件；像密钥的新文件（`.env`、`*.pem`、`id_rsa` 等）、超过 10MB 的文件（`HQ_COMMIT_MAX_MB` 可调）、嵌套仓库会被拦下，整次不提交。结果单列在 `status` 的 `commit` 里；提交失败或被拦时状态是 `commit_failed` / `commit_blocked`，不算交付，改动留在 worktree，不要清理，处理后用 `commit` 重试。所以 codex、dsh、antigravity 保留各自的 OS 沙箱，不为了提交放宽：这些沙箱把 `.git` 设为只读是有意的，防止 worker 改钩子或配置。
@@ -719,16 +724,16 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.24.6/ins
 | `--scope user\|project` | `user`（默认）装到个人目录，所有项目都能用；`project` 只装进一个项目 | `--scope project` |
 | `--project-dir <路径>` | 配合 `--scope project` 指定项目，默认当前目录 | `--scope project --project-dir ~/code/my-app` |
 | `--layout minimal\|per-host` | `minimal`（默认）只装到能覆盖所选工具的最少目录；`per-host` 每个工具装到自己的专属目录 | `--host claude,codex --layout per-host` |
-| `--with-agents` | 同时安装子代理档位模板 `hq-t0…hq-t4`（codex、opencode 有模板） | `--host codex --with-agents` |
-| `--model-map <映射>` | 生成模板时填入模型，只能配合一个宿主；codex 写模型名，opencode 写 `provider/model[#思考深度]`；codex 可写 `auto` | `--model-map auto`<br>`--model-map 'T0=<模型>,T3=<模型>'` |
+| `--with-agents` | 同时安装子代理档位模板 `hq-t0…hq-t4`（codex、opencode 有模板）；配合 `--update` 时刷新已装的模板，保留文件里填的模型和思考深度 | `--host codex --with-agents`<br>`--update --with-agents` |
+| `--model-map <映射>` | 生成模板时填入模型，只能配合一个宿主；codex 写模型名，可带 `#思考深度`（模型只支持部分深度时要带；`auto` 会连深度一起填），opencode 写 `provider/model[#思考深度]`；codex 可写 `auto` | `--model-map auto`<br>`--model-map 'T0=<模型>,T3=<模型>'` |
 | `--with-codex-agents` | 旧写法：只装 Codex 模板，不管 `--host` 是什么 | `--host claude --with-codex-agents` |
-| `--with-codex-rules` | Codex 当主宿主时用：写 `~/.codex/rules/hq.rules`（项目范围写 `<项目>/.codex/rules/`），让装好的 `cli-worker.sh` 和 hq 用到的几种 git 写操作在 Codex 沙箱外运行；不加就不写，删掉文件即撤销 | `--host codex --with-codex-rules` |
+| `--with-codex-rules` | Codex 当主宿主时用：写 `~/.codex/rules/hq.rules`（项目范围写 `<项目>/.codex/rules/`），让装好的 `cli-worker.sh` 和 hq 用到的几种 git 写操作在 Codex 沙箱外运行；不加就不写，删掉文件即撤销；配合 `--update` 时按新版本刷新已有的规则文件 | `--host codex --with-codex-rules`<br>`--update --with-codex-rules` |
 | `--dry-run` | 只打印将要做的事，不写入 | `--host auto --dry-run` |
-| `--force` | 目标已存在时覆盖（默认不覆盖，退出码 3） | `--host claude --force` |
+| `--force` | 目标已存在时覆盖（默认不覆盖，退出码 3）；配合 `--update` 时覆盖本地改动或降级，旧副本另存到 `~/.hq-orchestrator/backup/` | `--host claude --force`<br>`--update --force` |
 | `--list` | 显示检测结果、已装副本和安装计划，不写入 | `--list --scope project` |
-| `--update` | 把本脚本装过的副本更新到当前版本 | `--update --scope project --project-dir ~/code/my-app` |
+| `--update` | 把本脚本装过的副本更新到当前版本；副本有本地改动或会降级时先列出差异、不改任何文件（退出码 3）；配合 `--host` 只处理这些工具的副本 | `--update --scope project --project-dir ~/code/my-app` |
 | `--latest` | 先查仓库最新的发布标签，比本脚本新就下载那个版本再执行（常配合 `--update`、`--list`）；不能和 `HQ_REF` 同用 | `--update --latest` |
-| `--uninstall` | 删除本脚本装过的副本（只删有安装记录的） | `--uninstall` |
+| `--uninstall` | 删除本脚本装过的副本（只删有安装记录的）；配合 `--host` 只删这些工具的，别的工具也在读的目录保留 | `--uninstall`<br>`--uninstall --host codex` |
 
 **环境变量**
 
@@ -757,7 +762,7 @@ OpenCode 同时读前两个目录，Claude Code 和 Codex 都装时它会看到�
 ./install.sh --host opencode --with-agents --model-map 'T0=<p/小模型>,T1=<p/中档>,T2=<p/中档>,T3=<p/最强>,T4=<p/最强>'
 ```
 
-**安装记录与退出码**：只复制文件，不改任何配置（唯一例外是显式加 `--with-codex-rules` 时写一个规则文件）；会先检查所有目标，不会装一半。每个副本里写 `.hq-install.json`（版本、来源、宿主），个人范围另写 `~/.hq/skill-path` 供技能找到自己的脚本。退出码：0 成功；2 参数错误；3 目标已存在（加 `--force` 覆盖，或用 `--update`）；4 没有可操作的对象（未检测到工具、没有可更新或卸载的副本）；5 下载失败。
+**安装记录与退出码**：只复制文件，不改任何配置（唯一例外是显式加 `--with-codex-rules` 时写一个规则文件）；先检查所有目标，再把整套新文件暂存在目标旁边、核对无误后才换上，中途失败就恢复原有副本，不会装一半。每个副本里写 `.hq-install.json`（版本、来源、宿主）和 `.hq-install.sum`（每个文件的校验和，升级时据此发现本地改动）；`hq` 副本另带一份 `CHANGELOG.md`；个人范围另写 `~/.hq/skill-path` 供技能找到自己的脚本。退出码：0 成功；2 参数错误；3 目标已存在（加 `--force` 覆盖，或用 `--update`），或 `--update` 时副本有本地改动、已装的版本更新（看过差异后加 `--force`）；4 没有可操作的对象（未检测到工具、没有可更新或卸载的副本）；5 下载失败或安装包不完整；6 写入失败（已恢复原有副本）。
 
 **装好后**：Codex 的调用方式见 `hosts/codex.md`；dsh 的首次运行步骤见 `hosts/dsh.md`；OpenCode 见 `hosts/opencode.md`；Antigravity 见 `hosts/antigravity.md` 第 4 节；Cursor 见 `hosts/generic.md`。
 
@@ -839,13 +844,14 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 
 注意：
 
-- `--update` 会把副本更新成**正在运行的这份脚本**的版本。加 `--latest` 时先用 git 查仓库最新的发布标签（vX.Y.Z），比脚本新就下载那个版本的脚本来执行，不会降级；不加时不联网，要先拿到新版本的脚本（用新标签的一行命令，或先 `git pull`）。
-- 新版本新增的技能（如 v0.6.0 的 `hq-plan`、v0.9.0 的 `hq-blueprint` 和 `hq-launch`）：`--update` 会补装到已更新 `hq` 的目录里。
+- `--update` 会把副本更新成**正在运行的这份脚本**的版本。加 `--latest` 时先用 git 查仓库最新的发布标签（vX.Y.Z），比脚本新就下载那个版本的脚本来执行；不加时不联网，要先拿到新版本的脚本（用新标签的一行命令，或先 `git pull`）。已装的版本比脚本新时拒绝（退出码 3），不会降级。
+- 改过已装的副本（比如在 `calibration.md` 里加了自己的映射）：`--update` 先列出改过的文件和差异，不改任何文件（退出码 3）。要保留就不升级，或把改动挪到项目自己的文件里（如 `.hq/PLAYBOOK.md`）；确定覆盖就加 `--force`，旧副本另存到 `~/.hq-orchestrator/backup/<时间>/`。v0.24.6 及更早装的副本没有文件清单，判断不了时也会先另存再更新。
+- 新版本新增的技能（如 v0.6.0 的 `hq-plan`、v0.9.0 的 `hq-blueprint` 和 `hq-launch`）：`--update` 会补装到已更新 `hq` 的目录里。新版本去掉的技能、以及已不再支持的目录（如 `~/.gemini/skills`）里的副本，`--list` 标为“孤儿”，`--update` 移到备份目录，`--uninstall` 删除。
 - `--update` 只处理有安装记录的副本。v0.3 及更早装的、或手动复制的副本会被跳过并提示，用 `./install.sh --host <宿主> --force` 重装一次，以后就能正常 `--update`。
-- `--update` **不更新子代理模板**（`--with-agents` 装的 `hq-t0…t4`）。新版本改了模板时（见 `CHANGELOG.md`），用原来的参数加 `--force` 重装：`./install.sh --host <宿主> --with-agents [--model-map '…'] --force`。`--force` 会覆盖你手动改过的模板。
+- 子代理模板（`--with-agents` 装的 `hq-t0…t4`）和 Codex 放行规则（`hq.rules`）：`--update` 会和新版本比较，不同时列出差异和刷新命令，但不自己改。加 `--with-agents` 刷新模板（保留文件里填的模型和思考深度），加 `--with-codex-rules` 刷新规则，旧文件另存。要换模型用 `./install.sh --host <宿主> --with-agents --model-map '…' --force` 重装。
 - 升级后重开会话，宿主才会读到新技能（Claude Code 也可运行 `/reload-skills`）。
 
-**卸载**：`./install.sh --uninstall`（项目范围加 `--scope project --project-dir <路径>`）只删本脚本装过、有安装记录的副本。插件用 `/plugin` 卸载。
+**卸载**：`./install.sh --uninstall`（项目范围加 `--scope project --project-dir <路径>`）只删本脚本装过、有安装记录的副本；加 `--host <宿主>` 只删这些工具的副本，别的工具也在读的目录会保留并提示。插件用 `/plugin` 卸载。
 
 ---
 
@@ -855,7 +861,7 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 
 1. **记录**：每个任务结束、每次运行结束，主会话往 `.hq/runs/<run_id>.jsonl` 追加一行（格式见 `metrics-schema.md`，记录 `host`；本地运行时另存一份到 `~/.claude/hq/runs/`，Codex 宿主也用这个目录）。成本以 `cost_usd` 为主，`tokens` 不含缓存读取。
 2. **复盘**：累计约 5 次运行或 20 个任务时，主会话会提示你运行 `/hq-retro`。它用 `metrics.py` 出指标报告，先按 `CHANGELOG.md` 的验收指标核对上次改动，再交给独立子代理出有证据的建议（至少 3 个任务或 2 次运行出现才算）。只与本项目有关的经验直接写进 `.hq/PLAYBOOK.md`。上次改动是否达标，优先用 CHANGELOG 里的“验收判定”表达式由 `metrics.py --check-changelog` 按插件版本切分数据机器判定（带质量护栏）；报告还按版本、验证级别、规则标记（`flags`）和常驻推荐采纳率分组。
-3. **改插件**：涉及插件本身的建议由你把关。报告最后附一段提示词，你复制到 hq-orchestrator 仓库的会话里执行，它会改文件、跑测试、在 `CHANGELOG.md` 记一条“待验证”并升补丁版本号。下一次复盘再验证它，没达标就撤回。
+3. **改插件**：涉及插件本身的建议由你把关。报告最后附一段提示词，你复制到 hq-orchestrator 仓库的会话里执行，它会改文件、跑和 CI 相同的测试、在 `CHANGELOG.md` 的“未发布”段记一条“待验证”，不改版本号（发版时由维护者用 `scripts/bump-version.sh` 一次改齐）。下一次复盘再验证它，没达标就撤回。
 
 ### 常用命令
 
@@ -883,7 +889,7 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 | 导出脱敏数据（加逐条记录） | `python3 "$D/metrics.py" .hq/runs --export-anon --raw` |
 | 把运行记录存进专用分支 `hq/runs` 并推送 | `bash "$D/runs-persist.sh" save branch` |
 | 不推送（如 `/hq --stop --no-push` 收口时）：只写进本地分支 `hq/runs`，远程零写入 | `bash "$D/runs-persist.sh" save branch --no-push` |
-| 推不上 `hq/runs` 时改为提交到当前分支 | `bash "$D/runs-persist.sh" save commit` |
+| 提交到当前分支（PLAYBOOK 设了 `runs_persist: commit`，或用户同意本批改用时） | `bash "$D/runs-persist.sh" save commit` |
 | 取回 `hq/runs` 上的记录（到 `.hq/runs-archive/`） | `bash "$D/runs-persist.sh" fetch` |
 
 ### 保存运行记录
@@ -990,10 +996,11 @@ PLAYBOOK 的 `runs_persist`：
   backlog-check.py                       计划清单检查（只读）：编号、依赖、档位与分数、需求覆盖、暂缓任务、关键路径
   doc-check.py                           需求文档、竞品调研报告、架构文档、上线清单检查（只读）
   prototype-check.py、prototype-walk.mjs 可点击原型的静态检查和自动走查（走查需要 Playwright；都支持接管外来格式的原型）
-  stage-status.py                        列出各阶段产物的状态（齐不齐、检查结果、是否过期），只读
+  stage-status.py                        列出各阶段产物的状态（齐不齐、检查结果和错误原文、是否过期）；--require-ok 可做闸门
   fetch-page.py                          用 curl 走会话代理抓取网页正文（宿主自带的抓取工具打不开时用）
 
 适配器与安装
+  scripts/bump-version.sh                发版：一次改齐各处版本号（--check 只核对）
   install.sh                             一键安装：自动检测工具、按最小目录集合复制技能，支持 --list/--update/--uninstall
   adapters/hosts.tsv、skill-dirs.tsv     宿主登记表和技能目录登记表（新增宿主加一行）
   adapters/tiers.tsv、render.sh          档位登记表和模板生成脚本（子代理模板的唯一来源）
@@ -1058,7 +1065,7 @@ bash <路径>/cli-worker.sh status --id smoke; bash <路径>/cli-worker.sh usage
 - dsh、DeepSeek 后端以及 OpenCode/Cursor 都还没有实机运行数据（Codex 原生子代理已实机核实），见上一节。Cursor 目前只是基础支持，档位不生效；OpenCode 的子代理和主会话共用工作目录，改代码的任务靠 hq 先建 worktree 隔离。
 - 本地 CLI 能否直接创建云端子会话，取决于 CLI 版本（见 runtimes.md 的通道 D）。这类子会话监控能力较弱。需要强监控时，把主会话放在云端，再通过“连接电脑”处理本地任务。
 - 进程内子代理和主会话共享同一台机器，资源保护只能控制派发节奏，没法限制子代理自己调用的进程。所以任务说明里的并行度限制很重要。
-- 进程内子代理的返回结果只有 token 总数、分不出缓存读取，这类任务的 `tokens` 记为空，成本比较以云端子会话的 `cost_usd` 为主。
+- 进程内子代理的返回结果只有 token 总数、分不出缓存读取，这类任务的 `tokens` 记为空，总数另记在 `tokens_incl_cache_read`、报告单独统计（另一口径，不与 tokens 相加），成本比较以云端子会话的 `cost_usd` 为主。
 - 难度分档表是经验默认值，可以按你的账户和实际体验在 `skills/hq/calibration.md` 里调整；更推荐用 `/hq-retro` 按数据调整。
 
 ---

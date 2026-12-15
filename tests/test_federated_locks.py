@@ -503,7 +503,7 @@ class FederatedLocksTest(unittest.TestCase):
         nob = self.write_plan({"batches": [{"id": "S1", "writes": ["a/**"], "brief": "S1.brief.md"}]}, "nob.json")
         self.run_cli("render-prompt", "--plan", nob, rc=2)
         self.run_cli("render-prompt", "--plan", nob, "--repo", "r", "--base-sha", "not-a-sha", rc=2)
-        self.run_cli("render-prompt", "--plan", self._prompt_plan(), "--id", "S7", rc=1)
+        self.run_cli("render-prompt", "--plan", self._prompt_plan(), "--id", "S7", rc=2)  # 输入错误统一退出码 2（交叉评审 A7）
 
     def _load_module(self):
         mod = __import__("importlib").util

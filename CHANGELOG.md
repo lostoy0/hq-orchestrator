@@ -20,9 +20,422 @@
 
 ---
 
-## 未发布（第 0 波优先 5 组，2026-12-15）
+## 未发布（第 0 波，2026-12-15）
 
-来源：三方交叉评审定稿 `.hq/retro/2026-12-15-cross-review.md` 第 0 波的优先 5 组（上线与需求否决、归并与接力、授权与提交边界、记录保护、资源误判）。普通改动，不升版本号；主流程和相关文档的接线见本段最后一条。
+来源：三方交叉评审定稿 `.hq/retro/2026-12-15-cross-review.md` 第 0 波。普通改动，不升版本号。本段分两批，新的在前：
+
+- 其余条目（包 A：A1、A2、A3、A5、A7；包 B：B2、B4、B5；包 C：C3、C4、C5、C7、C8；包 D：D2、D3；包 E：E1 余项、E2、E4、E5、E6；包 F：F4、F7、F8、F9、F10、F11），主流程和相关文档的接线见“第 0 波其余条目的接线”一条；
+- 优先 5 组（上线与需求否决、归并与接力、授权与提交边界、记录保护、资源误判），接线见“接线（优先 5 组）”一条。
+
+### 联邦写锁（`federated-locks.py`）：写界匹配按段重写，`**/` 开头、连续 `**`、不带斜杠的目录、`[slug]` 路由都按字面意思生效
+- **改动**（`skills/hq/scripts/federated-locks.py` 的路径与匹配部分：`norm_path`、新增的 `norm_file`/`file_list`/`looks_like_file`/`_tokens`/`_seg_witness`/`_path_witness`/`overlap_example`/`case_insensitive_at`，重写的 `compile_glob`/`matches_file`/`patterns_overlap`，`_collect_audit`、`_worktree_state`、`_scope_violations`、`status`；`skills/hq/references/federated-sessions.md` 1.2 的“写界写法”、第 5 节 audit 一行；新增 `tests/test_federated_locks_glob.py`、`tests/test_federated_locks_paths.py`）：
+  - 通配按段编译：`**` 单独成段，表示任意多层目录（含零层）；`*`、`?` 只在一段之内；`[`、`]` 是普通字符（Next.js 的 `app/[slug]/page.tsx`），和 cli-worker `--owns` 的写法一致。`**/LEDGER.md`、`a/**/**/b`、`apps/api/**/` 原来编译出永远匹配不上的正则，现在都按字面意思生效。
+  - 写界分三类：结尾带 `/` 的是目录；不含 `*`、`?` 的字面路径，最后一段带扩展名的（`BOARD.md`、`src/index.ts`）就是这个文件，其余（`apps/api`、`migrations`、`.hq`）是“这个文件，或这个目录下的全部”；带通配的模式只匹配它写出来的路径。目录名本身带点的要写结尾 `/`。审计时 HQ 独占文件按宽的规则认，本会话写界按窄的规则认，判错时报出来而不是放过。
+  - 重叠判断从启发式改成两条写界的精确求交，能给出一条两边都匹配的例子路径。
+  - 路径规整：`./`、重复的 `/` 去掉；`..`、绝对路径、`~` 拒绝。锁表所在的卷不区分大小写时，只差大小写的路径算同一个（探测锁表所在目录，`HQ_FED_CASE=insensitive|sensitive` 可强制指定）。
+  - 手抄残留直接退出码 2 并指出是哪个字符，不登记：反引号、`|` 尾巴、全角逗号/顿号/分号/冒号/句号、引号、`<占位符>`、没删掉的栏目名、Markdown 转义 `\*`、`{a,b}`、没单独成段的 `**`。
+  - git 给出的文件名原样比较，不裁空白、不改反斜杠；`--files-file` 同样原样读，并支持 NUL 分隔。
+  - 测试：随机对拍（固定种子，参照实现独立写成，不调用被测函数）对照 `matches_file`、`overlap_example`、`patterns_overlap`；另有 12 个命令行反例用例。
+- **原因/假设**：三方交叉评审（AG-01、B-01、B-02、B-07、B-11、B-14、CX 终审）复现了以下问题：
+  - `**/*.md` 能锁上，而它覆盖 `BOARD.md`；`**/LEDGER.md`、`**/package-lock.json` 登记成独占或收敛文件后不起作用；
+  - `apps/api` 和 `apps/api/users.py` 能同时上锁；`--convergent migrations`、`--hq-exclusive .hq` 形同虚设；
+  - `[slug]` 被当成字符集合，自己的文件报越界，无关的单字母目录反而放行；
+  - macOS 上大小写不同的同一个文件、`packages/./billing/` 不算重叠；
+  - 全角逗号、反引号、`|` 尾巴照单全收；
+  - 文件名 `src/space ` 被裁成 `src/space`。
+
+  同一套参照测原始代码：260 个写界里 54 个匹配结果不对，4000 对里 37 对该重叠却说不重叠。假设：匹配和求交按段精确计算、输入先挡掉明显不是路径的写法之后，写锁的保护范围和声明的一致，不再有静默失效的写界。
+- **验收指标**：上述反例全部转为预期结果并入库为回归测试（新增 16 个用例，改动前全部失败），对拍里漏配、多配、漏报的重叠均为 0，全量测试通过；之后的复盘里没有“声明了写界或独占文件，却被另一个会话写到”的记录。
+- **验收判定**：不适用：由固定回归测试把关；运行记录里没有写锁冲突和越界的逐项字段，第二项需复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 联邦写锁：锁表读写加文件锁；只有 init 建表；坏表不覆盖；预留转活跃取并集；交接文件默认受保护
+- **改动**（`skills/hq/scripts/federated-locks.py` 的 `table_lock`、`require_table`、`load_state`、`load_plan`、`effective_lists`、`cmd_init`（新增 `--handoff-file`）、`cmd_lock`、`cmd_unlock`、`cmd_render_cards`、`cmd_render_prompt`、`cmd_status`；`skills/hq/references/federated-sessions.md` 0.1、0.5、1.1、3.0 第 1 步、卡片 1 的 HQ 响应、第 5 节；新增 `tests/test_federated_locks_table.py` 的 11 个用例）：
+  - `init`、`lock`、`unlock`、`render-cards --reserve` 在整个“读锁表-校验-写回”期间持有 `<锁表>.lock` 的独占文件锁（`fcntl.flock`），最多等 30 秒。计划在拿锁之前读完，拿锁之后重读锁表再校验。没有 fcntl 的平台打印警告后照常执行。锁表原子替换、冲突不落盘、预留状态机不变。
+  - 只有 `init` 会建表。其他子命令遇到锁表不存在退出码 2，报出绝对路径和当前目录，不再静默新建空表。
+  - 锁表内容类型不对时退出码 2，锁表原样保留，提示手工改正或 `init --force`。类型不对的例子：`locks` 是数组、记录是字符串、`writes` 是字符串。记录里的路径不能用时，指名那条记录，`unlock` 仍能释放它。
+  - 预留转活跃时，写界和收敛文件取预留与卡片的并集：卡片只能加、不能减，输出 `scope_diff`。
+  - 计划顶层的 `hq_exclusive_files`、`convergent_files` 随预留存进锁表，转成活跃锁后继续生效，直到释放；它们是在锁表清单上追加。`render-prompt` 的禁止修改清单由“计划顶替锁表”改为取并集。
+  - 交接文件 `.hq/handoff-hq.md` 加进默认独占清单。`init --handoff-file` 可以换路径；不管独占清单怎么改，交接文件一直算独占；老表也会补上。
+- **原因/假设**：三方交叉评审（CX-14、AG-19、B-03、B-08、B-12、B-15、Codex 终审）复现了以下问题：
+  - 5 个进程同时 `lock` 跑 20 轮，19 轮丢锁、共丢 40 个；
+  - 两个重叠的写界同时上锁成功，40 轮里 40 轮；
+  - `unlock` 和 `lock` 同时跑，40 轮里 38 轮锁表错乱；
+  - 预留在等计划输入时，被别的 `lock` 覆盖；
+  - 锁表路径写错，`lock` 静默新建空表；
+  - `locks` 类型不对时被当成空表覆盖；
+  - 卡片只给 `--writes` 时，预留的收敛文件丢掉；手抄丢了 `**` 时，预留范围缩小，别的会话可以进来；
+  - 计划只写 `ADDED` 一项独占文件，就把锁表里的 `SECRET` 从禁止修改清单里挤掉；
+  - `.hq/handoff-hq.md` 能被外部会话锁上。
+
+  假设：事务互斥、只有 `init` 建表、坏表拒绝、预留只增不减之后，锁表不再丢锁或缩小保护范围，路径写错能当场发现。
+- **验收指标**：上述反例全部转为预期结果并入库为回归测试（11 个用例，改动前全部失败）。评审的并发复现脚本 r03 在新代码上：丢锁 0、重叠同时成功 0、锁表错乱 0。全量测试通过。之后的复盘里没有“锁表丢锁”“锁表被清空”的记录。
+- **验收判定**：不适用：由固定回归测试把关；运行记录里没有锁表事务的字段，第二项需复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 联邦写锁：输入错误统一退出码 2，找不到锁时说明是哪种情况
+- **改动**（`skills/hq/scripts/federated-locks.py` 的 `finite_number`、`normalize_batch`、`normalize_meta`、`load_plan`、`_executor_lines`、`cmd_render_cards`、`cmd_render_prompt`、新增的 `whereabouts`/`lock_not_found`/`run`、模块说明里的退出码；`skills/hq/references/federated-sessions.md` 第 5 节退出码说明和计划 JSON 字段；`tests/test_federated_locks_table.py` 的 5 个用例；`tests/test_federated_locks.py` 改 1 条断言）：
+  - `est_min`、`--ttl-h`、`--minutes` 是 NaN、无穷大，或大到日期溢出时，退出码 2。
+  - 计划里 `writes`、`convergent`、`tasks` 写成字符串、对象时，退出码 2 并给出正确写法；原来 `"writes": "Makefile"` 会被逐字符拆开。
+  - `render-prompt --id` 不在计划里时，退出码由 1 改为 2，并列出计划里有哪些 ID。
+  - 脚本内部意外出错时，打印堆栈并退出码 2，不再和“有冲突”一样是 1。
+  - `audit`、`unlock` 找不到锁时输出 `state` 和 `hint`，退出码仍是 1：
+    - `pending`：还只是预留，先 `lock --id` 转成活跃锁；
+    - `expired`：预留已过期，按卡片写界重新 `lock`；
+    - `released`：说明何时、因为什么释放的；
+    - `unknown`：核对 ID 和锁表路径。
+  - `lock` 不带写界又没有可继承的预留时，按“已过期、已释放、未知”分别提示；同一张开工报备贴了两次时，报 `duplicate_id`。
+  - 改过的旧断言：`tests/test_federated_locks.py` 里 `render-prompt --id S7` 的预期退出码由 1 改为 2。
+- **原因/假设**：三方交叉评审（AG-19、B-13、B-24）复现了以下问题：
+  - NaN 和类型不对的输入抛出 Python 堆栈，退出码 1，和“有冲突”分不开；
+  - `render-prompt --id` 写错，退出码也是 1；
+  - 找不到锁时只有 `lock_not_found`，HQ 不知道该先转预留、重新上锁，还是已经释放过了。
+
+  假设：退出码分清“冲突”和“输入错误”，报错写明下一步之后，HQ 按退出码和提示就能处理，不用读堆栈猜原因。
+- **验收指标**：上述反例全部转为预期结果并入库为回归测试（5 个用例，改动前全部失败）；新增的命令行用例每次调用都检查 stderr 里没有 `Traceback`；全量测试通过。
+- **验收判定**：不适用：由固定回归测试把关。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 分片巡检（`scale.py straggler` / `progress`）：已交报告的不再抢空槽，超时无进度单独报告，样本太少不判断，W 日志里的进度行读得出来
+- **改动**（`skills/hq/scripts/scale.py` 的 `straggler_check`、`replan`、新增 `straggler_batch`、`parse_progress`；`skills/hq/references/scale-out.md` 4a、4b、4c；新增 `tests/test_scale_b2_b4_b5.py` 的 B2 部分和夹具 `tests/fixtures/scale-progress-codex.jsonl`、`tests/fixtures/scale-progress-claude.jsonl`，`tests/test_scale.py` 改 1 个用例）：
+  - 先剔除已交报告的片：输入的 `delivered` 或 `received`（照抄 `scale.py delivered` 的输出）为真时不分析、不占空槽（`delivered` / `report_received`），`replan` 也不把它算作运行中。
+  - 超过预估 2 倍仍没有进度（`done` 为 0，或没有可用的进度数据）报 `stalled_zero_progress`（`action=report`），不给再拆区间；先看事件流，没有动静按“卡住”处理。
+  - 完成不到 10% 的单元且没超过预估 2 倍时不判断（`sample_too_small`，带 `min_done`）：这时的速率主要反映启动开销估得准不准。
+  - 几片同时要再拆时，空槽按各自的 `saves_min` 从大到小分，与输入顺序无关（顶层 `slot_order`）；`replan` 不需要新会话时不再把各片的再拆压成“仅供参考”。
+  - 再拆输出带 `dispatch_after: original_confirms_keep_until`：原片确认只做到 `keep_until` 后才派新会话。输入新增 `channel` / `can_message`：W、F、D、A 等收不到消息的片不拆（`straggler_no_message_channel`），等它交付后按实际进度拆剩余单元，同类任务下一批改用更小的静态分片；`replan` 用 `cannot_message` 列出这类运行中片。不给 `channel` 时按能收消息处理（旧行为）。
+  - `progress` 能读 JSONL 事件日志（W 的 `.hq/workers/<id>/out.jsonl`）：在每个事件的各段文字里按原来的行规则找进度行；带 `type` 的事件不当进度文件。普通日志和进度文件的行为不变。
+  - 测试：新增 25 个用例（改动前 19 个失败，6 个是守护不该变的行为），`tests/test_scale.py` 的 `test_bad_shard_values` 改为：未超 2 倍时坏数据仍是 `no_progress_data`，超过 2 倍时是 `stalled_zero_progress`（原断言一律 `none`）。
+- **原因/假设**：三方交叉评审（2026-12-15，AG-14、CX-18、B-10、B-19、B-20，Antigravity 终审补充）复现：`delivered: true` 的片仍得 `resplit` 并拿走全部 2 个空槽，真正掉队的片得 `straggler_no_free_slot`；估 40 分钟、跑了 300 分钟、0/100 或没有进度行的片返回 `none`；启动开销比计划多 4 分钟的正常片在完成 1%、5% 时被预计成 468、118 分钟并建议再拆；空槽按输入顺序分，轻度掉队片能抢走重度掉队片的槽；W 日志里事件内嵌的 `HQ-PROGRESS` 读成 `null`；再拆假定能通知原片缩小范围，而 W 没有回信通道。假设：剔除已交报告的片、单列零进度、加样本门槛并按收益分槽之后，巡检建议的再拆都落在真正掉队且能被缩界的片上，不会出现两边写同一段单元。
+- **验收指标**：上述反例全部转为预期结果并入库为回归测试，全量测试通过；之后的分片批次复盘里，“已交付分片被再拆”“零进度分片超时未被发现”“完成 10% 以前的再拆建议”“W 分片被再拆后重复写同一段”的记录为 0。
+- **验收判定**：不适用：由固定回归测试把关；运行记录里没有每次巡检的 `straggler` 输出，第二项需复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 批量合入分组（`scale.py merge-group`）：不支持的路径写法直接拒绝，`..` 折叠，归属双向判断，不认识的前置不算已满足
+- **改动**（`skills/hq/scripts/scale.py` 新增 `merge_path`、`merge_owners`、`_owned_inside`，`merge_group` 新增 `merged` 参数，`cmd_merge_group`；`skills/hq/references/scale-out.md` 第 3 节、第 6 节第 1 步；新增 `tests/test_scale_b2_b4_b5.py` 的 B4 部分）：
+  - 归属表和各片 `files` 的路径先规范化（`\`→`/`、去 `./` 和重复 `/`、折叠 `.` 和 `..`，保留结尾 `/`）；通配（含 `*`、`?`）、绝对路径、仓库根本身、跳出仓库的路径以退出码 2 拒绝，并给出替代写法（`shared/**` → `shared/`）；`[ ]` 按字面。两个归属键规范化后相同而归属不同时也拒绝。
+  - 归属双向判断：片里报的目录下面有别人的归属路径时推迟（新原因 `covers_owned_file`，带 `inside`），要求换成实际改动的文件清单再分组；路径在别人归属之下仍是 `touches_owned_file`。
+  - 新输入 `merged`（之前已合入的片 id）。`depends_on` 里既不在 `delivered`、`pending`，也不在 `merged` 的 id 推迟这片（`unknown_dependency:<id>`）；`files` 缺失或不是列表的推迟（`files_unknown`），`[]` 照常。
+  - 测试：新增 15 个用例（改动前 12 个失败，3 个守护）。
+- **原因/假设**：三方交叉评审（AG-D03、CX-D7、B-21，Codex 终审补充）复现：`owners` 写成 `shared/**` 被静默忽略，改了共享文件的片照常进组；`src/a/../shared/btn.tsx` 和 `src/shared/btn.tsx` 不算重叠，两片同组且都绕过 `src/shared/` 的归属；S1 拥有 `src/money/rate.js`，S2 报父目录 `src/money` 就进组；依赖一个既没交付也不在等待列表里的 id 被当作已满足，`files: {}` 也能进组。假设：路径只按文件和目录、规范化后比较，未知前置单独列出之后，分组不会再把越过归属或缺前置的片合进集成分支。
+- **验收指标**：上述反例全部转为预期结果并入库为回归测试，全量测试通过；之后的分片批次复盘里，“合入组里有改了别人归属文件的片”“前置未合入就合入了后继片”的记录为 0。
+- **验收判定**：不适用：由固定回归测试把关；`merge` 记录里没有分组被推迟原因的字段，第二项需复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 片数与测试范围（`scale.py shards` / `test-scope`）：重算确能提速才建议提高并发上限；依赖清单和锁文件成对升级全量
+- **改动**（`skills/hq/scripts/scale.py` 的 `shard_plan`、新增 `_n_shards`、`DEPENDENCY_FILES` 与由它生成的 `DEFAULT_FOUNDATION`；`skills/hq/references/scale-out.md` 第 1 节第 2 步、第 5 节；新增 `tests/test_scale_b2_b4_b5.py` 的 B5 部分，`tests/test_scale.py` 改 1 个用例）：
+  - `needed_limit` 改为“含固定开销规则、拿到最多片数所需的上限”；大于当前上限时按它重算一遍，整批确实更快才保留并给出 `eta_at_needed_limit`，`why` 写两种上限下的整批时长；不更快时 `needed_limit` 等于当前上限，`why` 写“单元数或固定开销把片数限制在 N，提高并发上限没有用”。
+  - 依赖清单和锁文件按生态成对内置（npm、pnpm、yarn、bun、Poetry、uv、PDM、Pipenv、pip、Go、Cargo、Bundler、Composer、Gradle、Maven、SwiftPM、Dart pub），任意目录下改了任一边都升级为全量；原有各项保留。
+  - 测试：新增 8 个用例（改动前 7 个失败，1 个守护），其中一个是固定种子的 3000 组随机对拍（建议提额时按建议值重算必更快；不建议时多给槽位时长不变）；`tests/test_scale.py` 的 `test_formula_matches_spec` 改为新的 `needed_limit` 公式（原断言 `R + min(units, by_target)` 忽略固定开销规则）。
+- **原因/假设**：三方交叉评审（CX-31、CX-18、子代理 B 的 s02）复现：`test-scope --changed Cargo.lock apps/foo/poetry.lock apps/foo/uv.lock` 判成只跑关联测试；100 单元 × 1 分钟、启动 30 分钟时上限 2 建议提到 3，提到 3 后仍是 1 片 130 分钟、改口说“提高并发上限没有用”，另有 5 组同类输入。假设：只在重算确有收益时才请用户提高上限，锁文件改动一定触发全量，用户不会被无效的调额请求打扰，依赖升级不会只跑关联测试就合入。
+- **验收指标**：上述反例全部转为预期结果并入库为回归测试，全量测试通过；之后复盘里“按建议提高并发上限后整批时长没有变化”“改了锁文件只跑了关联测试、合入后全量失败”的记录为 0。
+- **验收判定**：不适用：由固定回归测试把关；运行记录里没有派发前 `shards` 建议和 `test-scope` 结论的字段，第二项需复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 指标：一次通过率保留，新增“首轮无返工率”；降档提示只看同时有用时、尝试次数、审核和验证结果的任务
+- **改动**（`skills/hq/scripts/metrics.py`：新增 `attempts_of`、`first_round_clean`、`downgrade_eligible`，修改 `fp_stats`、`group`、`signals` 的降档规则、`N_FIELD`，以及 `render_md` 3a–3d、3f、3h 的列；`skills/hq/references/metrics-schema.md`“汇总口径”的一次通过率分母、首轮无返工率、“可能降档”三段；新增 `tests/test_metrics_first_round.py`；`tests/test_metrics_quality.py`、`tests/test_metrics_review_coverage.py`、`tests/test_metrics_v033.py` 的降档夹具补 `verify_pass`）：
+  - 一次通过率（`attempts`=1 且审核通过）的口径不变。新增首轮无返工率 `first_round_clean_rate`：一次通过、且没有返工（冷审不到 2 轮；没写 `review_rounds` 的按审核结论）的比例，分母与一次通过率相同。3a–3d 表在“已验证未审核”后、3f 和 3h 在一次通过率后加这一列，`--check-changelog` 可以读取。
+  - 降档提示的样本改为 risk=low、且同时有归一化用时比、可用的 `attempts`、`review_outcome` 和 `verify_pass` 的任务（交集，`low_eligible_n`）。缺任一项的任务不进样本，也不挡提示。触发条件：交集 ≥ 5，全部一次通过、全部首轮无返工、`verify_pass` 全为 true，且交集的归一化中位数 < 0.7。信号的 n 和置信度按交集计算；交集里 `review_rounds` 覆盖率 < 50% 时标“数据不足”。旧的 `low_*` 字段照旧给出。
+- **原因/假设**：三方交叉评审（2026-12-15，AG-08、主人裁决 4）复现：5 个任务各冷审 4 轮、严重度一直不降，仍算 100% 一次通过并触发降档提示；Codex 复现中，用时只在 20 个任务上、审核和验证只在另 20 个任务上，交集为 0，却给出 strong 降档。假设：降档提示同时看首轮无返工和验证结果、样本按交集算之后，不会再对多轮返工的任务或拼凑出来的样本建议降档；旧口径保留，跨版本对比不断档。
+- **验收指标**：上述反例入库为回归测试（`tests/test_metrics_first_round.py` 共 13 例，改动前 12 例失败），全量测试通过；之后的复盘里，降档提示的样本里没有冷审 ≥ 2 轮或验证没通过的任务（需复盘时人工对照 `review_divergence` 和原始记录核对）。
+- **验收判定**：不适用：由固定回归测试把关；“降档提示的样本里有没有多轮返工任务”在报告里没有单独字段，需复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 记录检查：字段类型和范围、自相矛盾的记录、指向不存在任务的引用
+- **改动**（`skills/hq/scripts/metrics.py`：新增 `TASK_FIELD_TYPES`、`RUN_FIELD_TYPES`、`MERGE_FIELD_TYPES`、`_type_problems`、`task_warnings`、`check_merge`、`reference_findings`、`stray_records`，扩充 `check_task`、`check_run_record`、`check_run`，`NESTED_KEYS` 的 issues 加入 `severity_by_stage`；`skills/hq/references/metrics-schema.md`“记录检查”新增 5 条、提醒项一段；新增 `tests/test_metrics_check_types.py`）：
+  - 类型和范围：布尔字段只认 true/false（不认字符串 `"true"` 和数字 1）；计数只认 ≥ 0 的整数；`attempts` 只认 ≥ 1 的整数（不认 `true`）；`tier_score` 只认 0–10；分钟数和成本只认 ≥ 0 的数字；文本字段只认字符串；时间必须是 ISO 8601、不晚于现在 1 天，且 `ended_at` 不早于 `started_at`；`issues` 的三个计数和 `independent_review.findings`/`major` 要求 ≥ 0，`major` 不大于 `findings`。null 和缺失照旧允许。
+  - 记录本身：没有 `task_id` 的 task 行；本 run 的行里 `type` 拼错或没写（这些行读取时会被忽略），逐行列出文件和行号。
+  - 自相矛盾：`verify_pass` 为 true 或 `"partial"` 却没有 `verify_evidence`；审核通过而 `verify_pass` 为 false；high 级任务没有做独立审核；`independent_review.ran` 为 false。
+  - 引用：`found_issues[].origin_task_id` 不在本 run 或指向审核任务自己，`resplit_from`、`capability_gaps[].task_id`、merge 的 `shards` 悬空，都报为问题；缺 `origin_task_id` 只提醒。
+  - 只提醒、不影响退出码的：risk=high 而不是 high 级、又没有独立审核；T3/T4 没有 `independent_review`；`tier_score` 不等于五维之和；`actual_min` 大于 `wall_min`。
+- **原因/假设**：三方交叉评审（CX-22、AG-08、A-05）复现：布尔写成字符串、负数计数、`attempts: true`、`tier_score: 999`、没有证据的通过、high 级没审、type 拼成 `"Task"`、指向不存在任务的问题归因，`--check-run` 全部放过。真实记录 20261127-1520-trim 的审核任务把 major 归给了没有 task 行的 p3，检查也没报。假设：每批写完就跑的检查拦下这些写法之后，报告里不会再有被悄悄当成“否”、0 或直接丢掉的记录。
+- **验收指标**：上述反例入库为回归测试（`tests/test_metrics_check_types.py` 共 23 例，改动前 21 例失败），全量测试通过；之后的复盘里，`--check-run` 通过的批次没有出现报告层面才发现的类型错误或悬空引用（需复盘时人工核对）。
+- **验收判定**：不适用：由固定回归测试把关；运行记录里没有“检查拦下了什么”的字段，`metrics.py` 的报告取不到。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 漏网 major 按发现环节算；归不到来源任务的 major 单列并出信号
+- **改动**（`skills/hq/scripts/metrics.py`：新增 `stage_severity`、`escaped_major`、`attribute_detail`、`unattributed_signals`，修改 `attribute_runs`、`quality`、`by_verify_level`、`extra_signals`、`eval_expr`，以及 `render_md` 的 3g 和质量表；`attribute()` 返回值不变；`skills/hq/references/metrics-schema.md` 的 task 字段表 `issues` 一行、“审核归因”、3g“漏网 major 按发现环节算”、验收判定“漏网 major 分不清”；新增 `tests/test_metrics_stage_severity.py`）：
+  - 新增可选字段 `issues.severity_by_stage`（`{review, integration, user}`，取值 none/minor/major），记每个环节发现的问题里最严重的一个。
+  - 漏网 major（`escaped_major`）只算在合并或用户环节发现的 major：
+    - 审核任务归因过来的 major 算漏网。
+    - 写了 `severity_by_stage` 的按它判断。
+    - 都没有时：只有审核发现问题的不算漏网，只有之后发现问题的算漏网；审核和之后都发现了问题、或 major 没有任何环节计数的，算“漏网 major 未知”（`escaped_major_unknown`）。“未知”不计入漏网，单出一条提示，并挡住验收判定的“达到”。
+  - 归不到来源任务的 major 单列为 `unattributed_major`：质量表的“未归因数”写成“1（major 1）”；每个这样的 run 出一条 strong 信号，列出“审核任务→来源编号”；读 `escaped_major`、`major_issues` 的验收判定不再判“达到”。
+  - `--check-run` 校验 `severity_by_stage` 的键和取值，以及它与 `severity_max`、各环节计数是否一致。
+- **原因/假设**：三方交叉评审（CX-D8、A-10）复现：同一任务“审核拦住 major、用户又报了一个 minor”被算成漏到用户的 major（同样两个问题分在两个任务上则算 0）；trim 那一批归给 p3 的 major 因为 p3 没有 task 行，在所有 major 统计里消失。假设：按发现环节记严重度、分不出时标“未知”而不是猜，验收判定就不会因为审核做得好而判“未达到”，也不会因为漏记来源任务而判“达到”。
+- **验收指标**：上述反例入库为回归测试（`tests/test_metrics_stage_severity.py` 共 13 例，改动前 12 例失败），全量测试通过；之后两次复盘里，`escaped_major_unknown` 合计不超过 major 任务的 20%（新记录按环节记严重度）。
+- **验收判定**：`quality.overall.escaped_major_unknown <= 0 n>=10 since=0.24.7`
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 指标口径修正：尝试次数未知、--last 和版本筛选、升降档分方向、返工率和质量护栏、路径拼错、估时偏保守、人工条件
+- **改动**（`skills/hq/scripts/metrics.py`：`attempts_of`、`fp_stats`；`run_time`、`last_runs`、`unversioned`、`unplaced_runs` 和 `main()` 的 `--last`、版本筛选；`tier_moves`、`adjust`、`group`、`by_flag`、`esc`；`rework_base`、`rework_stats`、`quality`、`by_version`、`by_verify_level`、`rework_k`、`fisher_greater`、`quality_guard`；`_template_runs`、`report_template`、`path_problem`、`eval_expr`；`PESSIMISTIC_RATIO` 和 `signals`；`parse_changelog`、`manual_conditions`、`check_changelog`、`render_check`；`render_md` 的总览、质量表、6b。`skills/hq/references/metrics-schema.md` 的 task 字段表 `attempts`、`tier_changes` 两行，“汇总口径”的分母、返工率、升档率、估时偏保守、`--last` 和版本筛选，“CHANGELOG 验收判定”的样本 n、路径写错、人工条件、版本未知批次、质量护栏。新增 `tests/test_metrics_caliber.py`；`tests/test_metrics.py` 的 4 个用例按新口径改写）：
+  - 尝试次数未知：有审核结论但 `attempts` 缺失，或不是 ≥ 1 的整数（`true`、`"1"`）的任务，单列为“尝试次数未知”，不算一次通过，也不算未通过。一次通过率、95% 区间、“< 60%”信号、规则 9/11 信号的分母都改用 `first_pass_n`。
+  - `--last N`：按 run 的时间排序，取值顺序是 started_at、ended_at、run_id 开头的日期。三者都没有的 run 全部保留，并列在总览（`overview.runs_untimed`）。版本筛选排除的版本未知 run 也在总览列出（`overview.runs_excluded_unversioned`）。验收判定里，版本未知、时间上可能属于这一段的批次挡住“达到”，结果里给出 `unplaced_runs`。
+  - 升档率只算升到更高档；降档另算 `downgrade_rate`。6b 加“降档任务数”“方向不明”两列；3i 和“升档率偏高”信号同样只算向上。
+  - 返工率以已审任务（有审核结论或冷审轮数）为分母，同时报审核覆盖率 `review_coverage`。质量护栏的分母相同；触发后做单侧 Fisher 精确检验：p < 0.1 判“未达到”；否则写进 `quality_watch`，整条判“样本不足”、不判“达到”。
+  - 验收判定的路径对照一份每一节都填满的模板报告：字段拼错、选择器键不存在、读到的不是数值都判“无法解析”并写明原因；选不到行时 note 写明是哪个选择器。
+  - 新增“估时偏保守”信号（actual/est 中位数 < 0.5）。
+  - CHANGELOG 条目“验收指标”里写明要人工核对的条件收进 `manual_conditions`：机器判定“达到”而有人工条件时，整项结论是“待人工核对”。md 表改为“条目 | 版本 | 机器判定 | 待人工核对 | 整项结论 | 依据”，表后逐条列出待核对的条件。
+- **原因/假设**：三方交叉评审（A-06、A-07、A-08、A-03、A-19、A-21、AG-08、CX-D9）复现：
+  - schema 自带的审核任务示例没写 `attempts`，被算成“一次未通过”。
+  - `--last 2` 和版本筛选把没写 run 行的最新一批（全部返工）丢掉，返工率显示 0%。
+  - T3→T2 被算成升档。
+  - 审核覆盖率从 20% 升到 100% 被读成返工率上升；5 对 5 的样本上一次返工就判“未达到”。
+  - 路径拼错只显示“样本不足”。
+  - 估时只有“偏乐观”一个方向的信号。
+  - 机器子指标通过，就把条目里写明的人工条件一起盖掉。
+
+  假设：这些口径修正之后，复盘的“达到/未达到”只由真实的质量变化决定，不再随审核覆盖率、记录缺漏或表达式笔误摇摆。
+- **验收指标**：上述反例入库为回归测试（`tests/test_metrics_caliber.py` 共 27 例，改动前 24 例失败），全量测试通过；之后的复盘里，“无法解析”的判定都能在 `error` 里看到原因；判“未达到”的条目不再出现“0/5 → 1/5”这类单个返工造成的结论（需复盘时人工核对）。
+- **验收判定**：不适用：由固定回归测试把关；口径修正本身没有运行记录可判。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 用量：含缓存读取的 token 总量单独成字段 `tokens_incl_cache_read`
+- **改动**（`skills/hq/scripts/metrics.py`：新增 `NOTE_TOKENS_RE`、`tokens_incl_cache_read`、`usage_incl_cache_read`，修改 `VALID`、`group`、`cost_by_kind`、`build`（顶层 `usage_incl_cache_read`）、`N_FIELD`、`TASK_FIELD_TYPES`，以及 `render_md` 第 5 节；`skills/hq/references/metrics-schema.md` 的 task 字段表新增一行、“用量口径”的 A 通道一条和新增的“单独统计”一条、1b 字段列表；新增 `tests/test_metrics_cache_tokens.py`）：
+  - 新增可选 task 字段 `tokens_incl_cache_read`：含缓存读取的 token 总量。A 通道只拿得到 `subagent_tokens` 总数时写这里，`tokens` 照样写 null。
+  - 旧记录写在 notes 里的 `subagent_tokens=N`（多次尝试写成 `N+N`）在读取时识别，作为后备；字段有值时以字段为准。
+  - 这个字段单独统计：1b 覆盖率；分组的 `avg_tokens_incl_cache_read`、`tokens_incl_cache_read_n`；第 5 节在有值时多两列，表下一行写合计和其中来自 notes 的条数。不和 `tokens` 相加，`tokens` 的口径不变，也不进脱敏导出。
+  - `--check-run` 要求这个字段是 ≥ 0 的整数。
+- **原因/假设**：三方交叉评审（A-13、AG-08）复现：A 通道拿不到不含缓存的用量，`tokens` 全写 null，仓库真实记录 14 个任务的成本覆盖率是 0%，约 285 万 token 只在 notes 里。改动后同一份数据显示 9/14 个任务有值，合计 2,847,250。假设：A 通道的用量有了结构化字段之后，复盘能在同一口径内比较各类任务的开销，又不会和 `tokens` 混在一起。
+- **验收指标**：上述反例入库为回归测试（`tests/test_metrics_cache_tokens.py` 共 6 例，改动前全部失败），全量测试通过；之后的运行记录里，A 通道任务 `tokens_incl_cache_read` 的覆盖率 ≥ 80%。
+- **验收判定**：`coverage.fields.tokens_incl_cache_read.rate >= 0.5 n>=10 since=0.24.7`
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 资源检测（`resources.sh`）：Linux 从自己的 cgroup 路径逐级取限额，有限额读不到用量记 UNKNOWN；固定 C 区域设置；0 个槽位写明受限项
+- **改动**（`skills/hq/scripts/resources.sh` 的 Linux 分支和开头、末尾输出；`tests/test_resources.sh` 第 9、10 节）：
+  - Linux 的 CPU 配额和内存上限不再只读 cgroup 挂载点根：按 `/proc/self/cgroup` 给出的自己那条路径（v2 取 `0::` 行，v1 按 `memory`、`cpu` 控制器各自的路径）从自己这一级逐级往上读到根，取最紧的一级；内存可用量取各级“上限 − 用量”的最小值。路径里含 `..` 或 `.` 时只读根。新增测试钩子 `HQ_PROC_SELF_CGROUP`（代替 `/proc/self/cgroup`）。
+  - 某一级有生效的内存上限（比宿主机总量小）却读不到用量（`memory.current` / `memory.usage_in_bytes` 缺失或不是数字）时，可用内存记为读不到：输出 `mem_avail_mb: null`、列进 `unreadable`，等级 UNKNOWN、最多 1 个槽位；已读到的读数显示 RED 时仍为 RED。原来按“整个额度都可用”算。
+  - 开头固定 `export LC_ALL=C`：小数点为逗号的区域设置下，macOS 的负载读数和 awk 输出不再带逗号。
+  - `new_local_slots` 为 0 时，`reason` 追加“0个槽位，受限于:<项>;”（与 `limited_by` 相同）；有槽位时 `reason` 不变。
+  - 测试：第 9 节 8 项、第 10 节 6 项；其中 12 项在改动前失败，2 项是守护（`..` 路径不跟出根目录、有槽位时 reason 仍为空）。区域设置不存在的机器上逗号小数用例记为跳过。
+- **原因/假设**：三方交叉评审（2026-12-15，CX-19、C-15、C-16、C-17）复现：模拟 cgroup v2 限额 8192MiB、缺 `memory.current` 时报 GREEN、4 个槽位；本机 docker 起 `--cpus 2 --memory 4g --cgroupns host` 的容器，脚本读成宿主机的 14 核、7933MB、4 个槽位（改后 2 核、4096MB，有无 cgroup 命名空间结果一致）；`de_DE.UTF-8` 下输出 `"load1":2,90` 不是合法 JSON，真实读数时负载读不到；GREEN 但 0 槽位时 `reason` 为空。假设：信息不全时不再放开派发，容器里不再按宿主机的核数和内存开重任务，非英语区域设置的 macOS 能正常判资源。
+- **验收指标**：上述反例全部转为预期结果并入库为回归测试，全量测试通过；之后的复盘里不再出现“容器或云端会话按宿主机读数派发导致 OOM 或严重争用”的记录。
+- **验收判定**：不适用：由固定回归测试把关；运行记录里没有资源读数字段，第二项需复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 清单检查：验收写“功能正常”报错
+- **改动**（`skills/hq/scripts/backlog-check.py`；`skills/hq/references/backlog-schema.md` 的 tasks 字段表和“检查”一节；`tests/test_backlog_check.py`）：还没完成、没取消的任务，`acceptance` 里整条只是“功能正常”“没问题”“符合预期”“测试通过”“正常工作”“works”“OK”这类无法检验的话时报错，指出第几条；含这些字眼的具体条件不报；已完成、已取消的任务不追溯。测试夹具 `task()` 的默认验收从 `["works"]` 改成具体条件（原值正是要拦的写法）。
+- **原因/假设**：三方交叉评审（2026-12-15，D-03）复现：验收只写“功能正常”的任务 0 错 0 警告，执行和评审都没有可以对照的完成条件。假设：笼统验收在起草阶段就被拦下，执行任务的验证依据会更具体。
+- **验收指标**：反例入库为回归测试（`tests/test_backlog_check.py` 新增 1 个用例，改动前失败），全量测试通过；之后的复盘里不再出现“任务验收只写功能正常”的记录。
+- **验收判定**：不适用：由固定回归测试把关；运行记录里没有清单检查拦截内容的字段，第二项需复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 文档检查：代码块注释、“依赖：无”、标签和不等式不再误报
+- **改动**（`skills/hq/scripts/doc-check.py` 的 `headings`、新增 `fence_ranges`、`strip_code`、`find_placeholders`，`check_arch` 的模块字段；`tests/test_doc_check_gaps.py`）：
+  - 找标题时跳过代码围栏（``` 和 ~~~），代码块里的 `# 注释` 不再截断章节或需求块。
+  - 占位符只认尖括号里有中文、前面不是字母数字、开头不是空白数字的写法，排除带属性的 HTML 标签；代码块和行内代码不查。`<input>`、`List<Item>`、`Promise<Order>`、`< 1.5s，成功率 > 99.9%` 不再报；长度上限从 20 放宽到 40，模板里最长的占位符也能认出。
+  - 模块“依赖：无”算写了（只对“依赖”放行）。
+- **原因/假设**：三方交叉评审（2026-12-15，AG-12、AG-D02）复现：合格的架构文档因为 bash 代码块里的 `# Start local gateway` 被判“系统上下文缺少 Mermaid 图”，基础模块写“依赖：无”被判缺依赖，需求里写 `<input>`、不等式被当成占位符，合格文档被反复打回。
+- **验收指标**：反例入库为回归测试（`tests/test_doc_check_gaps.py` 的 7 个用例，其中 6 个改动前失败、1 个是守卫），全量测试通过；之后的复盘里不再出现“文档检查误报导致返工”的记录。
+- **验收判定**：不适用：由固定回归测试把关；误报返工只能复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 文档检查：离线调研标“未核实”、搜索结果页不算来源、“不适用”要写原因、占位符全文检查、模块依赖查环
+- **改动**（`skills/hq/scripts/doc-check.py` 的 `check_research`、`check_prd`、`check_arch`、`check_adrs`，新增 `search_page`、`norm_url`、`reason_ok`、`ui_not_applicable`、`placeholder_errors`、`module_cycles`；`skills/hq/scripts/prototype-check.py` 的 `prd_ui_requirements` 和 `na` 检查；`skills/hq-research/SKILL.md` 第 2 节、`skills/hq-arch/SKILL.md` 第 3 节、`skills/hq-arch/template-architecture.md` 的“依赖”字段；`tests/test_doc_check_gaps.py`、`tests/test_prototype_gaps.py`）：
+  - 离线调研固定给一条“未核实”警告，`summary.unverified` 为真；SKILL 写明这条警告不用改掉，下游按未核实对待。
+  - 搜索引擎结果页不算来源（报错）；深挖、简析的最少来源数按不同的原文链接计，同一链接挂多个编号给警告。
+  - 需求文档的“界面状态：不适用”、单个状态的“不适用”、上线必需项的“不做/不适用”都要带原因，“无”“-”“略”不算；原型检查里不带原因的“不适用”不再豁免 P0 页面，`na` 的原因写“无”报错。
+  - 模板占位符（含只有“…”的一行）在需求文档、调研报告、架构、详细设计、ADR 全文检查，按章节报。
+  - 模块依赖成环报错（含自依赖），`summary.cycles`；代码里早就有的环在依赖里写“M-xx（存量：原因）”，环上每条边都标了才降为警告，新加的边闭合成环照样报错。
+- **原因/假设**：三方交叉评审（2026-12-15，CX-12、D-10、D-11、D-12）复现：离线报告没有任何来源 0 错 0 警告、阶段状态判“已完成”；7 个来源全是同一个 google 搜索页 0 错；三个 P0 功能写“界面状态：不适用”，原型一页都不用对应；`na` 原因全写“无”0 错；模板只改 9 处的空心需求文档 0 错；模块依赖成环不报。
+- **验收指标**：反例入库为回归测试（`tests/test_doc_check_gaps.py` 12 个、`tests/test_prototype_gaps.py` 2 个，改动前全部失败），全量测试通过；之后的复盘里不再出现“空心文档、搜索页来源、无原因豁免通过检查”的记录。
+- **验收判定**：不适用：由固定回归测试把关；运行记录里没有检查拦截内容的字段，第二项需复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 阶段状态：没有正文不算完成、按内容指纹判过期、评审报告要存在、输出错误原文并可卡退出码
+- **改动**（`skills/hq/scripts/stage-status.py`；`skills/hq/references/stages/common.md` 第 2、9、10 节；`skills/hq-blueprint/SKILL.md` 状态表和第 3 节阶段关卡；`tests/test_stage_status.py`、`tests/test_stage_status_gaps.py`）：
+  - 设计规范、页面说明、版本计划也做检查：没有正文、留着模板占位符、有空的二级章节（“假设与待确认”等除外）都算“需要修改”。
+  - `--discover` 判格式只看主文档，ADR、契约、原型页面不影响。
+  - 新增 `--record-inputs <阶段>`：阶段定稿后记下上游阶段的内容指纹（存进 `hq-artifacts.json`）；记过的阶段，上游内容一改就“上游已更新”，不管版本号、不管上游是不是外来格式。没记过时按版本号比，版本不同（变大或回退）算过期；based_on 写的是提交号、自由文本、空的或没写上游，无法比较，也算过期。`prd-hq` 作为需求文档的别名能被认出。
+  - `--record-audit` 要求评审记录已存在且非空、问题数非负；评审记录事后被删，阶段回到“待接管评审”。
+  - 指纹不含对应表本身；导入计划的来源指纹不含本阶段生成的 `backlog.json`，回写任务状态不再误报过期。
+  - JSON 每个产物加 `error_list`、`warning_list`，md 输出列出错误和警告原文；新参数 `--require-ok <阶段,…|all>`：指定阶段不是“已完成”时退出码 1（不加时行为不变）。`/hq-blueprint` 的阶段关卡改用 `--record-inputs` + `--require-ok`。
+  - 测试夹具：设计文档夹具补上正文（原夹具只有 `# x`，正是要拦的写法）；外来格式的生命周期用例先写出评审记录再记评审结果。
+- **原因/假设**：三方交叉评审（2026-12-15，AG-13、CX-08、CX-D4、D-01、D-09、D-24）复现：三份 0 字节文件、原样模板都判“已完成”；带 ADR 的 hq 格式架构被判成外来格式；based_on 写提交号、留空、自由文本时上游怎么改都不过期，上游改正文不加版本号也不过期；不存在的评审报告被接受；导入计划回写状态后误报过期；输出只有错误条数，退出码恒为 0，关卡没法机械判断。
+- **验收指标**：反例入库为回归测试（`tests/test_stage_status_gaps.py` 13 个，改动前 12 个失败），全量测试通过；之后的蓝图运行里，阶段关卡用 `--require-ok` 判定，不再出现“空产物或过期产物过了关卡”的记录。
+- **验收判定**：不适用：由固定回归测试把关；运行记录里没有关卡判定的字段，第二项需复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 原型：P0 流程要有操作和终态断言、空状态区块拦下、退出登录不再被补回会话、CI 跑走查测试
+- **改动**（`skills/hq/scripts/prototype-check.py`、`skills/hq/scripts/prototype-walk.mjs`、`.github/workflows/test.yml`；`skills/hq-design/SKILL.md` 完成标准第 3、4 条；`tests/test_prototype_gaps.py`）：
+  - 静态检查：声明了的状态，`data-hq-state` 区块里没有文字也没有元素时报错；没有点击、输入、选择，或最后一个操作之后没有 expect/see 的流程算“冒烟流程”（`summary.smoke_flows`），带 `--prd` 时冒烟流程声称覆盖 P0 报错，也不计入 P0 的流程覆盖。
+  - 走查：带账号的流程在打开第一页之前登录一次（`storageState`），不再每次导航都补回会话；状态区块显示了但是空的算失败；流程结果带 `kind`（smoke / interaction）。
+  - CI：Python 测试前把 Playwright 装到仓库外的临时目录并装好 chromium，设 `HQ_REQUIRE_PLAYWRIGHT=1`；这时找不到 Playwright 的话测试失败，不再悄悄跳过。Python 侧仍只用标准库。
+- **原因/假设**：三方交叉评审（2026-12-15，CX-11、CX-D5、D-06、D-22）复现：只 goto 某页的流程就算覆盖了 P0；带账号的流程点“退出”后再打开首页，会话被重新注入、停在首页（真实浏览器里第 6 步超时）；照模板拷出来、六个状态区块全空的页面静态检查和走查都通过；走查脚本的 6 个测试在 CI 上永远跳过。
+- **验收指标**：反例入库为回归测试（`tests/test_prototype_gaps.py` 12 个，其中 10 个改动前失败），全量测试通过；CI 上 `tests/test_prototype.py` 不再出现 skipped；之后的复盘里不再出现“原型走查通过但流程实际走不通”的记录。
+- **验收判定**：不适用：由固定回归测试和 CI 把关；第三项需复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### W 通道生命周期：wait 等完成、空转时长、clean 与同号重派、启动前检查、stop 停干净、判活核对启动时间、不设上游、可选验证命令
+- **改动**（`skills/hq/scripts/cli-worker.sh`：文件头注释、`usage`、参数解析（`--timeout`、`--verify-cmd`、`--force`、可重复的 `--id`）、`hq_py` 新增 `proc_table`/`marked`/`reap`/`run_verify`/`clean_check` 和 `reap`/`verify`/`vskip`/`cleancheck` 模式、`proc_start`/`alive`/`legacy_alive`、`do_status`、`do_start`（含 `preflight_cli`、`preflight_argv`、`last_attempt`、`archive_attempt`、`start_rollback`）、`do_finish`、`run_verify_cmd`、`do_commit`、`reap_worker`、`do_stop`、新增 `ended`/`do_wait`/`do_clean`；`skills/hq/references/runtimes.md` W 节接口行和新增“生命周期”一条；`skills/hq/references/hosts/claude-code.md`、`codex.md`、`generic.md`、`antigravity.md` 的 W monitor/stop_worker/schedule_checkin 句子；`skills/hq/scripts/backends/README.md` 的 `be_argv` 一行和新增“生命周期”约定；新增 `tests/test_cli_worker_lifecycle.sh`）：
+  - `wait [--id <id>[,<id>…]]… [--timeout <分钟>]`：阻塞到任一 worker 结束或超时，输出一行 JSON。`finished`（退出码 0，带结束 worker 的完整 status，`running` 列其余）、`timeout`（退出码 124，每个运行中的 worker 带 `idle_sec`，另附 `resources.sh` 读数和“核对进度与资源后照常巡检”的提示）、`none`（退出码 4）。不传 `--id` 时等所有没报告过、没清理过的 worker，每个只报告一次（`reported_at`）。只在脚本内阻塞，不做外部推送通知。
+  - `status` 新增 `attempt`、`idle_sec`、`last_output_at`（运行中时按 out.jsonl、log、verify.log 的最后写入时间算）、`verify`、`stop`、`cleaned_at`。
+  - `clean --id <id> [--force]`：停掉残留进程，删 worktree 和 `hq/<id>`，状态和日志保留。拒绝：还在运行（`--force` 也拒绝）；`commit_failed`/`commit_blocked`；worktree 里有状态里没登记过的改动；分支上有没被任何其他 ref 包含的提交。`--force` 照删并输出丢弃的路径和分支原提交号。核对 worktree 只用加固的 git。
+  - 同一任务号可多次尝试：上一次的 worktree 和分支都没了（`clean` 或手工 `git worktree remove` + `git branch -d`）后再 `start`，旧状态文件移进 `attempts/<n>/`，本次是第 n+1 次；上一次还在运行，或 worktree、分支还在时拒绝并提示 `clean`。分支名仍是 `hq/<id>`。
+  - 启动前检查：简报必须是非空普通文件；后端 `argv` 里真正要执行的程序（跳过 `env` 和变量赋值）必须装着；简报经命令行参数传入的后端（antigravity、kimi、cursor）不超过系统命令行长度上限（Linux 另查单个参数 128KB）。不满足以退出码 2 拒绝，什么都不建。启动后最多等 5 秒确认 runner 起来了，没起来就撤掉本次建的 worktree、分支和状态文件，以退出码 1 报错并带上原因。
+  - `stop`：先 TERM，宽限期（默认 10 秒，`HQ_STOP_GRACE_SEC`）后 KILL；对象是已核实的 runner 的整个进程组和全部后代、带本次尝试标记（环境变量 `HQ_WORKER_RUN`）的进程，以及 runner 已结束时它进程组里在这次尝试期间启动的残留进程；不碰自己和自己的祖先。结果写 `stop.json`（status 的 `stop`）。
+  - 判活：启动时记下 runner 的启动时间（Linux：开机 id + 启动时刻；其他系统：`ps` 的 lstart），pid 在但启动时间对不上时不算运行中，`stop` 也不杀它。旧版本启动、没有记录的，按进程启动时间是否在 `started_at` 前后判断。
+  - 建 worktree 时加 `--no-track`：`--base` 是远程跟踪分支时不写上游配置。
+  - 可选 `--verify-cmd <命令>`：只运行主会话传入的这一条命令（项目已批准的），CLI 退出码 0 且代提交结果是 `committed`/`no_changes` 时，在 worker 沙箱外、在 worktree 里用 `bash -c` 跑；结果写进 status 的 `verify`（`passed`/`failed`/`timeout`/`skipped`/`error`、退出码、输出末尾、所测提交），完整输出在 `verify.log`；超时默认 30 分钟（`HQ_VERIFY_TIMEOUT_MIN`），超时停掉它的整个进程组。验证不过不改 `state`。`commit` 重试成功后补跑。从不执行 worker 输出或文件里的命令；不传时什么都不跑。
+- **原因/假设**：三方交叉评审（2026-12-15，CL-08、CX-30、CX-D6、C-06、C-07、C-09、C-10、C-13）复现：W 没有完成通知，只能靠巡检轮询；没有空转时长；`stop` 只 TERM 进程组，忽略 TERM 的进程、自建会话的进程、worker 结束后留在后台的进程都停不掉；机器重启后 pid 被复用会被报成 running，`stop` 会去杀无关进程；清理后同一任务号因状态目录还在而无法重启；命令行没装或简报超长时 `start` 仍返回 0；`--base origin/main` 并发 `start` 时写上游配置互相撞 `.git/config` 锁。假设：有了脚本内的 `wait` 和 `idle_sec`，主会话能在 worker 结束后及时审核、在卡住时及早发现，而不取消兜底巡检；进程清理和判活收紧后不再留下残留进程或误杀。
+- **验收指标**：上述反例全部转为预期结果并入库为回归测试（`tests/test_cli_worker_lifecycle.sh` 新增 52 个用例，改动前失败 48 个），全量测试通过；之后的运行记录里，W 任务从结束到主会话开始审核的等待时间（结束时间到审核开始）比本次之前的中位数短；复盘中“W worker 停不掉或残留进程”“同号无法重派”“start 返回成功但 worker 没起来”的记录为 0。
+- **验收判定**：不适用：第一项由固定回归测试把关；第二项需 `metrics.py` 能取到 W 任务的结束时间和审核开始时间，目前运行记录没有审核开始时间字段，复盘时人工核对；第三项复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 测试：W 只读档位“没有代提交”的断言不受网络隔离环境变量影响
+- **改动**（`tests/test_cli_worker.sh` 的 `codex read-only -> no proxy commit`、`dsh provider/model split, medium->high noted, read-only no proxy commit`、`antigravity read-only -> --mode plan; suffixed model drops --effort` 三个用例，新增辅助函数 `no_proxy_commit`）：只读档位“没有代提交”改为核对提交和文件：`hq/<id>` 仍等于派发基线（`base_sha`）、主工作区干净、worker 写的文件留在 worktree 而没进分支；不再用 `notes` 里有没有“cli-worker”判断（`CODEX_SANDBOX_NETWORK_DISABLED=1` 时的网络提示里也有这个词）。dsh、antigravity 两个用例补上 `FAKE_WRITE`，让“没提交”有东西可核对。
+- **原因/假设**：三方交叉评审 CX-34 复现：`CODEX_SANDBOX_NETWORK_DISABLED=1 bash tests/test_cli_worker.sh` 有 3 个用例失败，实际行为没错，是断言误命中网络提示。假设：断言直接看分支和文件后，测试结果不再受宿主环境变量影响。
+- **验收指标**：`CODEX_SANDBOX_NETWORK_DISABLED=1 /bin/bash tests/test_cli_worker.sh` 0 失败（改动前 3 失败）；不带该变量时同样 0 失败。
+- **验收判定**：不适用：由固定回归测试把关。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 安装与升级：先暂存核对再切换，失败恢复原副本；有本地改动或会降级时先给差异、不覆盖；按安装记录清理孤儿副本；--host 限定更新和卸载；附带 CHANGELOG；新增发版脚本（F7）
+- **改动**：
+  - `install.sh`：
+    - 用法说明和退出码：新增 6（写入失败，原副本已恢复）；5 增加“安装包不完整”。
+    - 新增“文件清单”一段：每个副本写 `.hq-install.sum`，升级时据此判断本地改动。没有清单时，拿下载缓存里同版本的原件比。
+    - 新增“暂存与切换”一段：在目标旁边的 `.hq-stage.*` 里复制整套文件，核对校验和、写好安装记录，全部成功后才逐个换上；中途失败就逆序恢复，退出码 6。
+    - `scan_installed()` 改成按安装记录扫描，能认出孤儿副本：新版本去掉的技能，以及 `~/.gemini/skills` 这类已不再支持的目录。
+    - `--list` 标出孤儿副本。
+    - `--update`/`--uninstall` 段重写：
+      - `--host` 起过滤作用；卸载时保留其他工具也在读的目录。
+      - 升级前先核对：会降级，或者有本地改动，就列出差异，不改任何文件，退出码 3；加 `--force` 才覆盖，旧副本另存到 `~/.hq-orchestrator/backup/`。
+      - 同版本、同内容的副本不重写。
+      - 孤儿副本移到备份目录。
+      - 已装的子代理模板和 Codex 放行规则与新版本比较，不同时提示；带 `--with-agents` / `--with-codex-rules` 才刷新，沿用文件里的模型、深度和放行路径。
+    - 安装段同样先暂存再切换。
+    - `hq` 副本附带 `CHANGELOG.md`。
+    - `--model-map auto` 改用 `python3 -I`。
+  - 新增 `scripts/bump-version.sh`：`--check` 核对 install.sh、两个插件清单、两份 README 的版本指针行、CHANGELOG 标题、`.claude/skills/` 副本的版本是否一致；`<X.Y.Z>` 一次改齐这些地方，把“## 未发布”改成版本标题，并刷新项目内副本。
+  - `skills/hq/references/update.md` 第 3、4、5 节：退出码 3/5/6 怎么处理、孤儿副本、模板和规则的刷新、CHANGELOG 先读 `<hq>/CHANGELOG.md`。
+  - `README.md`、`README.zh-CN.md`：参数表 5 行，以及“安装记录与退出码”“升级说明”“卸载”“改插件”几段。
+  - `CONTRIBUTING.md`：发版步骤。
+  - `tests/test_install.sh`：第 17 节改写，新增“F7 安装与升级”一段。
+  - 新增 `tests/test_release.sh`。
+- **原因/假设**：三方交叉评审（2026-12-15）的 CX-03、C-18～C-22、AG-07、AG-D04/D-04。在 0de63a5 上复现的问题：
+  - 安装包缺一个技能时，`--update` 先删后拷，hq-plan 没了，退出码仍是 0。
+  - `--uninstall --host codex` 把 claude 的副本也删了。
+  - 新版本去掉的技能和 gemini 目录里的副本，list、update、uninstall 都看不到。
+  - 用户在 calibration.md 里加的映射被静默覆盖；已装 v0.99.0 时，`--update` 会降级到 0.24.6。
+  - 已装的模板和规则过期了，也不提示。
+  - README 里 14 处版本号没有测试守护，最近两个版本发版后都补过“同步版本号”的提交。
+
+  假设：升级要么完整成功，要么原样不动；用户改过的文件不会在没确认的情况下丢失；发版不再漏改版本号。
+- **验收指标**：上述反例全部转为回归测试。test_install.sh 新增 22 个断言、改写 2 个，改动前这 24 个都失败；test_release.sh 共 14 个断言，改动前全部失败。全量测试通过。之后的复盘和 issue 里，“升级后副本缺文件”“升级覆盖了自己改过的校准表”“发版后补提交同步版本号”的记录为 0。
+- **验收判定**：不适用：由固定回归测试把关；安装和发版不进运行记录，`metrics.py` 取不到，第二项需复盘时人工核对提交历史和 issue。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 辅助配置：显式值优先；先合并再校验；不认识的写法报行号；项目启用不再换掉继承的命令行；只支持部分深度的模型连深度一起渲染（F8）
+- **改动**：
+  - `skills/hq/scripts/assist-config.py`：
+    - YAML 解析重写（`_strip_comment()`、`_value()`、`parse_yaml()`）：支持块状列表、带引号的键、引号里的 `#`；不认识的写法报错并给出行号。
+    - 新增 `lint_assist()`：类型错算错误，不认识的键给警告。
+    - 新增 `read_user()`、`read_project()`、`diagnostics()`。
+    - `cmd_show`、`cmd_check` 输出诊断。
+    - `cmd_suggest --model-map` 输出 `模型#深度`。
+    - `check()` 也校验没启用的 profile；cli 和 env_file 来自不同层时给出提醒。
+    - `cmd_set` 重写：
+      - 显式的思考深度和模型优先，`--auto-models` 只补合并后仍然缺的。
+      - 项目级只写 `use`，不复制一份 `{cli: 名}` 去盖住继承来的 CLI。
+      - 先合并再校验。
+      - 已有的 assist 块解析不了或有不认识的键时，拒绝写入（`--force` 才写）。
+      - 只替换 assist 块：保留 config.yaml 的其他内容、相邻注释、CRLF、权限位和符号链接。
+  - `adapters/render.sh`：codex 的 `--model-map` 接受 `模型#深度`，非法深度退出码 2。
+  - `adapters/codex/README.md`。
+  - 新增夹具 `tests/fixtures/codex-models/high-only.json`。
+  - `tests/test_assist_config.py`：新增 10 个用例，改 1 个用例的期望值。
+  - `tests/test_install.sh`：新增 3 个断言。
+- **原因/假设**：三方交叉评审（2026-12-15）的 AG-15、CX-16、D-26、D-27。在 0de63a5 上复现的问题：
+  - 显式写的 `T2=high` 被 `--auto-models` 改成 medium。
+  - 项目级 `set` 退出码 0，随后 `check` 退出码 1。
+  - `use:` 写成块状列表时，被静默读成“关闭”。
+  - 项目级启用 kimi 时，用户级的 `cli: claude` 被换成 `cli: kimi`。
+  - 只支持 high 的模型，模板里渲染成 low。
+  - 用户级 `set` 把整个 config.yaml 重写；项目级吃掉相邻注释，CRLF 变成 LF，600 变成 644。
+
+  假设：用户写下的设置不会被推荐值或继承覆盖；写错的配置当场报出行号，不再等到派发时才发现；codex 子代理不会因为模板里的深度不受支持而起不来。
+- **验收指标**：上述反例全部转为回归测试。test_assist_config.py 改动前 11 个不过，test_install.sh 里的 3 个改动前也都失败。全量测试通过。之后的运行记录里，因为辅助配置不合法或深度不受支持导致的辅助派发失败为 0。
+- **验收判定**：不适用：由固定回归测试把关；运行记录里没有“失败原因是配置不合法”的字段，`metrics.py` 取不到，第二项需复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 子代理模板带 `## 交付` 和 BLOCKERS 并直接用交付判定测试；Codex 模板写明 workdir；复盘回流提示词跑和 CI 相同的测试、不改版本号（F11）
+- **改动**：
+  - `adapters/render.sh`：`body()` 加上格式参数。交付块改为先单独一行 `## 交付`，字段增加 BLOCKERS，并写明 STATUS 只写一个、没验证不写 DONE。codex 正文加了提交约束：用 shell 工具的 `workdir` 参数，不用 `cd … &&`，也不用 `git -C`。opencode 正文保留“命令先 cd 进去”。
+  - 用 `render.sh --all` 重新生成 `adapters/codex/agents/hq-t*.toml` 和 `adapters/opencode/agents/hq-t*.md`。
+  - `skills/hq-retro/SKILL.md`“提示词模板”的约束和汇报两段：测试改成 CI 的 `for t in tests/test_*.sh …` 和 `python3 -m unittest discover tests`；CHANGELOG 记到“未发布”段；不改任何版本号，发版用 `scripts/bump-version.sh`；汇报里去掉“新版本号”。
+  - `tests/test_install.sh`：把每份模板的交付块填好后喂给 `scale.py delivered`，也把原样的模板喂进去；检查 codex 模板写了 workdir。
+  - `tests/test_release.sh`：核对提示词和 CI 的测试入口一致，并且不出现“版本号加 1”。
+- **原因/假设**：三方交叉评审（2026-12-15）的 AG-09、AG-07、CX-31、A-24 复现：
+  - 子代理照模板交付时，没有 `## 交付` 标题，`scale.py delivered` 判定为 no_delivery_section；模板也没有 BLOCKERS 字段。
+  - Codex 子代理用 `cd … && git commit` 提交，被沙箱拦下。
+  - 复盘回流提示词只跑 2 个测试入口，只改 plugin.json 一处版本号，导致发版后反复补“同步版本号”的提交。
+
+  假设：子代理照模板写的交付能直接通过机器判定，不再需要主会话人工补判；回流改动不再引入版本号不一致。
+- **验收指标**：10 份模板填好后全部通过 `scale.py delivered`；相关的 14 个断言改动前全部失败。之后的运行记录里，原生子代理的交付被判为 `no_delivery_section` 的次数为 0；复盘回流的提交不再改版本号。
+- **验收判定**：不适用：由固定回归测试把关；运行记录里没有按交付判定原因计数的字段，第二项需复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 网页抓取：短行不再丢；半截正文、验证码页、登录墙不算成功；拒绝本机和内网地址（F9）
+- **改动**（`skills/hq/scripts/fetch-page.py` 的文档字符串、`extract()`、新增 `blocked_ip()`/`via_proxy()`/`check_url()`/`curl()`/`unusable()`、`main()`；`tests/test_fetch_page.py` 重写）：
+  - 正文：不再丢掉少于 8 个字符的行（价格、档位名、功能点就是这种短行），只丢空行；导航改为整块去掉 `<nav>`；`<title>` 只出现在 TITLE 行，不再重复进 TEXT。
+  - 传输：curl 退出码非 0 但收到过响应（断线、超时）时返回 1，NOTE 行写“传输没有完成……只供诊断”，半截正文照样打印。
+  - 重定向：不再交给 curl `-L`，一跳一跳跟随（最多 10 次，整条链 25 秒），每跳请求前检查；输出 `REDIRECT: a -> b`；落到登录类路径或主机（`/login`、`/signin`、`/sso`、`passport.`、`accounts.` 等）返回 1。
+  - 页面：正文不足 1000 字且有验证码、人机验证、登录墙字样，或正文不足 200 字且是前端渲染空壳，返回 1，NOTE 写原因。
+  - 地址：拒绝回环、私网、链路本地（169.254 元数据）、共享段、0.0.0.0、IPv6 的 ::1/fc00::/7/fe80::/10、内嵌 IPv4 的 IPv6、非标准 IP 写法（`2130706433`、`0x7f000001`、`127.1`、`0177.0.0.1`、全角数字）、`localhost`/`*.local`/`*.internal`/`*.home.arpa`/单标签主机名、嵌内网 IP 的名字（`127.0.0.1.nip.io`）、带 `@` 或反斜杠的网址、非 http(s) 的重定向；新退出码 4，拒绝时不发请求。没有代理时本机解析域名，只解析到内网就拒绝，混有内网时用 `--resolve` 把 curl 钉在公网地址上；本机代理软件 fake-ip 模式解析出的 198.18.0.0/15 当公网（网址里直接写仍拒绝）；有代理变量时由代理解析，只做不依赖解析的检查。没有任何关闭开关。
+  - 参数：字数不是正整数、参数多余时返回 2，不再抛 ValueError。另加 `-g`、`--proto =http,https`。
+  - 测试：26 个用例，不联网：内容类用例进程内调用 `main()`，只在测试里 mock `check_url` 放行测试服务器那一个 `127.0.0.1:端口`；命令行拒绝类用例不打补丁；DNS 用 mock 的 `getaddrinfo`，超时用 PATH 里的假 curl。旧的 4 个用例改为进程内调用（命令行现在拒绝 127.0.0.1），断言不变。
+- **原因/假设**：三方交叉评审（2026-12-15，CX-27、AG-23、D-04、D-05、D-28）复现：定价页 13 行价格、档位全丢，退出码 0；验证码页、被重定向到登录墙、JS 空壳、断线和超时的半截正文都返回 0（CX-27：curl 退出 18 + HTTP 200 + “Offer Only $9 for this offer if” 返回 0）；直接抓 127.0.0.1 或被重定向到本机都返回其中的假凭据，退出码 0；字数写 `abc` 抛堆栈。假设：调研子会话只把退出码 0 的结果当来源，这些页面改成非 0 后不会再引用残缺或不相干的正文；拒绝内网地址后，恶意页面无法借重定向让抓取脚本读出本机或云元数据。
+- **验收指标**：上述反例全部转为预期结果并入库为回归测试（26 个用例，改动前 19 个失败），全量测试通过；之后的调研报告抽查中，“来源正文是验证码页、登录页或半截正文”的记录为 0，价格类事实不再因抓取丢行而缺失。
+- **验收判定**：不适用：由固定回归测试把关；运行记录里没有抓取结果的字段，第二项需复盘时人工抽查调研报告。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 运行记录保存：补身份检查；中文文件名能取回；同名分叉不覆盖；推送失败后重试不再报“无变化”（F10）
+- **改动**（`skills/hq/scripts/runs-persist.sh` 的用法说明、参数解析、`ensure_identity()`、`build_commit()`、`save_branch()`、fetch 段，新增 `state_path()`/`saved_before()`/`record_saved()`/`is_blob_prefix()`/`is_file_prefix()`/`wants_overwrite()`/`extra_fields()`/`finish()`；`skills/hq/references/metrics-schema.md`“保存进仓库与脱敏导出”的“保存”一条及其“推不上去”子条、新增“同名文件”子条；`tests/test_runs_persist.sh` 第 11–17 节）：
+  - 身份：姓名和邮箱都能从配置或环境变量确定（不让 git 猜）才用；缺任何一个就整个用 `hq-orchestrator <hq@localhost>`，save branch 和 save commit 都一样；环境变量给全的身份不再被兜底身份顶掉。
+  - fetch：用 `git ls-tree -z` 列文件，文件名含中文等非 ASCII 字符也取回；只取 `runs/` 下一层。
+  - save branch 遇到同名文件不再整文件覆盖：内容相同不动；分支上的是本目录以前保存过的版本，或是本地内容的开头（只追加了行），才用本地内容；本地较旧时保留分支上的（`kept_remote=N`）；其余算分叉，不覆盖，`conflicts=N`、新退出码 5，冲突文件列在 stderr，其余记录照常保存推送，本地文件不动。用户确认后可用 `--overwrite <文件名>` 覆盖（旧版本留在分支历史里）。“本目录保存过的版本”记在本工作区 git 目录的 `hq-runs-persist/` 下，不进任何分支。不做按行去重或按字段合并。
+  - 推送失败后重跑、记录没变时：本地分支上远程没见过的提交会补推，推不上仍是 `PUSH_FAILED … saved_local=yes` 退出码 3，不再报 `NOCHANGE` 退出码 0。F12 的禁推和“保存方式不变，要改先问用户”不变。
+- **原因/假设**：三方交叉评审（2026-12-15，AG-D05、A-17、AG-22、A-18、A-26，以及 CX-23 关于 runs-persist 的一句）复现：有邮箱、姓名为空（容器里常见）或 `useConfigOnly` 缺姓名时保存直接失败；`20261201-1100-修复登录.jsonl` 存上分支后 fetch 只取回 1 个；两个会话用同一个 run_id，后保存的把先保存的整文件盖掉；旧副本把分支上较新的记录回退；无远程时第一次 `PUSH_FAILED` 退出 3，第二次同样内容 `NOCHANGE` 退出 0。假设：保存在缺身份的容器里也能完成；跨会话的同名记录冲突被暴露给用户而不是静默丢失；主会话不会把“只在本地”误当成“已存到远程”。
+- **验收指标**：上述反例全部转为预期结果并入库为回归测试（`tests/test_runs_persist.sh` 新增 44 个断言，改动前 23 个失败，其余是“本目录原地改自己的记录不算冲突”“只追加行照常更新”等守卫），全量测试通过；之后的复盘里，“分支上的运行记录被另一个会话的同名文件盖掉”“复盘取不回某个运行记录”的记录为 0。
+- **验收判定**：不适用：由固定回归测试把关；保存结果不进运行记录，`metrics.py` 取不到，第二项需复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 第 0 波其余条目的接线：主流程和相关文档改用新脚本行为
+- **改动**（只做让本批脚本行为生效所必需的句子，不拆文件、不搬章节）：
+  - `skills/hq/SKILL.md`：辅助配置一句（`--auto-models` 也不覆盖已填的思考深度，项目级按合并后的设置判断）；`/hq --fed` 一行（锁表不存在时先 `federated-locks.py init`，其他子命令不建表）；`/hq --lock` 一行（预留转活跃时写界和收敛文件取并集）；派 worktree 任务前（W 用 `cli-worker.sh clean`）；完成通知一条（W 用 `cli-worker.sh wait --timeout` 等任一结束，超时不取消巡检）；分片巡检一条（带 `delivered`、`received`、`channel`，W 用 `scale.py progress --file` 读 JSONL，原片确认后再派，`stalled_zero_progress`）；“卡住”一条（`stalled_zero_progress` 不算只是慢）；第 8 步看报告（`--verify-cmd` 的 `verify.result`）、归并（`merge-group` 传 `merged`）、收尾（W 合入后 `clean`）；记录用量（`tokens_incl_cache_read` 代替写进 notes）；保存进仓库（`runs-persist.sh` 退出码 5 的处理）。
+  - `skills/hq-retro/SKILL.md`：改动历史先找 hq 技能目录下随安装带来的 `CHANGELOG.md`；直接采用 `--check-changelog` 的整项结论；判定表加“待人工核对”“无法解析”两行，“样本不足”补 `quality_watch`、`unplaced_runs`；清单第 1、2、8、14 条和“不为提高并发建议降档”一条按首轮无返工、估时两个方向、含缓存读取的用量、按发现环节的 major 改写。（回流提示词由 F11 那一条改。）
+  - `skills/hq/references/hosts/claude-code.md` 第 20、72 行：A 通道的总用量写进 `tokens_incl_cache_read`。
+  - `skills/hq/references/stages/common.md`：`fetch-page.py` 的退出码 1、3、4。
+  - `skills/hq-design/prototype-schema.md`：`account` 只在打开第一页前登录一次；`prototype-check.py`、`prototype-walk.mjs` 两条补新的检查。
+  - `README.md`、`README.zh-CN.md`：辅助配置的 `--auto-models`、`--model-map` 的 `#思考深度`；W 通道命令块加 `wait`、`clean`，参数表加 `--verify-cmd`、`wait`、`clean`，退出码一行；运行记录“提交到当前分支”一行不再写“推不上时改为提交”；用量口径补 `tokens_incl_cache_read`；目录结构加 `scripts/bump-version.sh`，`stage-status.py` 不再写“只读”。
+- **原因/假设**：脚本行为变了而主流程还按旧说法执行，新检查就不会生效（例如不传 `merged` 时依赖早已合入的分片会被推迟，`lock` 不再自动建表时 `--fed` 首次启用会失败，主会话会继续把 A 通道用量写进 notes）。假设：这些句子改完后，主会话按新脚本的输入和退出码执行，不需要再读脚本源码。
+- **验收指标**：全量测试通过；之后的复盘里没有“主会话按旧说法调用脚本导致报错或检查没生效”的记录。
+- **验收判定**：不适用：文档改动，无对应指标字段，复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
 
 ### 清单检查：需求文档的 P0 必须进清单；依赖已取消任务、验证下限、归属重叠、并列关键任务
 - **改动**（`skills/hq/scripts/backlog-check.py`；`skills/hq/references/backlog-schema.md` 的 requirements、tasks 字段表和“检查”一节；`skills/hq/SKILL.md`“按计划执行”的“先检查”一条；`skills/hq-plan/SKILL.md` 第 6 节“转换”一处；`tests/test_backlog_check.py`、`tests/test_stage_status.py`）：
@@ -244,7 +657,7 @@
 - **状态**：待验证
 - **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
 
-### 接线：主流程和相关文档改用本段各条的新行为
+### 接线（优先 5 组）：主流程和相关文档改用优先 5 组各条的新行为
 - **改动**（`skills/hq/SKILL.md`；`PROMPT.md`；`skills/hq/references/handoff-template.md`、`references/stages/common.md`；`skills/hq-plan/SKILL.md`；`skills/hq-launch/SKILL.md`；`skills/hq/scripts/doc-check.py` 的缺 `paid` 报错；`tests/test_doc_check.py`；`README.md`、`README.zh-CN.md`“保存运行记录”表）：
   - `SKILL.md`（70468 → 73948 字节，388 → 389 行；main 上是 70211 字节）。先删被替代的旧说法再写新的，不搬章节、不拆文件：
     - 按计划执行（E）：依赖纳入本批时不纳入 `dropped`；拆出的子任务（`B-003a`）只记台账、不写进清单（清单的编号规则也不收这种写法），拆开的任务等子任务全部完成才回写 `done`；回写后的 `backlog-check.py` 同样带 `--prd`。
@@ -260,7 +673,7 @@
     - PLAYBOOK `worker_clis`（F6）：列在这里或 `assist` 里不等于授权无沙箱运行。
   - 清单外：`PROMPT.md` 控并发一条把“大量用交换区”改为内存压力级别（macOS 不看交换区占比）；`handoff-template.md` 同步卡片的响应改为“fetch → 合并前审计 → 审核后合入”；`stages/common.md` 上线检查命令带 `--backlog`、`--prd`；`hq-plan/SKILL.md` 第 1 节“已有代码实现了部分需求”改为写 `implemented` 证据；README“保存运行记录”表的 `commit` 一行不再写“推不上时自动降级到这里”。
   - 旧检查表缺 `paid`：`hq-launch/SKILL.md` 的 c1 写明更新已有 `launch/checklist.md` 时先按 c1 的结论补上 `paid`；`doc-check.py launch` 在缺这一行时报“这份检查表没有 paid 这一行……在文件开头的元数据（两行 `---` 之间）补一行 `paid: yes` 或 `paid: no`，取 c1 侦察的结论”，取值写错时报错不变；退出码和判定不变。测试在 `test_paid_scope_must_be_declared` 里加断言（改前失败）。
-- **原因/假设**：本段前面各条的脚本行为要靠主流程的文字触发：不接线时主会话不传 `--owns`、不读 `status.commit`、收尾不带 `--no-push`、推送失败仍改 PLAYBOOK、每批 `--check-run` 都报“版本未知”、`/hq --sync` 先 pull 再审计。假设：接线后这些行为在实际运行里生效；第四节待主人决定的问题一律按各条现有的默认做法写，不改脚本行为。
+- **原因/假设**：优先 5 组各条的脚本行为要靠主流程的文字触发：不接线时主会话不传 `--owns`、不读 `status.commit`、收尾不带 `--no-push`、推送失败仍改 PLAYBOOK、每批 `--check-run` 都报“版本未知”、`/hq --sync` 先 pull 再审计。假设：接线后这些行为在实际运行里生效；第四节待主人决定的问题一律按各条现有的默认做法写，不改脚本行为。
 - **验收指标**：接线后的头 3 个批次：`--check-run` 不再报“版本未知”；`overview.missing_task_records`、`extra_task_records` 为 0；W 任务分支上没有归属外文件；没有因推送失败被改掉的 `runs_persist`。
 - **验收判定**：不适用：本段还没有版本号，`since` 无从切分；W 分支文件和 `runs_persist` 变更也不在运行记录里。发版后可补 `overview.missing_task_records <= 0 since=<版本>`。
 - **状态**：待验证

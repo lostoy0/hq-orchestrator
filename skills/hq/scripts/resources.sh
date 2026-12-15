@@ -4,6 +4,8 @@
 #   重任务(构建/测试/跑服务): 1500 1
 #   轻任务(只读写代码、不跑重命令): 400 0.25
 # 支持 Linux(含 cgroup v1/v2 容器限制) 与 macOS。只读，不改动系统。
+# Linux 的 CPU 配额和内存上限从 /proc/self/cgroup 给出的自己那条 cgroup 路径逐级往上读到挂载点根，取最紧的一级
+# （没有 cgroup 命名空间时限额不在根上）；某一级有生效的内存上限却读不到用量时，可用内存记为读不到（UNKNOWN）。
 # 参数必须是非负数(核数可为小数，每任务内存为正整数，硬上限为整数)，否则向 stderr 报用法并以退出码 2 退出。
 # 判据（每项给出自己的等级和允许的槽位，总槽位取最小值；YELLOW/UNKNOWN 的项最多 1 个，RED 的项为 0）：
 #   memory       可用内存：低于 25% 为 YELLOW，低于 10% 为 RED；先给系统和主会话预留 15%（至少 1024MB）再按每任务内存算槽位
@@ -19,12 +21,16 @@
 #   unreadable 读不到、config 参数）；limited_by 是把槽位压到当前值的项（没有一项低于硬上限时为 cap）。
 #   swap_used_mb 供主会话比较前后两次读数，判断交换区是否在持续上涨。
 # 测试用模拟读数(设置后覆盖真实测量值，不设置则行为不变):
-#   HQ_FAKE_OS HQ_CGROUP_ROOT HQ_FAKE_CORES HQ_FAKE_LOAD1 HQ_FAKE_MEM_TOTAL_MB HQ_FAKE_MEM_AVAIL_MB
+#   HQ_FAKE_OS HQ_CGROUP_ROOT HQ_PROC_SELF_CGROUP(代替 /proc/self/cgroup) HQ_FAKE_CORES HQ_FAKE_LOAD1 HQ_FAKE_MEM_TOTAL_MB HQ_FAKE_MEM_AVAIL_MB
 #   HQ_FAKE_SWAP_TOTAL_MB HQ_FAKE_SWAP_USED_MB HQ_FAKE_DISK_FREE_MB HQ_FAKE_MEM_PRESSURE(仅 macOS 分支读取)
 #   HQ_FAKE_UNREADABLE=cores,load1,mem_total,mem_avail,swap,disk_free,mem_pressure（逗号分隔，模拟这些读数读不到）
 # 读不到的读数（沙箱禁止 sysctl、/proc 不可读等）不会当成 0：输出里记为 null、列进 unreadable，
 # level 为 UNKNOWN，new_local_slots 最多 1（已读到的读数显示 RED 时仍为 RED）。
+# new_local_slots 为 0 时，reason 里写明“受限于:<项>”（与 limited_by 相同）。
 set -u
+# 固定 C 区域设置：小数点为逗号的区域（de_DE、fr_FR、ru_RU…）下 sysctl 的负载读数和 awk 的 printf 都会用逗号，
+# 负载读不到、输出也不是合法 JSON
+export LC_ALL=C
 PER_MEM=${1:-1500}
 PER_CPU=${2:-1}
 CAP=${3:-6}
@@ -43,59 +49,90 @@ cores=""; load1=""; mem_total=""; mem_avail=""; swap_total=0; swap_used=0; mem_p
 
 if [ "$os" = "Linux" ]; then
   cg=${HQ_CGROUP_ROOT:-/sys/fs/cgroup}
+  selfcg=${HQ_PROC_SELF_CGROUP:-/proc/self/cgroup}
   cores=${HQ_FAKE_CORES:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)}
-  # cgroup v2 / v1 CPU 配额（容器里优先于宿主机 nproc）
-  if [ -r "$cg/cpu.max" ]; then
-    read -r q p < "$cg/cpu.max"
-    if [ "$q" != "max" ] && [[ ${q:-} =~ ^[0-9]+$ ]] && [[ ${p:-} =~ ^[0-9]+$ ]] && [ "$p" -gt 0 ]; then
-      c=$(( (q + p - 1) / p )); [ "$c" -gt 0 ] && { ! [[ $cores =~ ^[0-9]+$ ]] || [ "$c" -lt "$cores" ]; } && cores=$c
-    fi
-  else
-    for cdir in "$cg/cpu" "$cg/cpu,cpuacct"; do
-      if [ -r "$cdir/cpu.cfs_quota_us" ] && [ -r "$cdir/cpu.cfs_period_us" ]; then
-        q=$(cat "$cdir/cpu.cfs_quota_us" 2>/dev/null)
-        p=$(cat "$cdir/cpu.cfs_period_us" 2>/dev/null)
-        if [[ ${q:-} =~ ^[0-9]+$ ]] && [ "$q" -gt 0 ] && [[ ${p:-} =~ ^[0-9]+$ ]] && [ "$p" -gt 0 ]; then
-          c=$(( (q + p - 1) / p )); [ "$c" -gt 0 ] && { ! [[ $cores =~ ^[0-9]+$ ]] || [ "$c" -lt "$cores" ]; } && cores=$c
-        fi
-        break
-      fi
-    done
-  fi
   load1=$(cut -d' ' -f1 /proc/loadavg 2>/dev/null)
   mem_total=${HQ_FAKE_MEM_TOTAL_MB:-$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null)}
   mem_avail=${HQ_FAKE_MEM_AVAIL_MB:-$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo 2>/dev/null)}
   swap_total=$(awk '/^SwapTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null)
   swap_used=$(awk '/^SwapTotal:/{t=$2}/^SwapFree:/{f=$2}END{if(t!="")print int((t-f)/1024)}' /proc/meminfo 2>/dev/null)
-  # cgroup v2 / v1 内存上限（容器/云端会话里比 /proc/meminfo 更真实）
-  if [ -r "$cg/memory.max" ]; then
-    lim=$(cat "$cg/memory.max" 2>/dev/null)
-    if [ "$lim" != "max" ] && [[ ${lim:-} =~ ^[0-9]+$ ]]; then
-      lim_mb=$(( lim / 1048576 ))
-      cur=$(cat "$cg/memory.current" 2>/dev/null || echo 0); [[ $cur =~ ^[0-9]+$ ]] || cur=0
-      inact=$(awk '/^inactive_file /{print $2}' "$cg/memory.stat" 2>/dev/null || echo 0); [[ $inact =~ ^[0-9]+$ ]] || inact=0
-      used_mb=$(( (cur - inact) / 1048576 )); [ "$used_mb" -lt 0 ] && used_mb=0
-      if [ "$lim_mb" -gt 0 ] && { ! [[ $mem_total =~ ^[0-9]+$ ]] || [ "$lim_mb" -lt "$mem_total" ]; }; then
-        mem_total=$lim_mb
-        a=$(( lim_mb - used_mb )); [ "$a" -lt 0 ] && a=0
-        { ! [[ $mem_avail =~ ^[0-9]+$ ]] || [ "$a" -lt "$mem_avail" ]; } && mem_avail=$a
+  # 容器/云端会话的 CPU 配额和内存上限（比宿主机的 nproc、/proc/meminfo 更真实）。
+  # 没有 cgroup 命名空间时（docker --cgroupns host、systemd 单元、部分 CI 和 LXC），限额不在挂载点根上，
+  # 而在 /proc/self/cgroup 给出的自己那条路径上：从自己这一级逐级往上读到根，取最紧的一级。
+  # 某一级有生效的内存上限、却读不到用量时，可用内存记为读不到（UNKNOWN），不按“整个额度都可用”算。
+  cg_path() {  # $1 控制器名（v2 用空串）：打印 /proc/self/cgroup 里自己的路径，读不到或可疑时打印 /
+    local p
+    if [ -z "$1" ]; then p=$(awk -F: '$1 == "0" && $2 == "" {print $3; exit}' "$selfcg" 2>/dev/null)
+    else p=$(awk -F: -v c="$1" '{n = split($2, a, ","); for (i = 1; i <= n; i++) if (a[i] == c) {print $3; exit}}' "$selfcg" 2>/dev/null); fi
+    case $p in /*) ;; *) p=/ ;; esac
+    case "$p/" in */../*|*/./*) p=/ ;; esac
+    printf '%s\n' "$p"
+  }
+  cg_chain() {  # $1 控制器挂载目录 $2 自己的路径：从自己这一级逐级列到挂载目录本身
+    local base=$1 p=${2%/}
+    while :; do printf '%s\n' "$base$p"; [ -z "$p" ] && break; p=${p%/*}; done
+  }
+  cpu_limit() {  # $1 配额 $2 周期：合法且有限时收紧 cores
+    local c
+    if [[ ${1:-} =~ ^[0-9]+$ ]] && [ "$1" -gt 0 ] && [[ ${2:-} =~ ^[0-9]+$ ]] && [ "$2" -gt 0 ]; then
+      c=$(( ($1 + $2 - 1) / $2 )); [ "$c" -gt 0 ] && { ! [[ $cores =~ ^[0-9]+$ ]] || [ "$c" -lt "$cores" ]; } && cores=$c
+    fi
+    return 0
+  }
+  host_total=$mem_total; mem_unknown=0; cg_avail=""
+  mem_limit() {  # $1 上限字节 $2 用量字节 $3 可回收的 inactive_file 字节：比宿主机总量小的上限才算生效，各级取最紧
+    local lim_mb used_mb a inact
+    [[ ${1:-} =~ ^[0-9]+$ ]] || return 0
+    lim_mb=$(( $1 / 1048576 ))
+    [ "$lim_mb" -gt 0 ] || return 0
+    [[ $host_total =~ ^[0-9]+$ ]] && [ "$lim_mb" -ge "$host_total" ] && return 0
+    { ! [[ $mem_total =~ ^[0-9]+$ ]] || [ "$lim_mb" -lt "$mem_total" ]; } && mem_total=$lim_mb
+    if ! [[ ${2:-} =~ ^[0-9]+$ ]]; then mem_unknown=1; return 0; fi
+    inact=${3:-0}; [[ $inact =~ ^[0-9]+$ ]] || inact=0
+    used_mb=$(( ($2 - inact) / 1048576 )); [ "$used_mb" -lt 0 ] && used_mb=0
+    a=$(( lim_mb - used_mb )); [ "$a" -lt 0 ] && a=0
+    { ! [[ $cg_avail =~ ^[0-9]+$ ]] || [ "$a" -lt "$cg_avail" ]; } && cg_avail=$a
+    return 0
+  }
+  v2=$(cg_path ""); v1m=$(cg_path memory); v1c=$(cg_path cpu)
+  while IFS= read -r d; do
+    if [ -r "$d/cpu.max" ]; then read -r q p < "$d/cpu.max"; [ "$q" != "max" ] && cpu_limit "$q" "$p"; fi
+    if [ -r "$d/memory.max" ]; then
+      lim=$(cat "$d/memory.max" 2>/dev/null)
+      if [ "$lim" != "max" ]; then
+        cur=$(cat "$d/memory.current" 2>/dev/null)
+        inact=$(awk '/^inactive_file /{print $2; exit}' "$d/memory.stat" 2>/dev/null)
+        mem_limit "$lim" "$cur" "$inact"
       fi
     fi
-  elif [ -r "$cg/memory/memory.limit_in_bytes" ]; then
-    lim=$(cat "$cg/memory/memory.limit_in_bytes" 2>/dev/null)
-    if [[ ${lim:-} =~ ^[0-9]+$ ]]; then
-      lim_mb=$(( lim / 1048576 ))
-      cur=$(cat "$cg/memory/memory.usage_in_bytes" 2>/dev/null || echo 0); [[ $cur =~ ^[0-9]+$ ]] || cur=0
-      inact=$(awk '/^total_inactive_file /{v=$2} /^inactive_file /{if(v=="")v=$2} END{print (v==""?0:v)}' "$cg/memory/memory.stat" 2>/dev/null || echo 0)
-      [[ $inact =~ ^[0-9]+$ ]] || inact=0
-      used_mb=$(( (cur - inact) / 1048576 )); [ "$used_mb" -lt 0 ] && used_mb=0
-      if [ "$lim_mb" -gt 0 ] && { ! [[ $mem_total =~ ^[0-9]+$ ]] || [ "$lim_mb" -lt "$mem_total" ]; }; then
-        mem_total=$lim_mb
-        a=$(( lim_mb - used_mb )); [ "$a" -lt 0 ] && a=0
-        { ! [[ $mem_avail =~ ^[0-9]+$ ]] || [ "$a" -lt "$mem_avail" ]; } && mem_avail=$a
+  done <<EOF_CG
+$(cg_chain "$cg" "$v2")
+EOF_CG
+  for cdir in "$cg/cpu" "$cg/cpu,cpuacct" "$cg/cpuacct,cpu"; do
+    [ -d "$cdir" ] || continue
+    while IFS= read -r d; do
+      if [ -r "$d/cpu.cfs_quota_us" ] && [ -r "$d/cpu.cfs_period_us" ]; then
+        cpu_limit "$(cat "$d/cpu.cfs_quota_us" 2>/dev/null)" "$(cat "$d/cpu.cfs_period_us" 2>/dev/null)"
       fi
-    fi
+    done <<EOF_CG
+$(cg_chain "$cdir" "$v1c")
+EOF_CG
+    break
+  done
+  if [ -d "$cg/memory" ]; then
+    while IFS= read -r d; do
+      if [ -r "$d/memory.limit_in_bytes" ]; then
+        lim=$(cat "$d/memory.limit_in_bytes" 2>/dev/null)
+        cur=$(cat "$d/memory.usage_in_bytes" 2>/dev/null)
+        inact=$(awk '/^total_inactive_file /{v=$2} /^inactive_file /{if(v=="")v=$2} END{print v}' "$d/memory.stat" 2>/dev/null)
+        mem_limit "$lim" "$cur" "$inact"
+      fi
+    done <<EOF_CG
+$(cg_chain "$cg/memory" "$v1m")
+EOF_CG
   fi
+  if [ "$mem_unknown" = 1 ]; then mem_avail=""
+  elif [[ $cg_avail =~ ^[0-9]+$ ]]; then { ! [[ $mem_avail =~ ^[0-9]+$ ]] || [ "$cg_avail" -lt "$mem_avail" ]; } && mem_avail=$cg_avail; fi
 elif [ "$os" = "Darwin" ]; then
   # 沙箱（如 Codex workspace-write）可能禁止 sysctl：读不到就留空，不当成 0
   cores=$(sysctl -n hw.ncpu 2>/dev/null)
@@ -203,12 +240,14 @@ BEGIN {
     if (SL[i] < slots) slots = SL[i]
   }
   if (n > 0) why = why "无法读取:" ur ";"
-  lim = ""; by = ""
+  lim = ""; by = ""; byw = ""
   for (i = 1; i <= k; i++) {
     lim = lim (i > 1 ? "," : "") sprintf("{\"item\":\"%s\",\"level\":\"%s\",\"slots\":%d,\"trust\":\"%s\"}", IT[i], LV[i], SL[i], TR[i])
-    if (slots < cap && SL[i] == slots) by = by (by == "" ? "" : ",") "\"" IT[i] "\""
+    if (slots < cap && SL[i] == slots) { by = by (by == "" ? "" : ",") "\"" IT[i] "\""; byw = byw (byw == "" ? "" : ",") IT[i] }
   }
   if (by == "") by = "\"cap\""
+  # 0 个槽位时写明受限的是哪一项（GREEN 但余量不够一个任务时，前面的原因都是空的）
+  if (slots == 0 && byw != "") why = why "0个槽位，受限于:" byw ";"
   q = ""; for (i = 1; i <= n; i++) q = q (i > 1 ? "," : "") "\"" a[i] "\""
   f_cores = ("cores" in U) ? "null" : sprintf("%d", cores)
   f_load = ("load1" in U) ? "null" : sprintf("%.2f", load1)

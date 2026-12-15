@@ -256,6 +256,94 @@ over e HQ_FAKE_UNREADABLE=cores,load1
 out=$(env "${e[@]}" bash "$SCRIPT" 1500 1 6 2>&1)
 jcheck "limits: unreadable cpu is UNKNOWN and limits to 1" "$out" 'd["limited_by"] == ["cpu"] and L["cpu"]["level"] == "UNKNOWN" and L["cpu"]["trust"] == "unreadable" and L["cpu"]["slots"] == 1'
 
+# 9. D2：Linux 有限额但读不到用量时不按“全部可用”算；没有 cgroup 命名空间时从自己的 cgroup 路径逐级取限额
+T_CG=$(mktemp -d)
+NOCG="$T_CG/no-such-self-cgroup"   # 读不到 /proc/self/cgroup 时按根路径处理（与改动前相同）
+H=(HQ_FAKE_OS=Linux HQ_FAKE_LOAD1=0.2 HQ_FAKE_SWAP_TOTAL_MB=0 HQ_FAKE_SWAP_USED_MB=0 HQ_FAKE_DISK_FREE_MB=50000)
+# 9a. CX-19：cgroup v2 限额 8192MiB、宿主可用 16384MiB，缺 memory.current：改前 mem_avail=8192 GREEN 4 槽
+mkdir -p "$T_CG/a"; echo $((8192 * 1048576)) > "$T_CG/a/memory.max"
+out=$(env "${H[@]}" HQ_CGROUP_ROOT="$T_CG/a" HQ_PROC_SELF_CGROUP="$NOCG" HQ_FAKE_CORES=8 HQ_FAKE_MEM_TOTAL_MB=32768 HQ_FAKE_MEM_AVAIL_MB=16384 bash "$SCRIPT" 1500 1 6 2>&1)
+jcheck "cgroup v2 limit without memory.current: mem_avail unreadable, UNKNOWN, <=1 slot" "$out" \
+  'd["mem_total_mb"] == 8192 and d["mem_avail_mb"] is None and "mem_avail" in d["unreadable"] and d["level"] == "UNKNOWN" and d["new_local_slots"] == 1 and L["memory"]["trust"] == "unreadable"'
+# 9b. memory.current 不是数字
+echo "garbage" > "$T_CG/a/memory.current"
+out=$(env "${H[@]}" HQ_CGROUP_ROOT="$T_CG/a" HQ_PROC_SELF_CGROUP="$NOCG" HQ_FAKE_CORES=8 HQ_FAKE_MEM_TOTAL_MB=32768 HQ_FAKE_MEM_AVAIL_MB=16384 bash "$SCRIPT" 1500 1 6 2>&1)
+jcheck "cgroup v2 non-numeric memory.current: mem_avail unreadable" "$out" \
+  'd["mem_avail_mb"] is None and "mem_avail" in d["unreadable"] and d["level"] == "UNKNOWN" and d["new_local_slots"] == 1'
+# 9c. 已知的 RED 仍是 RED（磁盘不足）
+out=$(env "${H[@]}" HQ_CGROUP_ROOT="$T_CG/a" HQ_PROC_SELF_CGROUP="$NOCG" HQ_FAKE_CORES=8 HQ_FAKE_MEM_TOTAL_MB=32768 HQ_FAKE_MEM_AVAIL_MB=16384 HQ_FAKE_DISK_FREE_MB=300 bash "$SCRIPT" 1500 1 6 2>&1)
+jcheck "cgroup usage unreadable: known RED (disk) still wins" "$out" 'd["level"] == "RED" and d["new_local_slots"] == 0 and "mem_avail" in d["unreadable"]'
+# 9d. cgroup v1 有效限额但缺 memory.usage_in_bytes
+mkdir -p "$T_CG/b/memory"; echo $((8000 * 1048576)) > "$T_CG/b/memory/memory.limit_in_bytes"
+out=$(env "${H[@]}" HQ_CGROUP_ROOT="$T_CG/b" HQ_PROC_SELF_CGROUP="$NOCG" HQ_FAKE_CORES=8 HQ_FAKE_MEM_TOTAL_MB=32768 HQ_FAKE_MEM_AVAIL_MB=16384 bash "$SCRIPT" 1500 1 6 2>&1)
+jcheck "cgroup v1 limit without usage_in_bytes: mem_avail unreadable" "$out" \
+  'd["mem_total_mb"] == 8000 and d["mem_avail_mb"] is None and "mem_avail" in d["unreadable"] and d["level"] == "UNKNOWN" and d["new_local_slots"] == 1'
+# 9e. C-15（docker --cgroupns host 实测形态）：根上没有 cpu.max/memory.max，限额在自己的路径 /docker/<id> 上
+mkdir -p "$T_CG/c/docker/abc"; : > "$T_CG/c/cgroup.controllers"
+echo "200000 100000" > "$T_CG/c/docker/abc/cpu.max"
+echo $((4096 * 1048576)) > "$T_CG/c/docker/abc/memory.max"
+echo $((600 * 1048576)) > "$T_CG/c/docker/abc/memory.current"
+echo "inactive_file $((100 * 1048576))" > "$T_CG/c/docker/abc/memory.stat"
+printf '0::/docker/abc\n' > "$T_CG/self-c"
+out=$(env "${H[@]}" HQ_CGROUP_ROOT="$T_CG/c" HQ_PROC_SELF_CGROUP="$T_CG/self-c" HQ_FAKE_CORES=14 HQ_FAKE_MEM_TOTAL_MB=7933 HQ_FAKE_MEM_AVAIL_MB=7324 bash "$SCRIPT" 1500 1 6 2>&1)
+jcheck "no cgroup namespace (v2): limits read from own cgroup path" "$out" \
+  'd["cores"] == 2 and d["mem_total_mb"] == 4096 and d["mem_avail_mb"] == 3596 and d["unreadable"] == []'
+# 9f. 逐级取最紧的一级：父级 /kubepods 限 2048MiB、用 1500MiB，自己这一级不限
+mkdir -p "$T_CG/d/kubepods/pod1"
+echo "max" > "$T_CG/d/kubepods/pod1/memory.max"; echo "max 100000" > "$T_CG/d/kubepods/pod1/cpu.max"
+echo $((100 * 1048576)) > "$T_CG/d/kubepods/pod1/memory.current"
+echo $((2048 * 1048576)) > "$T_CG/d/kubepods/memory.max"; echo "300000 100000" > "$T_CG/d/kubepods/cpu.max"
+echo $((1500 * 1048576)) > "$T_CG/d/kubepods/memory.current"
+printf '0::/kubepods/pod1\n' > "$T_CG/self-d"
+out=$(env "${H[@]}" HQ_CGROUP_ROOT="$T_CG/d" HQ_PROC_SELF_CGROUP="$T_CG/self-d" HQ_FAKE_CORES=16 HQ_FAKE_MEM_TOTAL_MB=64000 HQ_FAKE_MEM_AVAIL_MB=60000 bash "$SCRIPT" 400 0.25 6 2>&1)
+jcheck "cgroup v2: tightest ancestor limit applies (parent 3 cpu / 2048MiB)" "$out" \
+  'd["cores"] == 3 and d["mem_total_mb"] == 2048 and d["mem_avail_mb"] == 548 and d["new_local_slots"] == 0 and d["limited_by"] == ["memory"]'
+# 9g. cgroup v1 没有命名空间：/proc/self/cgroup 给出各控制器自己的路径
+mkdir -p "$T_CG/e/memory/docker/abc" "$T_CG/e/cpu,cpuacct/docker/abc"
+echo "9223372036854771712" > "$T_CG/e/memory/memory.limit_in_bytes"
+echo $((3000 * 1048576)) > "$T_CG/e/memory/docker/abc/memory.limit_in_bytes"
+echo $((1000 * 1048576)) > "$T_CG/e/memory/docker/abc/memory.usage_in_bytes"
+echo "total_inactive_file 0" > "$T_CG/e/memory/docker/abc/memory.stat"
+echo "100000" > "$T_CG/e/cpu,cpuacct/docker/abc/cpu.cfs_quota_us"; echo "100000" > "$T_CG/e/cpu,cpuacct/docker/abc/cpu.cfs_period_us"
+printf '12:memory:/docker/abc\n4:cpu,cpuacct:/docker/abc\n0::/\n' > "$T_CG/self-e"
+out=$(env "${H[@]}" HQ_CGROUP_ROOT="$T_CG/e" HQ_PROC_SELF_CGROUP="$T_CG/self-e" HQ_FAKE_CORES=32 HQ_FAKE_MEM_TOTAL_MB=64000 HQ_FAKE_MEM_AVAIL_MB=48000 bash "$SCRIPT" 1500 1 6 2>&1)
+jcheck "no cgroup namespace (v1): per-controller paths from /proc/self/cgroup" "$out" \
+  'd["cores"] == 1 and d["mem_total_mb"] == 3000 and d["mem_avail_mb"] == 2000'
+# 9h. /proc/self/cgroup 里带 .. 的路径不跟着走出根目录
+mkdir -p "$T_CG/f/inner" "$T_CG/outside"; echo $((1024 * 1048576)) > "$T_CG/outside/memory.max"; echo 0 > "$T_CG/outside/memory.current"
+printf '0::/../outside\n' > "$T_CG/self-f"
+out=$(env "${H[@]}" HQ_CGROUP_ROOT="$T_CG/f/inner" HQ_PROC_SELF_CGROUP="$T_CG/self-f" HQ_FAKE_CORES=8 HQ_FAKE_MEM_TOTAL_MB=16000 HQ_FAKE_MEM_AVAIL_MB=12000 bash "$SCRIPT" 1500 1 6 2>&1)
+jcheck "self cgroup path with .. is not followed outside the cgroup root" "$out" 'd["mem_total_mb"] == 16000 and d["mem_avail_mb"] == 12000'
+rm -rf "$T_CG"
+
+# 10. D3：小数点为逗号的区域设置下输出仍是合法 JSON、负载读得到；GREEN 但 0 槽位时写明受限的是哪一项
+DE=""; for l in de_DE.UTF-8 de_DE.utf8 fr_FR.UTF-8 fr_FR.utf8 ru_RU.UTF-8; do
+  [ "$(LC_ALL=$l awk 'BEGIN{printf "%.1f", 1.5}' 2>/dev/null)" = "1,5" ] && { DE=$l; break; }; done
+if [ -n "$DE" ]; then
+  out=$(env "${G[@]}" HQ_FAKE_LOAD1=2.9 LC_ALL="$DE" bash "$SCRIPT" 1500 1 6 2>&1)
+  jcheck "comma-decimal locale ($DE): output is valid JSON with load1=2.9" "$out" 'd["load1"] == 2.9 and d["new_local_slots"] == 3'
+  out=$(env "${G[@]}" HQ_FAKE_LOAD1=2.9 LANG="$DE" LC_ALL= LC_NUMERIC="$DE" bash "$SCRIPT" 1500 1 6 2>&1)
+  jcheck "comma-decimal LC_NUMERIC only: output is valid JSON" "$out" 'd["load1"] == 2.9'
+  if [ "$(uname -s)" = Darwin ] && sysctl -n vm.loadavg >/dev/null 2>&1; then
+    out=$(env -u HQ_FAKE_LOAD1 -u HQ_FAKE_OS LANG="$DE" LC_ALL= bash "$SCRIPT" 1500 1 6 2>&1)
+    jcheck "comma-decimal locale on macOS: real load1 is readable" "$out" '"load1" not in d["unreadable"] and d["load1"] is not None'
+  else ok "comma-decimal locale real load1 (skipped: not Darwin)"; fi
+else
+  ok "comma-decimal locale (skipped: no comma-decimal locale installed)"
+  ok "comma-decimal LC_NUMERIC (skipped)"; ok "comma-decimal real load1 (skipped)"
+fi
+# C-17：8 核 load1=6.5 内存充足 → cpu 是 GREEN 但余量不够一个任务；8G 机器可用 2400MB（30%）→ 预留后装不下
+over e HQ_FAKE_LOAD1=6.5
+out=$(env "${e[@]}" bash "$SCRIPT" 1500 1 6 2>&1)
+jcheck "GREEN with 0 slots: reason names the limiting item (cpu)" "$out" \
+  'd["level"] == "GREEN" and d["new_local_slots"] == 0 and d["limited_by"] == ["cpu"] and "受限于:cpu" in d["reason"]'
+over e HQ_FAKE_MEM_TOTAL_MB=8000 HQ_FAKE_MEM_AVAIL_MB=2400
+out=$(env "${e[@]}" bash "$SCRIPT" 1500 1 6 2>&1)
+jcheck "GREEN with 0 slots: reason names the limiting item (memory)" "$out" \
+  'd["level"] == "GREEN" and d["new_local_slots"] == 0 and "受限于:memory" in d["reason"]'
+out=$(env "${G[@]}" bash "$SCRIPT" 1500 1 6 2>&1)
+jcheck "GREEN with free slots keeps an empty reason" "$out" 'd["new_local_slots"] == 5 and d["reason"] == ""'
+
 echo "----"
 echo "SUMMARY: $pass passed, $fail failed"
 [ $fail -eq 0 ]

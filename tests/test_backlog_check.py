@@ -18,7 +18,7 @@ _spec.loader.exec_module(bc)
 def task(tid, release="R1", reqs=("F-001",), deps=(), owns=None, score=(1, 0, 1, 2, 0), tier="T2", **kw):
     t = {"id": tid, "release": release, "title": "task " + tid, "kind": "code",
          "requirements": list(reqs), "depends_on": list(deps), "owns": owns or ["src/%s/**" % tid],
-         "acceptance": ["works"], "verify_level": "high", "verify_cmd": "make test",
+         "acceptance": ["登录后跳到首页"], "verify_level": "high", "verify_cmd": "make test",
          "score": dict(zip(("scope", "ambiguity", "context", "risk", "verify"), score)),
          "tier_score": sum(score), "tier": tier, "est_min": 30, "status": "todo"}
     t.update(kw)
@@ -579,6 +579,26 @@ class BacklogCheckTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn("并列在关键路径上的还有：B-002", r.stdout)
         self.assertIn("在关键路径上的：B-002", r.stdout)
+
+
+    # ---- E1：验收写“功能正常”（D-03） ----
+
+    def test_vague_acceptance_is_error(self):
+        # D-03 vague.json：验收只写“功能正常”，原来 0 错 0 警告
+        for bad in ("功能正常", "没问题。", "  正常工作 ", "符合预期", "测试通过", "works", "OK"):
+            e = self.errs(mutate(lambda d: d["tasks"][0].update(acceptance=[bad])))
+            self.assertIn("task B-001: acceptance 第 1 条", e, bad)
+            self.assertIn("无法检验", e, bad)
+        # 混着写也要改掉笼统的那条
+        e = self.errs(mutate(lambda d: d["tasks"][1].update(acceptance=["密码错 5 次锁定 10 分钟", "功能正常"])))
+        self.assertIn("task B-002: acceptance 第 2 条“功能正常”无法检验", e)
+        # 具体的条件照常通过；只是包含这些字眼也不算笼统
+        rc, out = run(mutate(lambda d: d["tasks"][0].update(acceptance=["断网时显示重试按钮，恢复后列表正常加载", "接口返回 200 且字段齐全"])))
+        self.assertEqual(rc, 0, out)
+        # 已完成、已取消的任务是历史，不追溯
+        rc, out = run(mutate(lambda d: (d["tasks"][1].update(status="done", acceptance=["功能正常"]),
+                                        d["tasks"][2].update(status="dropped", acceptance=["没问题"]))))
+        self.assertEqual(rc, 0, out)
 
 
 if __name__ == "__main__":

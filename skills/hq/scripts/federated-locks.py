@@ -4,10 +4,13 @@
 Zero external dependencies (Python 3 stdlib only).
 
 Subcommands:
-  federated-locks.py init         --file FILE [--hq-exclusive CSV] [--convergent CSV] [--force]
+  federated-locks.py init         --file FILE [--hq-exclusive CSV] [--convergent CSV] [--handoff-file PATH] [--force]
+                                  (the only command that creates a lock table)
   federated-locks.py check-plan   --file FILE --plan PLAN_JSON
   federated-locks.py lock         --file FILE --id ID [--writes CSV] [--convergent CSV] [--tasks CSV] [--branch BR] [--note TEXT]
-                                  [--model M] [--effort E] [--executor X]   (same id as a pending reservation => converts it to active)
+                                  [--model M] [--effort E] [--executor X]
+                                  (same id as a pending reservation => converts it to active, keeping the union of the
+                                   reserved and the given write scopes, convergent files and plan-level exclusive files)
   federated-locks.py audit        --file FILE --id ID [--repo DIR] (--target REF --candidate REF | --range A..B | --files CSV | --files-file PATH)
                                   [--allow-empty] [--ignore-worktree]
                                   (audits merge-base(target, candidate)..candidate with --no-renames / NUL-split names;
@@ -20,26 +23,48 @@ Subcommands:
                                   [--model M --effort E --executor X --minutes N] [--markdown]
                                   (fields the caller does not supply are rendered as 未提供; contradictory fields exit 2)
 
+Write scopes: a path without * or ? means "this file, or everything under this directory"; a trailing "/" marks a
+directory (`**/migrations/`); a pattern with * or ? matches only the paths it spells out; `**` is a whole segment
+matching any number of directories; `*` and `?` stay inside one segment;
+`[` and `]` are ordinary characters (Next.js routes such as app/[slug]/page.tsx). Names that differ only in case
+are the same file when the lock table sits on a case-insensitive volume (HQ_FED_CASE=sensitive|insensitive
+overrides the probe). File names that git reports are compared exactly as git prints them.
+
 Plan batches may carry optional pack metadata: title, tier (T0-T4), model, effort, est_min, pack_id.
 Pending reservations (render-cards --reserve) occupy write scopes like active locks until they
 expire (default 24h) or are converted by `lock` / cancelled by `unlock`.
+init, lock, unlock and render-cards --reserve hold an exclusive fcntl lock on FILE.lock for their whole
+read-check-write of the table (no fcntl, e.g. Windows: a warning, and no mutual exclusion).
 
 Exit codes:
   0  ok / zero conflicts / zero violations
-  1  conflict, scope violation, audit with nothing to check, or missing active lock id
-  2  bad arguments, invalid path, unreadable/corrupt input, or contradictory render-report fields
+  1  conflict, scope violation, audit with nothing to check, or no active lock with that id
+  2  bad input of any kind: bad arguments or paths, non-finite numbers, wrong JSON types, a missing or malformed
+     lock table (left untouched), contradictory render-report fields, or an unexpected internal error
 """
 import argparse
+import contextlib
 import datetime
+import errno
+import functools
 import json
+import math
 import os
 import re
 import subprocess
 import sys
+import time
+import traceback
 
-DEFAULT_HQ_EXCLUSIVE = [".hq/LEDGER.md", ".hq/federated-locks.json", "BOARD.md"]
+try:
+    import fcntl
+except ImportError:  # Windows: no fcntl; the table transaction then runs without mutual exclusion
+    fcntl = None
+
+DEFAULT_HANDOFF_FILE = ".hq/handoff-hq.md"
+DEFAULT_HQ_EXCLUSIVE = [".hq/LEDGER.md", ".hq/federated-locks.json", "BOARD.md", DEFAULT_HANDOFF_FILE]
 VALID_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-WILD_CHARS = set("*?[")
+WILD_CHARS = set("*?")
 VALID_TIER_RE = re.compile(r"^T[0-4]$")
 # none–max 是服务端推理档位；ultra / persistent 是 Codex 客户端模式（2026-12-12 codex-cli 0.177.3 实测，见 hosts/codex.md）
 VALID_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
@@ -49,6 +74,7 @@ CODEX_CLIENT_MODES = {
 }
 TS_FMT = "%Y-%m-%dT%H:%M:%SZ"
 DEFAULT_PENDING_TTL_H = 24
+LOCK_WAIT_S = 30
 
 
 def die(msg, code=2):
@@ -71,35 +97,120 @@ def parse_ts(raw):
         return None
 
 
-def norm_path(raw):
-    """Normalize a repo-relative file or directory/glob pattern. Rejects traversal or absolute paths."""
+def finite_number(raw, what):
+    """float(raw), or exit 2 when it is not a finite number (NaN and infinity included)."""
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        die("%s 不是数字: %r" % (what, raw), 2)
+    if not math.isfinite(v):
+        die("%s 必须是有限的数字，不能是 %r" % (what, raw), 2)
+    return v
+
+
+# ---------- paths ----------
+# Text that is never part of a write scope but turns up when a card is copied by hand: Markdown backticks and
+# escapes, the "|" before the next column of the combined card, full-width separators, quotes, the template's
+# <placeholders>, a label left in front ("独占写界: ...").
+_JUNK_CHARS = (
+    ("`", "反引号（Markdown 代码标记）"),
+    ("|", "竖线（组合卡片里下一栏的分隔）"),
+    ('"', "双引号"),
+    ("，", "全角逗号（多个写界用英文逗号分隔）"),
+    ("、", "顿号（多个写界用英文逗号分隔）"),
+    ("；", "全角分号"),
+    ("：", "全角冒号（像是没删掉的栏目名）"),
+    ("。", "句号"),
+    ("\u3000", "全角空格"),
+    ("<", "尖括号（模板占位符）"),
+    (">", "尖括号（模板占位符）"),
+)
+_JUNK_PATTERNS = (
+    (re.compile(r"[:;]\s"), "后面跟空格的冒号或分号（像是没删掉的栏目名或分隔符）"),
+    (re.compile(r"\\[*?\[\]_]"), "Markdown 转义（如 \\*，原样写 * 即可）"),
+    (re.compile(r"[\x00-\x1f\x7f]"), "换行或控制字符"),
+)
+
+
+def _reject_junk(s):
+    for ch, why in _JUNK_CHARS:
+        if ch in s:
+            raise ValueError("写界 %r 里有不像路径的字符 %r：%s" % (s, ch, why))
+    for rx, why in _JUNK_PATTERNS:
+        m = rx.search(s)
+        if m:
+            raise ValueError("写界 %r 里有 %r：%s" % (s, m.group(0), why))
+    if len(s) > 1 and s[0] == s[-1] == "'":
+        raise ValueError("写界 %r 带着引号：去掉引号" % s)
+    if s.count("{") != s.count("}") or re.search(r"\{[^{}]*,[^{}]*\}", s):
+        raise ValueError("写界 %r 里有花括号展开写法（如 {a,b}，或被逗号拆开后剩下的半边）：脚本不展开花括号，逐条列出" % s)
+
+
+def norm_path(raw, strict=False):
+    """Normalize a write scope (file, directory or pattern) to a repo-relative path.
+
+    A trailing "/" (a directory) is kept. Rejects absolute paths, `~`, `..` and empty input. strict=True is for
+    scopes typed or pasted in this run (CLI lists, plan JSON); it also rejects text that is clearly not a path —
+    card-copy leftovers, `**` glued to other characters, unexpanded braces — instead of storing it as a scope
+    that protects nothing. Entries already in the table are read with strict=False so old tables keep working.
+    """
     if not isinstance(raw, str):
-        raise ValueError("path must be string")
-    s = raw.strip().replace("\\", "/")
+        raise ValueError("路径必须是字符串: %r" % (raw,))
+    s = raw.strip()
     if not s:
-        raise ValueError("empty path")
-    if s.startswith("/") or re.match(r"^[A-Za-z]:/", s):
-        raise ValueError("must be repo-relative path: %s" % raw)
+        raise ValueError("空路径")
+    if strict:
+        _reject_junk(s)
+    s = s.replace("\\", "/")
+    if s.startswith("/") or re.match(r"^[A-Za-z]:/", s) or s == "~" or s.startswith("~/"):
+        raise ValueError("必须是仓库内的相对路径: %s" % raw)
     trailing_slash = s.endswith("/")
-    while s.startswith("./"):
-        s = s[2:]
-    s = re.sub(r"/+", "/", s).rstrip("/")
-    if not s or s == ".":
-        raise ValueError("invalid path: %s" % raw)
-    parts = s.split("/")
-    if any(p == ".." for p in parts):
-        raise ValueError("path traversal not allowed: %s" % raw)
-    return s + ("/" if trailing_slash else "")
+    parts = [p for p in s.split("/") if p not in ("", ".")]
+    if not parts:
+        raise ValueError("非法路径: %s" % raw)
+    if ".." in parts:
+        raise ValueError("不允许 ..（路径要在仓库内）: %s" % raw)
+    if strict:
+        glued = [p for p in parts if "**" in p and p != "**"]
+        if glued:
+            raise ValueError("写界 %r 里的 ** 没有单独成段（%s）：跨目录写成 a/**/b、a/**，一层之内用 *；"
+                             "多个写界用英文逗号分隔" % (raw, glued[0]))
+    return "/".join(parts) + ("/" if trailing_slash else "")
 
 
-def norm_list(items):
+def norm_file(raw):
+    """A changed file's name as git (or a caller's file list) gives it, kept exactly: no whitespace trimming and
+    no backslash rewriting, because those are legal characters in a git path. Only `.` and empty segments — which
+    a path from git never has — are dropped; absolute paths and `..` are rejected."""
+    if not isinstance(raw, str) or raw == "":
+        raise ValueError("空文件名")
+    if raw.startswith("/"):
+        raise ValueError("必须是仓库内的相对路径: %r" % raw)
+    parts = [p for p in raw.split("/") if p not in ("", ".")]
+    if not parts:
+        raise ValueError("非法文件名: %r" % raw)
+    if ".." in parts:
+        raise ValueError("不允许 ..: %r" % raw)
+    return "/".join(parts)
+
+
+def norm_list(items, strict=False):
     out = []
     seen = set()
     for item in items or []:
-        p = norm_path(item)
+        p = norm_path(item, strict=strict)
         if p not in seen:
             seen.add(p)
             out.append(p)
+    return out
+
+
+def union(*lists):
+    out = []
+    for lst in lists:
+        for x in lst or []:
+            if x not in out:
+                out.append(x)
     return out
 
 
@@ -116,194 +227,303 @@ def has_wild(p):
     return any(c in WILD_CHARS for c in p)
 
 
-def _as_glob(pat):
-    p = norm_path(pat)
-    if p.endswith("/"):
-        return p + "**"
-    return p
+# ---------- case ----------
+_FOLD = False
 
 
-def _seg_to_regex(seg):
-    i = 0
-    n = len(seg)
+def case_insensitive_at(path):
+    """True when the volume holding `path` treats names that differ only in case as one entry.
+
+    Read-only probe: walk up from `path` to the first existing entry whose name has cased letters and stat it
+    under the case-swapped name; same inode means case-insensitive, no such entry (or a different file) means
+    case-sensitive. HQ_FED_CASE=insensitive|sensitive overrides the probe (tests, odd mounts). With nothing to
+    probe, assume insensitive: that side reports more overlaps, never fewer.
+    """
+    env = os.environ.get("HQ_FED_CASE", "").strip().lower()
+    if env in ("insensitive", "sensitive"):
+        return env == "insensitive"
+    p = os.path.abspath(path or ".")
+    while True:
+        parent, name = os.path.split(p)
+        if name and name.swapcase() != name:
+            try:
+                st = os.lstat(p)
+            except OSError:
+                st = None
+            if st is not None:
+                try:
+                    return os.path.samestat(st, os.lstat(os.path.join(parent, name.swapcase())))
+                except FileNotFoundError:
+                    return False
+                except OSError:
+                    pass
+        if not parent or parent == p:
+            return True
+        p = parent
+
+
+def _fold_on(fold):
+    return _FOLD if fold is None else fold
+
+
+# ---------- matching ----------
+# A plain path (no * or ?) may name a file or a directory. Its last name decides how it is read: one with a file
+# extension (BOARD.md, .env.local, index.ts) is that file; any other (apps/api, migrations, .hq, Makefile, v1.2) is
+# that file or everything under that directory. A trailing "/" always means a directory (a directory whose name has
+# a dot, such as packages/chart.js/, needs it). When git reports a file under a path that reads as a file, that path
+# was a directory after all: the audit then counts it as one for HQ-exclusive files (protect more), but not for the
+# session's own write scope (permit less), so the mistake is reported rather than passed.
+_FILE_NAME_RE = re.compile(r"\A.*[^.]\.[a-z0-9]*[a-z][a-z0-9]*\Z", re.I | re.S)
+
+
+def looks_like_file(name):
+    return _FILE_NAME_RE.match(name) is not None
+
+
+@functools.lru_cache(maxsize=None)
+def _tokens(pattern, fold, broad=False):
+    """Segment tokens of a write scope. A trailing "**" token stands for "the entry itself or anything under it":
+    added for a directory (trailing "/") and for a plain path (no * or ? anywhere) that does not read as a file
+    name, or for any plain path when broad=True. A pattern matches only the paths it spells out. Consecutive "**"
+    collapse into one."""
+    s = norm_path(pattern)
+    if fold:
+        s = s.lower()
+    segs = s.rstrip("/").split("/")
+    if s.endswith("/") or (not has_wild(s) and (broad or not looks_like_file(segs[-1]))):
+        segs.append("**")
     out = []
-    while i < n:
-        c = seg[i]
-        if c == "*":
-            out.append("[^/]*")
-        elif c == "?":
-            out.append("[^/]")
-        elif c == "[":
-            j = i + 1
-            if j < n and seg[j] in ("!", "^"):
-                j += 1
-            if j < n and seg[j] == "]":
-                j += 1
-            while j < n and seg[j] != "]":
-                j += 1
-            if j < n:
-                cls = seg[i + 1 : j]
-                if cls.startswith("!"):
-                    cls = "^" + cls[1:]
-                out.append("[" + cls + "]")
-                i = j
+    for t in segs:
+        if not (t == "**" and out and out[-1] == "**"):
+            out.append(t)
+    return tuple(out)
+
+
+def _seg_regex(seg):
+    return "".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in seg)
+
+
+@functools.lru_cache(maxsize=None)
+def _compiled(tokens):
+    rx, sep = "", False
+    for k, t in enumerate(tokens):
+        if t == "**":
+            if k == len(tokens) - 1:
+                rx += "(?:/.*)?" if sep else ".*"
             else:
-                out.append(re.escape(c))
+                rx += "(?:/[^/]+)*" if sep else "(?:[^/]+/)*"
         else:
-            out.append(re.escape(c))
-        i += 1
-    return "".join(out)
+            rx += ("/" if sep else "") + _seg_regex(t)
+            sep = True
+    return re.compile(r"\A" + rx + r"\Z", re.S)
 
 
-def compile_glob(pat):
-    g = _as_glob(pat)
-    segs = g.split("/")
-    parts = []
-    for idx, seg in enumerate(segs):
-        last = idx == len(segs) - 1
-        if seg == "**":
-            if not parts and last:
-                parts.append(".*")
-            elif last:
-                parts.append("(?:/.*)?")
-            elif not parts:
-                parts.append("(?:.+/)?")
-            else:
-                parts.append("(?:/.*)?/")
-        else:
-            r = _seg_to_regex(seg)
-            if not parts:
-                parts.append(r)
-            elif parts[-1].endswith("/"):
-                parts.append(r)
-            else:
-                parts.append("/" + r)
-    return re.compile("^" + "".join(parts) + "$")
+def compile_glob(pat, fold=False, broad=False):
+    """Regex for the files a write scope covers, built segment by segment (`**/x`, `a/**/**/b`, `dir/**/`)."""
+    return _compiled(_tokens(pat, fold, broad))
 
 
-def matches_file(pattern, filepath):
-    fp = norm_path(filepath).rstrip("/")
-    g = _as_glob(pattern)
-    if not has_wild(g):
-        return fp == g
-    return compile_glob(g).match(fp) is not None
+def matches_file(pattern, filepath, fold=None, broad=False):
+    """Does write scope `pattern` cover the file `filepath` (a name as git reports it)?
+    broad=True also reads a plain path that looks like a file name as a possible directory (HQ-exclusive files)."""
+    fold = _fold_on(fold)
+    toks = _tokens(pattern, fold, broad)
+    fp = norm_file(filepath)
+    if fold:
+        fp = fp.lower()
+    if len(toks) > 1 and toks[-1] == "**" and not any(has_wild(t) for t in toks[:-1]):
+        lit = "/".join(toks[:-1])  # a plain path: compare literally — this file, or anything under this directory
+        return fp == lit or fp.startswith(lit + "/")
+    return _compiled(toks).match(fp) is not None
 
 
-def _seg_can_overlap(s1, s2):
-    if s1 == s2 or s1 in ("*", "**") or s2 in ("*", "**"):
-        return True
-    if not has_wild(s1) and not has_wild(s2):
-        return s1 == s2
-    if not has_wild(s1):
-        return re.compile("^" + _seg_to_regex(s2) + "$").match(s1) is not None
-    if not has_wild(s2):
-        return re.compile("^" + _seg_to_regex(s1) + "$").match(s2) is not None
-    # Both contain wildcards: compare literal prefix before first wild and literal suffix after last wild
-    if "?" not in s1 and "[" not in s1 and "?" not in s2 and "[" not in s2:
-        p1, _, t1 = s1.partition("*")
-        p2, _, t2 = s2.partition("*")
-        if p1 and p2 and not (p1.startswith(p2) or p2.startswith(p1)):
-            return False
-        suf1 = s1.rsplit("*", 1)[-1]
-        suf2 = s2.rsplit("*", 1)[-1]
-        if suf1 and suf2 and not (suf1.endswith(suf2) or suf2.endswith(suf1)):
-            return False
-    return True
+@functools.lru_cache(maxsize=None)
+def _seg_witness(p, q):
+    """A segment name matched by both one-segment globs p and q (only * and ? are special), or None."""
+    memo = {}
+
+    def go(i, j):
+        if (i, j) in memo:
+            return memo[(i, j)]
+        res = None
+        if i == len(p) and j == len(q):
+            res = ""
+        elif i < len(p) and p[i] == "*":
+            res = go(i + 1, j)
+            if res is None and j < len(q):
+                r = go(i, j + 1)
+                if r is not None:
+                    res = ("" if q[j] == "*" else "x" if q[j] == "?" else q[j]) + r
+        elif j < len(q) and q[j] == "*":
+            res = go(i, j + 1)
+            if res is None and i < len(p):
+                r = go(i + 1, j)
+                if r is not None:
+                    res = ("x" if p[i] == "?" else p[i]) + r
+        elif i < len(p) and j < len(q):
+            a, b = p[i], q[j]
+            if a == "?" or b == "?" or a == b:
+                r = go(i + 1, j + 1)
+                if r is not None:
+                    res = ("x" if a == b == "?" else b if a == "?" else a) + r
+        memo[(i, j)] = res
+        return res
+
+    w = go(0, 0)
+    return "x" if w == "" else w  # only all-* patterns meet at the empty name; any name will do
 
 
-def _static_prefix(segs):
-    out = []
-    for s in segs:
-        if has_wild(s):
-            break
-        out.append(s)
-    return out
+@functools.lru_cache(maxsize=None)
+def _path_witness(a, b):
+    """A path covered by both token sequences, or None. Exact: `**` is any number of whole segments."""
+    memo = {}
+
+    def go(i, j):
+        if (i, j) in memo:
+            return memo[(i, j)]
+        res = None
+        if i == len(a) and j == len(b):
+            res = []
+        elif i < len(a) and a[i] == "**":
+            res = go(i + 1, j)
+            if res is None and j < len(b):
+                r = go(i, j + 1)
+                if r is not None:
+                    res = r if b[j] == "**" else [_seg_witness(b[j], "*")] + r
+        elif j < len(b) and b[j] == "**":
+            res = go(i, j + 1)
+            if res is None and i < len(a):
+                r = go(i + 1, j)
+                if r is not None:
+                    res = [_seg_witness(a[i], "*")] + r
+        elif i < len(a) and j < len(b):
+            w = _seg_witness(a[i], b[j])
+            if w is not None:
+                r = go(i + 1, j + 1)
+                if r is not None:
+                    res = [w] + r
+        memo[(i, j)] = res
+        return res
+
+    segs = go(0, 0)
+    if segs is None:
+        return None
+    return "/".join(segs) if segs else "x"
 
 
-def patterns_overlap(pat1, pat2):
-    """Conservative overlap test between two normalized repo-relative paths/globs."""
-    g1 = _as_glob(pat1)
-    g2 = _as_glob(pat2)
-    if g1 == g2:
-        return True
-    w1, w2 = has_wild(g1), has_wild(g2)
-    if not w1 and not w2:
-        return g1 == g2
-    if not w1:
-        return matches_file(g2, g1)
-    if not w2:
-        return matches_file(g1, g2)
+def overlap_example(pat1, pat2, fold=None):
+    """A concrete path both write scopes cover, or None when no file can be in both."""
+    fold = _fold_on(fold)
+    return _path_witness(_tokens(pat1, fold), _tokens(pat2, fold))
 
-    s1 = g1.split("/")
-    s2 = g2.split("/")
-    sp1 = _static_prefix(s1)
-    sp2 = _static_prefix(s2)
-    for a, b in zip(sp1, sp2):
-        if a != b:
-            return False
 
-    has_ds1 = "**" in s1
-    has_ds2 = "**" in s2
-    if not has_ds1 and not has_ds2:
-        if len(s1) != len(s2):
-            return False
-        return all(_seg_can_overlap(a, b) for a, b in zip(s1, s2))
-
-    # At least one side has **; if neither ends with **, their filename segments must be compatible
-    if s1[-1] != "**" and s2[-1] != "**":
-        if not _seg_can_overlap(s1[-1], s2[-1]):
-            return False
-    # If one has no **, its static prefix / depth must still be reachable by the other
-    if not has_ds1:
-        # s1 has fixed depth; check if s2's static prefix exceeds s1 length
-        if len(sp2) > len(s1):
-            return False
-    if not has_ds2:
-        if len(sp1) > len(s2):
-            return False
-    return True
+def patterns_overlap(pat1, pat2, fold=None):
+    """Exact overlap test between two write scopes (files, directories, patterns)."""
+    return overlap_example(pat1, pat2, fold) is not None
 
 
 # ---------- lock store I/O ----------
 
-def empty_state(hq_exclusive=None, convergent=None):
+def _with_handoff(hq_ex, handoff):
+    """The handoff file is always HQ-exclusive, whatever list the table was initialised with."""
+    return union(hq_ex, [handoff])
+
+
+def empty_state(hq_exclusive=None, convergent=None, handoff=None):
+    handoff = handoff or DEFAULT_HANDOFF_FILE
     return {
         "version": 1,
-        "hq_exclusive_files": norm_list(hq_exclusive if hq_exclusive is not None else DEFAULT_HQ_EXCLUSIVE),
+        "hq_exclusive_files": _with_handoff(
+            norm_list(hq_exclusive if hq_exclusive is not None else DEFAULT_HQ_EXCLUSIVE), handoff),
         "convergent_files": norm_list(convergent or []),
+        "handoff_file": handoff,
         "locks": {},
         "pending": {},
         "history": [],
     }
 
 
-def load_state(path, allow_missing=True):
-    if not path or not os.path.exists(path):
-        if allow_missing:
-            return empty_state()
-        die("锁表文件不存在: %s" % path, 2)
+def _missing_table(path):
+    return ("锁表不存在：%s（当前目录 %s）。路径写错了，或者 shell 不在 HQ 的仓库根目录？只有 init 会建表：新项目先运行 "
+            "federated-locks.py init --file <锁表>" % (os.path.abspath(path), os.getcwd()))
+
+
+def require_table(path):
+    if not path or not os.path.isfile(path):
+        die(_missing_table(path or ""), 2)
+
+
+def _bad_table(path, what):
+    die("锁表 %s 格式不对：%s。锁表没有改动；手工改正，或确认没有在跑的外部会话后 init --force 重建（会清空活跃锁和预留）"
+        % (os.path.abspath(path), what), 2)
+
+
+_TYPE_NAMES = {dict: "对象", list: "数组", str: "字符串"}
+
+
+def _str_list(v):
+    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
+def _check_record(path, kind, rid, rec, check_paths):
+    if not isinstance(rec, dict):
+        _bad_table(path, "%s.%s 必须是对象，实际是 %s" % (kind, rid, type(rec).__name__))
+    for key in ("writes", "convergent", "tasks", "hq_exclusive_extra", "convergent_extra"):
+        if rec.get(key) is not None and not _str_list(rec[key]):
+            _bad_table(path, "%s.%s.%s 必须是字符串数组" % (kind, rid, key))
+    if check_paths:
+        _record_paths(kind, rid, rec, "writes")
+        _record_paths(kind, rid, rec, "convergent")
+
+
+def _record_paths(kind, rid, rec, key):
+    """A stored record's path list (read leniently); a path that cannot be read stops the run with a way out."""
+    try:
+        return norm_list(rec.get(key) or [])
+    except ValueError as e:
+        what = "活跃锁" if kind == "locks" else "预留"
+        die("锁表里%s %s 的 %s 有非法路径（%s）：先 unlock --id %s 释放它，再按正确的写界重新登记" % (what, rid, key, e, rid), 2)
+
+
+def load_state(path, check_paths=True):
+    """Read the table. A missing table, unreadable JSON or a value of the wrong type stops the run with exit 2
+    before anything is written, so a typo in the path or a hand-edited table is never replaced by an empty one.
+    check_paths=False (unlock, init) still reads a table whose records hold unusable paths, so they can be fixed."""
+    require_table(path)
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError) as e:
-        die("读不了锁表 %s: %s" % (path, e), 2)
+        die("读不了锁表 %s: %s。锁表没有改动" % (os.path.abspath(path), e), 2)
     if not isinstance(data, dict):
-        die("锁表格式错误（必须是 JSON 对象）: %s" % path, 2)
+        _bad_table(path, "顶层必须是 JSON 对象，实际是 %s" % type(data).__name__)
+    for key, typ in (("locks", dict), ("pending", dict), ("history", list),
+                     ("hq_exclusive_files", list), ("convergent_files", list), ("handoff_file", str)):
+        if key in data and not isinstance(data[key], typ):
+            _bad_table(path, "%s 必须是%s，实际是 %s" % (key, _TYPE_NAMES[typ],
+                                                       "null" if data[key] is None else type(data[key]).__name__))
+    for key in ("hq_exclusive_files", "convergent_files"):
+        if key in data and not _str_list(data[key]):
+            _bad_table(path, "%s 必须是字符串数组" % key)
+    locks, pending = data.get("locks", {}), data.get("pending", {})
+    for kind, recs in (("locks", locks), ("pending", pending)):
+        for rid, rec in recs.items():
+            _check_record(path, kind, rid, rec, check_paths)
+    handoff = data.get("handoff_file") or DEFAULT_HANDOFF_FILE
     try:
-        hq_ex = norm_list(data.get("hq_exclusive_files") if data.get("hq_exclusive_files") is not None else DEFAULT_HQ_EXCLUSIVE)
-        conv = norm_list(data.get("convergent_files") or [])
+        handoff = norm_path(handoff)
+        hq_ex = norm_list(data["hq_exclusive_files"] if "hq_exclusive_files" in data else DEFAULT_HQ_EXCLUSIVE)
+        conv = norm_list(data.get("convergent_files", []))
     except ValueError as e:
-        die("锁表路径非法: %s" % e, 2)
-    locks = data.get("locks") if isinstance(data.get("locks"), dict) else {}
-    pending = data.get("pending") if isinstance(data.get("pending"), dict) else {}
-    hist = data.get("history") if isinstance(data.get("history"), list) else []
+        _bad_table(path, "路径非法：%s" % e)
     return {
         "version": data.get("version", 1),
-        "hq_exclusive_files": hq_ex,
+        "hq_exclusive_files": _with_handoff(hq_ex, handoff),
         "convergent_files": conv,
+        "handoff_file": handoff,
         "locks": locks,
         "pending": pending,
-        "history": hist,
+        "history": data.get("history", []),
     }
 
 
@@ -325,7 +545,44 @@ def save_state(path, state):
         die("写不了锁表 %s: %s" % (path, e), 2)
 
 
+@contextlib.contextmanager
+def table_lock(path):
+    """Hold an exclusive lock for one read-check-write of the table.
+
+    The table is replaced atomically (os.replace), so the lock sits on a side file `<table>.lock` that is never
+    replaced or removed. Without fcntl (Windows), or on a file system that refuses flock, the transaction runs
+    unlocked after a warning, as it did before locking existed.
+    """
+    if fcntl is None:
+        print("federated-locks: 这个平台没有 fcntl 文件锁，锁表的读-校验-写不互斥：同一时刻只让一个进程写锁表",
+              file=sys.stderr)
+        yield
+        return
+    lp = os.path.abspath(path) + ".lock"
+    try:
+        fd = os.open(lp, os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError as e:
+        die("建不了锁表的锁文件 %s: %s" % (lp, e), 2)
+    try:
+        deadline = time.monotonic() + LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as e:
+                if e.errno not in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES):
+                    print("federated-locks: 锁不住 %s（%s），这次读-校验-写不互斥" % (lp, e), file=sys.stderr)
+                    break
+                if time.monotonic() > deadline:
+                    die("锁表 %s 被另一个进程占着超过 %d 秒：看看有没有卡住的 federated-locks.py 进程" % (path, LOCK_WAIT_S), 2)
+                time.sleep(0.02)
+        yield
+    finally:
+        os.close(fd)  # closing the descriptor releases the lock
+
+
 def load_plan(plan_arg):
+    """(batches, plan-level hq_exclusive_files, plan-level convergent_files), lists checked strictly."""
     try:
         if plan_arg == "-":
             raw = json.load(sys.stdin)
@@ -335,21 +592,39 @@ def load_plan(plan_arg):
     except (OSError, ValueError) as e:
         die("读不了计划 JSON %s: %s" % (plan_arg, e), 2)
     if isinstance(raw, list):
-        return raw, None, None
-    if isinstance(raw, dict) and isinstance(raw.get("batches"), list):
-        return raw["batches"], raw.get("hq_exclusive_files"), raw.get("convergent_files")
-    die("计划 JSON 必须是批次数组或包含 batches 数组的对象", 2)
+        return raw, [], []
+    if not (isinstance(raw, dict) and isinstance(raw.get("batches"), list)):
+        die("计划 JSON 必须是批次数组或包含 batches 数组的对象", 2)
+    extra = []
+    for key in ("hq_exclusive_files", "convergent_files"):
+        v = raw.get(key)
+        if v is not None and not _str_list(v):
+            die("计划的 %s 必须是字符串数组（如 [\"BOARD.md\"]），实际是 %s" % (key, type(v).__name__), 2)
+        try:
+            extra.append(norm_list(v or [], strict=True))
+        except ValueError as e:
+            die("计划的 %s 路径非法: %s" % (key, e), 2)
+    return raw["batches"], extra[0], extra[1]
 
 
-def normalize_batch(b):
+def normalize_batch(b, strict=True):
     if not isinstance(b, dict):
         die("批次项必须是 JSON 对象", 2)
     bid = str(b.get("id") or "").strip()
     if not bid or not VALID_ID_RE.match(bid):
         die("非法会话/批次 ID: %r" % (b.get("id"),), 2)
+    for key in ("writes", "convergent", "tasks"):
+        v = b.get(key)
+        if v is None:
+            continue
+        if not isinstance(v, list) or (key != "tasks" and not _str_list(v)) \
+                or any(isinstance(x, (dict, list)) for x in v):
+            die("批次 %s 的 %s 必须是%s数组（如 [\"%s\"]），实际是 %s" % (
+                bid, key, "" if key == "tasks" else "字符串", "T-101" if key == "tasks" else "apps/api/**",
+                json.dumps(v, ensure_ascii=False)[:80]), 2)
     try:
-        writes = norm_list(b.get("writes") or [])
-        conv = norm_list(b.get("convergent") or [])
+        writes = norm_list(b.get("writes") or [], strict=strict)
+        conv = norm_list(b.get("convergent") or [], strict=strict)
     except ValueError as e:
         die("批次 %s 路径非法: %s" % (bid, e), 2)
     if not writes and not conv:
@@ -390,10 +665,7 @@ def normalize_meta(b, bid):
         meta["effort"] = effort
     est = b.get("est_min")
     if est not in (None, ""):
-        try:
-            est_v = float(est)
-        except (TypeError, ValueError):
-            die("批次 %s 的 est_min 非法: %r" % (bid, est), 2)
+        est_v = finite_number(est, "批次 %s 的 est_min" % bid)
         if est_v <= 0:
             die("批次 %s 的 est_min 必须为正数" % bid, 2)
         meta["est_min"] = int(est_v) if est_v == int(est_v) else est_v
@@ -430,21 +702,66 @@ def purge_expired(state):
             "branch": rec.get("branch"),
             "tasks": rec.get("tasks") or [],
             "reserved_at": rec.get("reserved_at"),
+            "expires_at": rec.get("expires_at"),
             "released_at": ts,
             "reason": "expired",
         })
     return sorted(expired)
 
 
+def effective_lists(state, extra_hq_ex=(), extra_conv=()):
+    """HQ-exclusive files and the convergent registry in force: the table's own lists, plus the lists a plan carried
+    into a reservation (kept with that reservation and with the lock it becomes, until it is released), plus extras."""
+    hq_ex, conv = list(state["hq_exclusive_files"]), list(state["convergent_files"])
+    live, _expired = split_pending(state)
+    for kind, recs in (("locks", state.get("locks") or {}), ("pending", live)):
+        for rid, rec in recs.items():
+            hq_ex += _record_paths(kind, rid, rec, "hq_exclusive_extra")
+            conv += _record_paths(kind, rid, rec, "convergent_extra")
+    return union(hq_ex, extra_hq_ex), union(conv, extra_conv)
+
+
+def whereabouts(state, sid, file_path):
+    """For an id that is not an active lock: (state, hint) — reserved, expired, released, or never seen."""
+    pend = (state.get("pending") or {}).get(sid)
+    if isinstance(pend, dict):
+        exp = parse_ts(pend.get("expires_at"))
+        if exp is None or exp > now_dt():
+            return "pending", ("%s 还只是预留（包 %s，预留到 %s），没有转成活跃锁：用户贴回它的开工报备后先运行 "
+                               "lock --file <锁表> --id %s（写界从预留继承），再审计或释放；不开工就 unlock --id %s --reason cancel"
+                               % (sid, pend.get("pack_id") or "-", pend.get("expires_at") or "-", sid, sid))
+        return "expired", _expired_hint(sid, pend.get("expires_at"))
+    for h in reversed(state.get("history") or []):
+        if isinstance(h, dict) and h.get("id") == sid:
+            if h.get("reason") == "expired":
+                return "expired", _expired_hint(sid, h.get("expires_at") or h.get("released_at"))
+            return "released", ("%s 已在 %s 释放（原因 %s），不用再释放；审计要在释放之前做。要补审，按它原来的写界重新 "
+                                "lock 后用 audit --files 列出改动文件" % (sid, h.get("released_at") or "-", h.get("reason") or "-"))
+    return "unknown", ("锁表 %s 里没有 %s（活跃锁、预留、历史里都没有）：核对会话 ID，以及 --file 是不是 HQ 在用的那张锁表"
+                       "（当前目录 %s）" % (os.path.abspath(file_path), sid, os.getcwd()))
+
+
+def _expired_hint(sid, when):
+    return ("%s 的预留已在 %s 过期，不再占用写界，其间别的会话可能已经锁了同一片：按开工报备里的写界重新 "
+            "lock --id %s --writes <写界> [--convergent <收敛文件>]，会重新检查冲突" % (sid, when or "-", sid))
+
+
+def lock_not_found(state, sid, file_path):
+    where, hint = whereabouts(state, sid, file_path)
+    print(json.dumps({"ok": False, "error": "lock_not_found", "id": sid, "state": where, "hint": hint},
+                     ensure_ascii=False, indent=2))
+    return 1
+
+
 # ---------- core validation ----------
 
-def validate_batches(state, batches, extra_hq_ex=None, extra_conv=None, claim_ids=()):
-    """claim_ids: pending reservation ids that this call is converting (lock of the same id)."""
-    hq_ex = norm_list(state["hq_exclusive_files"] + (extra_hq_ex or []))
-    conv_reg = norm_list(state["convergent_files"] + (extra_conv or []))
+def validate_batches(state, batches, extra_hq_ex=None, extra_conv=None, claim_ids=(), strict=True):
+    """claim_ids: pending reservation ids that this call is converting (lock of the same id).
+    strict: check the batches' paths as new input (lock passes False for scopes it already checked or inherited)."""
+    hq_ex, conv_reg = effective_lists(state, extra_hq_ex or [], extra_conv or [])
     conflicts = []
 
-    normed = [normalize_batch(b) for b in batches]
+    normed = [normalize_batch(b, strict=strict) for b in batches]
     active_locks = state.get("locks") or {}
     live_pending, _expired = split_pending(state)
     live_pending = {k: v for k, v in live_pending.items() if k not in set(claim_ids)}
@@ -488,19 +805,11 @@ def validate_batches(state, batches, extra_hq_ex=None, extra_conv=None, claim_id
     # Build combined list of (owner_id, source, writes, convergent) for pairwise & convergent uniqueness checks
     entries = []
     for lid, lrec in active_locks.items():
-        entries.append((
-            lid,
-            "active",
-            norm_list(lrec.get("writes") or []),
-            norm_list(lrec.get("convergent") or []),
-        ))
+        entries.append((lid, "active", _record_paths("locks", lid, lrec, "writes"),
+                        _record_paths("locks", lid, lrec, "convergent")))
     for pid, prec in live_pending.items():
-        entries.append((
-            pid,
-            "pending",
-            norm_list(prec.get("writes") or []),
-            norm_list(prec.get("convergent") or []),
-        ))
+        entries.append((pid, "pending", _record_paths("pending", pid, prec, "writes"),
+                        _record_paths("pending", pid, prec, "convergent")))
     for b in normed:
         entries.append((b["id"], "planned", b["writes"], b["convergent"]))
 
@@ -548,30 +857,39 @@ def validate_batches(state, batches, extra_hq_ex=None, extra_conv=None, claim_id
 # ---------- subcommands ----------
 
 def cmd_init(args):
-    ex = parse_csv(args.hq_exclusive) if args.hq_exclusive is not None else None
-    cv = parse_csv(args.convergent) if args.convergent is not None else None
-    if os.path.exists(args.file) and not args.force:
-        st = load_state(args.file, allow_missing=False)
-        try:
+    try:
+        ex = norm_list(parse_csv(args.hq_exclusive), strict=True) if args.hq_exclusive is not None else None
+        cv = norm_list(parse_csv(args.convergent), strict=True) if args.convergent is not None else None
+        handoff = norm_path(args.handoff_file, strict=True) if args.handoff_file else None
+    except ValueError as e:
+        die("路径非法: %s" % e, 2)
+    if handoff and (handoff.endswith("/") or has_wild(handoff)):
+        die("--handoff-file 要写交接文件本身的路径（PLAYBOOK federated.handoff_file），不是目录或通配: %s" % handoff, 2)
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(args.file)), exist_ok=True)
+    except OSError as e:
+        die("建不了锁表所在的目录: %s" % e, 2)
+    with table_lock(args.file):
+        if os.path.exists(args.file) and not args.force:
+            st = load_state(args.file, check_paths=False)
             if ex is not None:
-                st["hq_exclusive_files"] = norm_list(ex)
+                st["hq_exclusive_files"] = ex
             if cv is not None:
-                st["convergent_files"] = norm_list(cv)
-        except ValueError as e:
-            die("路径非法: %s" % e, 2)
-    else:
-        try:
-            st = empty_state(ex, cv)
-        except ValueError as e:
-            die("路径非法: %s" % e, 2)
-    save_state(args.file, st)
+                st["convergent_files"] = cv
+            if handoff:
+                st["handoff_file"] = handoff
+            st["hq_exclusive_files"] = _with_handoff(st["hq_exclusive_files"], st["handoff_file"])
+        else:
+            st = empty_state(ex, cv, handoff)
+        save_state(args.file, st)
     print(json.dumps({"ok": True, "file": args.file, "state": st}, ensure_ascii=False, indent=2))
     return 0
 
 
 def cmd_check_plan(args):
-    st = load_state(args.file, allow_missing=True)
+    require_table(args.file)
     batches, ex, cv = load_plan(args.plan)
+    st = load_state(args.file)
     normed, conflicts = validate_batches(st, batches, ex, cv)
     out = {"ok": not conflicts, "conflicts": conflicts, "batches": normed}
     _live, expired = split_pending(st)
@@ -582,48 +900,83 @@ def cmd_check_plan(args):
 
 
 def cmd_lock(args):
-    st = load_state(args.file, allow_missing=True)
-    purged = purge_expired(st)
-    pend = (st.get("pending") or {}).get(args.id)
-    batch = {
-        "id": args.id,
-        "writes": parse_csv(args.writes),
-        "convergent": parse_csv(args.convergent),
-        "tasks": parse_csv(args.tasks),
-        "branch": args.branch,
-        "note": args.note or "",
-        "model": args.model or "",
-        "effort": args.effort or "",
-        "executor": args.executor or "",
-    }
-    if pend:
-        # Converting a reservation: anything the card left out is inherited from the pack.
-        if not batch["writes"] and not batch["convergent"]:
-            batch["writes"] = pend.get("writes") or []
-            batch["convergent"] = pend.get("convergent") or []
-        if not batch["tasks"]:
-            batch["tasks"] = pend.get("tasks") or []
-        if args.branch is None:
-            batch["branch"] = pend.get("branch") or "main"
-        for k in ("title", "tier", "model", "effort", "est_min", "executor", "pack_id"):
-            if not batch.get(k) and pend.get(k) not in (None, ""):
-                batch[k] = pend[k]
-        if not batch["note"]:
-            batch["note"] = pend.get("note") or ""
-    if batch["branch"] is None:
-        batch["branch"] = "main"
-    normed, conflicts = validate_batches(st, [batch], claim_ids=(args.id,) if pend else ())
-    if conflicts:
-        print(json.dumps({"ok": False, "conflicts": conflicts}, ensure_ascii=False, indent=2))
-        return 1
-    rec = dict(normed[0])
-    rec["locked_at"] = now_utc()
-    if pend:
-        rec["reserved_at"] = pend.get("reserved_at")
-        st["pending"].pop(args.id, None)
-    st["locks"][rec["id"]] = rec
-    save_state(args.file, st)
+    require_table(args.file)
+    with table_lock(args.file):
+        st = load_state(args.file)
+        purged = purge_expired(st)
+        pend = st["pending"].get(args.id)
+        try:
+            card_w = norm_list(parse_csv(args.writes), strict=True)
+            card_c = norm_list(parse_csv(args.convergent), strict=True)
+        except ValueError as e:
+            die("开工报备的写界不能用：%s%s" % (e, (
+                "。%s 有预留：不带 --writes/--convergent 运行 lock --id %s，就按预留里的写界转成活跃锁"
+                % (args.id, args.id)) if pend else ""), 2)
+        batch = {
+            "id": args.id,
+            "writes": card_w,
+            "convergent": card_c,
+            "tasks": parse_csv(args.tasks),
+            "branch": args.branch,
+            "note": args.note or "",
+            "model": args.model or "",
+            "effort": args.effort or "",
+            "executor": args.executor or "",
+        }
+        scope_diff = None
+        if pend:
+            # Converting a reservation keeps everything it reserved: the card can add to the scope, never shrink it
+            # (a card copied by hand loses `**`, drops the convergent column). Releasing part needs an explicit unlock.
+            p_w = _record_paths("pending", args.id, pend, "writes")
+            p_c = _record_paths("pending", args.id, pend, "convergent")
+            batch["writes"], batch["convergent"] = union(p_w, card_w), union(p_c, card_c)
+            if card_w or card_c:
+                kept = [x for x in p_w if x not in card_w] + [x for x in p_c if x not in card_c]
+                added = [x for x in card_w if x not in p_w] + [x for x in card_c if x not in p_c]
+                if kept or added:
+                    scope_diff = {"kept_from_reservation": kept, "added_by_card": added}
+            if not batch["tasks"]:
+                batch["tasks"] = pend.get("tasks") or []
+            if args.branch is None:
+                batch["branch"] = pend.get("branch") or "main"
+            for k in ("title", "tier", "model", "effort", "est_min", "executor", "pack_id"):
+                if not batch.get(k) and pend.get(k) not in (None, ""):
+                    batch[k] = pend[k]
+            if not batch["note"]:
+                batch["note"] = pend.get("note") or ""
+        elif not card_w and not card_c:
+            if args.id in st["locks"]:
+                print(json.dumps({"ok": False, "conflicts": [{
+                    "type": "duplicate_id", "id": args.id,
+                    "detail": "已经是活跃锁（同一张开工报备贴了两次？），不用再 lock"}]}, ensure_ascii=False, indent=2))
+                return 1
+            where, hint = whereabouts(st, args.id, args.file)
+            if where == "expired":
+                die(hint, 2)
+            if where == "released":
+                h = next(x for x in reversed(st["history"]) if isinstance(x, dict) and x.get("id") == args.id)
+                die("%s 已在 %s 释放（原因 %s），没有预留可以继承：要重新开工，按开工报备里的写界 lock --id %s --writes <写界>"
+                    % (args.id, h.get("released_at") or "-", h.get("reason") or "-", args.id), 2)
+            die("批次 %s 至少需要声明 writes 或 convergent（锁表里也没有同 ID 的预留可以继承）" % args.id, 2)
+        if batch["branch"] is None:
+            batch["branch"] = "main"
+        normed, conflicts = validate_batches(st, [batch], claim_ids=(args.id,) if pend else (), strict=False)
+        if conflicts:
+            print(json.dumps({"ok": False, "conflicts": conflicts}, ensure_ascii=False, indent=2))
+            return 1
+        rec = dict(normed[0])
+        rec["locked_at"] = now_utc()
+        if pend:
+            rec["reserved_at"] = pend.get("reserved_at")
+            for k in ("hq_exclusive_extra", "convergent_extra"):
+                if pend.get(k):
+                    rec[k] = list(pend[k])
+            st["pending"].pop(args.id, None)
+        st["locks"][rec["id"]] = rec
+        save_state(args.file, st)
     out = {"ok": True, "lock": rec, "from_pending": bool(pend)}
+    if scope_diff:
+        out["scope_diff"] = scope_diff
     if purged:
         out["expired_pending"] = purged
     print(json.dumps(out, ensure_ascii=False, indent=2))
@@ -709,7 +1062,13 @@ def _collect_audit(args):
                     text = fh.read()
         except OSError as e:
             die("读不了文件清单 %s: %s" % (args.files_file, e), 2)
-        raw_files = [l.strip() for l in text.splitlines() if l.strip()]
+        # Names are kept exactly as listed (git allows leading/trailing spaces and backslashes): one per line, or
+        # NUL-separated as `git diff --name-only -z` prints them. Only a CRLF line ending and blank lines are dropped.
+        if "\0" in text:
+            raw_files = [x for x in text.split("\0") if x.strip()]
+        else:
+            raw_files = [x[:-1] if x.endswith("\r") else x for x in text.split("\n")]
+            raw_files = [x for x in raw_files if x.strip()]
         info["mode"] = "files"
     else:
         repo = args.repo
@@ -733,9 +1092,18 @@ def _collect_audit(args):
             info.update(mode="range", base=base, candidate=cand)
         raw_files = _diff_names(repo, info["base"], info["candidate"])
     try:
-        return norm_list(raw_files), info
+        return file_list(raw_files), info
     except ValueError as e:
         die("待审计路径非法: %s" % e, 2)
+
+
+def file_list(names):
+    out = []
+    for n in names:
+        f = norm_file(n)
+        if f not in out:
+            out.append(f)
+    return out
 
 
 def _parse_status_z(raw):
@@ -786,8 +1154,8 @@ def _worktree_state(repo, candidate):
         die("git status 失败: %s" % err, 2)
     staged, unstaged, untracked = _parse_status_z(out)
     try:
-        return {"checked": True, "staged": norm_list(staged), "unstaged": norm_list(unstaged),
-                "untracked": norm_list(untracked)}
+        return {"checked": True, "staged": file_list(staged), "unstaged": file_list(unstaged),
+                "untracked": file_list(untracked)}
     except ValueError as e:
         die("工作区里有非法路径: %s" % e, 2)
 
@@ -795,7 +1163,7 @@ def _worktree_state(repo, candidate):
 def _scope_violations(files, allowed, hq_ex):
     out = []
     for f in files:
-        if any(matches_file(ex, f) for ex in hq_ex):
+        if any(matches_file(ex, f, broad=True) for ex in hq_ex):
             out.append({"file": f, "reason": "hq_exclusive"})
         elif not any(matches_file(pat, f) for pat in allowed):
             out.append({"file": f, "reason": "outside_scope"})
@@ -813,14 +1181,13 @@ EMPTY_HINTS = {
 
 
 def cmd_audit(args):
-    st = load_state(args.file, allow_missing=False)
+    st = load_state(args.file)
     lrec = st["locks"].get(args.id)
     if not lrec:
-        print(json.dumps({"ok": False, "error": "lock_not_found", "id": args.id}, ensure_ascii=False, indent=2))
-        return 1
+        return lock_not_found(st, args.id, args.file)
     files, info = _collect_audit(args)
-    allowed = norm_list((lrec.get("writes") or []) + (lrec.get("convergent") or []))
-    hq_ex = st["hq_exclusive_files"]
+    allowed = _record_paths("locks", args.id, lrec, "writes") + _record_paths("locks", args.id, lrec, "convergent")
+    hq_ex, _conv = effective_lists(st)
     violations = _scope_violations(files, allowed, hq_ex)
     out = {
         "ok": True,
@@ -876,15 +1243,24 @@ def cmd_audit(args):
 
 
 def cmd_unlock(args):
-    st = load_state(args.file, allow_missing=False)
-    lrec = st["locks"].pop(args.id, None)
-    state_kind = "active"
-    if not lrec:
-        lrec = (st.get("pending") or {}).pop(args.id, None)
-        state_kind = "pending"
-    if not lrec:
-        print(json.dumps({"ok": False, "error": "lock_not_found", "id": args.id}, ensure_ascii=False, indent=2))
-        return 1
+    require_table(args.file)
+    with table_lock(args.file):
+        st = load_state(args.file, check_paths=False)
+        lrec = st["locks"].pop(args.id, None)
+        state_kind = "active"
+        if not lrec:
+            lrec = st["pending"].pop(args.id, None)
+            state_kind = "pending"
+        if not lrec:
+            return lock_not_found(st, args.id, args.file)
+        rel = _release_record(args, lrec, state_kind)
+        st["history"].append(rel)
+        save_state(args.file, st)
+    print(json.dumps({"ok": True, "released": rel}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _release_record(args, lrec, state_kind):
     rel = {
         "id": args.id,
         "state": state_kind,
@@ -896,29 +1272,30 @@ def cmd_unlock(args):
     }
     if state_kind == "pending":
         rel["reserved_at"] = lrec.get("reserved_at")
-    st["history"].append(rel)
-    save_state(args.file, st)
-    print(json.dumps({"ok": True, "released": rel}, ensure_ascii=False, indent=2))
-    return 0
+    return rel
 
 
 def cmd_status(args):
-    st = load_state(args.file, allow_missing=True)
+    st = load_state(args.file)
     locks = st["locks"]
     pending, expired = split_pending(st)
+    hq_ex, conv_files = effective_lists(st)
     conv_holders = {}
-    for c in st["convergent_files"]:
+    for c in conv_files:
         holder = None
         for lid, lrec in list(locks.items()) + list(pending.items()):
-            all_p = (lrec.get("convergent") or []) + (lrec.get("writes") or [])
+            kind = "locks" if lid in locks else "pending"
+            all_p = _record_paths(kind, lid, lrec, "convergent") + _record_paths(kind, lid, lrec, "writes")
             if any(patterns_overlap(p, c) for p in all_p):
                 holder = lid if lid in locks else "%s（预留）" % lid
                 break
         conv_holders[c] = holder
     if not args.markdown:
         out = {
-            "hq_exclusive_files": st["hq_exclusive_files"],
-            "convergent_files": st["convergent_files"],
+            "hq_exclusive_files": hq_ex,
+            "convergent_files": conv_files,
+            "handoff_file": st["handoff_file"],
+            "case_insensitive": _FOLD,
             "convergent_holders": conv_holders,
             "active_count": len(locks),
             "locks": locks,
@@ -963,12 +1340,12 @@ def cmd_status(args):
     if expired:
         lines += ["", "已过期、不再占用写界的预留：%s（下次写入锁表时移入 history）" % ", ".join(sorted(expired))]
     lines += ["", "### 公共收敛文件归属", ""]
-    if not st["convergent_files"]:
+    if not conv_files:
         lines.append("（未登记公共收敛文件）")
     else:
         lines.append("| 公共收敛文件/目录 | 当前持有会话 |")
         lines.append("|---|---|")
-        for c in st["convergent_files"]:
+        for c in conv_files:
             lines.append("| `%s` | %s |" % (c, conv_holders[c] or "空闲"))
     print("\n".join(lines))
     return 0
@@ -1020,32 +1397,50 @@ def _format_combined_card(batches, ts):
 def cmd_render_cards(args):
     if args.reserve and not args.file:
         die("--reserve 需要同时指定 --file（锁表路径）", 2)
-    if args.ttl_h is not None and args.ttl_h <= 0:
-        die("--ttl-h 必须为正数", 2)
-    st = load_state(args.file, allow_missing=True) if args.file else empty_state()
-    purged = purge_expired(st) if args.reserve else []
-    batches, ex, cv = load_plan(args.plan)
-    normed, conflicts = validate_batches(st, batches, ex, cv)
-    if conflicts:
-        print(json.dumps({"ok": False, "conflicts": conflicts}, ensure_ascii=False, indent=2))
-        return 1
     now = now_dt()
     ts = now.strftime(TS_FMT)
-    reserved = []
+    expires = None
+    if args.ttl_h is not None:
+        ttl_h = finite_number(args.ttl_h, "--ttl-h")
+        if ttl_h <= 0:
+            die("--ttl-h 必须为正数", 2)
+    else:
+        ttl_h = DEFAULT_PENDING_TTL_H
     if args.reserve:
-        ttl_h = args.ttl_h if args.ttl_h is not None else DEFAULT_PENDING_TTL_H
+        try:
+            expires = (now + datetime.timedelta(hours=ttl_h)).strftime(TS_FMT)
+        except (OverflowError, ValueError):
+            die("--ttl-h %r 太大：预留到期时间超出了日期范围（默认 %d 小时）" % (args.ttl_h, DEFAULT_PENDING_TTL_H), 2)
         pack_id = (args.pack_id or "").strip() or ("pack-" + now.strftime("%Y%m%d-%H%M%S"))
         if not VALID_ID_RE.match(pack_id):
             die("非法 pack id: %r" % pack_id, 2)
-        expires = (now + datetime.timedelta(hours=ttl_h)).strftime(TS_FMT)
-        for b in normed:
-            rec = dict(b)
-            rec.setdefault("pack_id", pack_id)
-            rec["reserved_at"] = ts
-            rec["expires_at"] = expires
-            st["pending"][b["id"]] = rec
-            reserved.append(b["id"])
-        save_state(args.file, st)
+    if args.file:
+        require_table(args.file)
+    # The plan is read before the table is locked and loaded, so a slow plan source never leaves a stale table in hand.
+    batches, ex, cv = load_plan(args.plan)
+    reserved, purged = [], []
+    with (table_lock(args.file) if args.reserve else contextlib.nullcontext()):
+        st = load_state(args.file) if args.file else empty_state()
+        if args.reserve:
+            purged = purge_expired(st)
+        normed, conflicts = validate_batches(st, batches, ex, cv)
+        if conflicts:
+            print(json.dumps({"ok": False, "conflicts": conflicts}, ensure_ascii=False, indent=2))
+            return 1
+        if args.reserve:
+            for b in normed:
+                rec = dict(b)
+                rec.setdefault("pack_id", pack_id)
+                rec["reserved_at"] = ts
+                rec["expires_at"] = expires
+                # The plan's own exclusive / convergent lists travel with the reservation and the lock it becomes.
+                if ex:
+                    rec["hq_exclusive_extra"] = list(ex)
+                if cv:
+                    rec["convergent_extra"] = list(cv)
+                st["pending"][b["id"]] = rec
+                reserved.append(b["id"])
+            save_state(args.file, st)
     cards = [{"id": b["id"], "card": _format_single_card(b, ts)} for b in normed]
     combined = _format_combined_card(normed, ts) if len(normed) >= 2 else None
     if not args.markdown:
@@ -1120,9 +1515,10 @@ def _executor_lines(args):
     if mt:
         lines.append("执行模型: %s" % mt)
     if args.minutes is not None:
-        if args.minutes < 0:
+        minutes = finite_number(args.minutes, "--minutes")
+        if minutes < 0:
             die("--minutes 不能为负数", 2)
-        lines.append("用时: %s 分钟" % (int(args.minutes) if args.minutes == int(args.minutes) else args.minutes))
+        lines.append("用时: %s 分钟" % (int(minutes) if minutes == int(minutes) else minutes))
     return lines
 
 
@@ -1474,8 +1870,9 @@ def cmd_render_prompt(args):
     if not isinstance(plan_obj, dict):
         plan_obj = {}
     base_dir = os.path.dirname(os.path.abspath(args.plan)) if args.plan != "-" else os.getcwd()
-    st = load_state(args.file, allow_missing=True) if args.file else empty_state()
-    hq_ex = norm_list(ex) if ex else list(st.get("hq_exclusive_files") or DEFAULT_HQ_EXCLUSIVE)
+    st = load_state(args.file) if args.file else empty_state()
+    # The plan's list adds to the table's (and to what live reservations carried in); it never replaces them.
+    hq_ex, _conv = effective_lists(st, ex, cv)
     repo = (args.repo or plan_obj.get("repo") or "").strip()
     base_sha = (args.base_sha or plan_obj.get("base_sha") or "").strip()
     if not repo or not base_sha:
@@ -1495,12 +1892,13 @@ def cmd_render_prompt(args):
         normed.append(b)
     if args.id:
         if args.id not in [b["id"] for b in normed]:
-            die("计划里没有批次 %s" % args.id, 1)
+            die("计划里没有批次 %s（计划里有：%s）：核对 --id，或换成对应的计划文件"
+                % (args.id, ", ".join(b["id"] for b in normed) or "无"), 2)
     live_pending, _ = split_pending(st)
     others = {}
-    for k, rec in list((st.get("locks") or {}).items()) + list(live_pending.items()):
-        if isinstance(rec, dict):
-            others[k] = norm_list((rec.get("writes") or []) + (rec.get("convergent") or []))
+    for kind, recs in (("locks", st.get("locks") or {}), ("pending", live_pending)):
+        for k, rec in recs.items():
+            others[k] = _record_paths(kind, k, rec, "writes") + _record_paths(kind, k, rec, "convergent")
     for b in normed:
         others[b["id"]] = b["writes"] + b["convergent"]
 
@@ -1573,6 +1971,8 @@ def main(argv=None):
     s.add_argument("--file", required=True)
     s.add_argument("--hq-exclusive", help="HQ 独占文件，逗号分隔")
     s.add_argument("--convergent", help="项目级公共收敛文件/目录，逗号分隔")
+    s.add_argument("--handoff-file", default=None,
+                   help="HQ 交接文件（PLAYBOOK federated.handoff_file，默认 %s），始终算 HQ 独占" % DEFAULT_HANDOFF_FILE)
     s.add_argument("--force", action="store_true", help="重置已有活跃锁")
 
     s = sub.add_parser("check-plan", help="校验多批次写界零冲突与收敛文件唯一归属")
@@ -1600,7 +2000,8 @@ def main(argv=None):
     s.add_argument("--range", help="显式提交区间 <起点>..<终点>（起点须是终点的祖先；直推模式用 <目标旧提交>..<候选提交>）；"
                                    "<目标>...<候选> 等同 --target/--candidate")
     s.add_argument("--files", help="逗号分隔的改动文件列表")
-    s.add_argument("--files-file", help="每行一个改动文件的文件路径或 -（stdin）")
+    s.add_argument("--files-file", help="改动文件清单的路径或 -（stdin）：每行一个，或按 NUL 分隔（git diff --name-only -z）；"
+                                        "文件名原样读，不裁空白")
     s.add_argument("--allow-empty", action="store_true", help="一个文件都没审到时仍算通过（默认失败）；只用于已核实的只读或无需改动任务")
     s.add_argument("--ignore-worktree", action="store_true",
                    help="不检查 --repo 工作区里未提交的改动（默认在 HEAD 就是候选提交时另列暂存、未暂存、未跟踪项，越界即失败）")
@@ -1660,6 +2061,8 @@ def main(argv=None):
     s.add_argument("--markdown", action="store_true")
 
     args = ap.parse_args(argv)
+    global _FOLD
+    _FOLD = case_insensitive_at(getattr(args, "file", None) or ".")
     return {
         "init": cmd_init,
         "check-plan": cmd_check_plan,
@@ -1673,5 +2076,16 @@ def main(argv=None):
     }[args.cmd](args)
 
 
+def run(argv=None):
+    """main() with one exit code for every failure that is not a conflict: an unexpected error exits 2, never 1."""
+    try:
+        return main(argv)
+    except Exception:  # SystemExit / KeyboardInterrupt pass through
+        traceback.print_exc()
+        print("federated-locks: 内部错误（堆栈见上），按输入错误处理、退出码 2。锁表只在校验通过后整体替换，不会留下写了一半的锁表；"
+              "把这条命令和堆栈交给 HQ 维护者", file=sys.stderr)
+        return 2
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())

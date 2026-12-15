@@ -14,10 +14,10 @@ complete DONE report arrived, not that it may be merged (`mergeable` is "no" or 
   scale.py shards      --units N --unit-min X --limit L [--reserve 0] [--overhead-min 8]
                        [--target-min 40] [--max-overhead-ratio 0.3] [--units-file F]
   scale.py straggler   [--target-min 40] [--overhead-min 8] [--free-slots K] [--now ISO] < shards.json
-  scale.py progress    [--file F]          < text   (last "HQ-PROGRESS done=.. total=.." line)
+  scale.py progress    [--file F]          < text   (last "HQ-PROGRESS done=.. total=.." line; log, JSON or JSONL)
   scale.py delivered   [--done-file F]     < commit body / final message
   scale.py test-scope  --changed F... [--foundation GLOB...] [--require-full]
-  scale.py merge-group [--wait-max-min 10] < {"delivered":[..],"pending":[..],"owners":{..}}
+  scale.py merge-group [--wait-max-min 10] < {"delivered":[..],"pending":[..],"owners":{..},"merged":[ids]}
   scale.py locate                          < {"group":[{"id","files"}],"failures":[paths]}
 
 Monitoring, rate-limited analysis, labelling, threshold calibration and the full-suite gate were
@@ -96,11 +96,25 @@ def _shard_fields(work, units, n, overhead_min, target_min):
             "over_target": per > target_min * 1.25 + EPS}
 
 
+def _n_shards(work, units, by_target, usable, overhead_min, max_overhead_ratio):
+    """n = min(usable, by_target, units), then fewer shards while the fixed overhead exceeds
+    max_overhead_ratio of a shard."""
+    n = max(1, min(usable, by_target, units))
+    while n > 1 and overhead_min / (work / n + overhead_min) > max_overhead_ratio + EPS:
+        n -= 1
+    return n
+
+
 def shard_plan(units, unit_min, overhead_min=8.0, target_min=40.0, *, limit, reserve=0,
                max_overhead_ratio=0.3):
     """work = units * unit_min; by_target = ceil(work / target); usable = limit - reserve;
     n = min(usable, by_target, units), then fewer shards while the fixed overhead exceeds
-    max_overhead_ratio of a shard. Same formula as metrics.py. Raises ValueError on bad input."""
+    max_overhead_ratio of a shard. Same formula as metrics.py. Raises ValueError on bad input.
+
+    needed_limit is reserve + the most shards this formula gives with unlimited slots. It is above `limit`
+    only when the plan recomputed at needed_limit is really faster (then `eta_at_needed_limit`). When it
+    would be above `limit` but the recomputed plan is no faster (the overhead rule or the unit count caps
+    the shards, or the reserve takes every slot), raising the limit is not suggested: needed_limit = limit."""
     if isinstance(units, bool) or not isinstance(units, int) or units <= 0:
         raise ValueError("units must be an integer > 0")
     for name, v, lo in (("unit_min", unit_min, 0), ("target_min", target_min, 0)):
@@ -119,31 +133,44 @@ def shard_plan(units, unit_min, overhead_min=8.0, target_min=40.0, *, limit, res
         raise ValueError("units * unit_min is not a finite number (overflow)")
     by_target = max(1, ceil9(work / target_min))
     usable = max(1, limit - reserve)
-    n = max(1, min(usable, by_target, units))
+    n0 = max(1, min(usable, by_target, units))
+    n = _n_shards(work, units, by_target, usable, overhead_min, max_overhead_ratio)
+    # the most shards any limit could give, and the plan recomputed at the limit that gives them
+    best = _n_shards(work, units, by_target, max(units, by_target), overhead_min, max_overhead_ratio)
+    needed_limit = reserve + best
+    fields = _shard_fields(work, units, n, overhead_min, target_min)
+    faster = None
+    if needed_limit > limit:
+        alt = _shard_fields(work, units, _n_shards(work, units, by_target, max(1, needed_limit - reserve),
+                                                   overhead_min, max_overhead_ratio), overhead_min, target_min)
+        if alt["batch_eta_min"] < fields["batch_eta_min"] - EPS:
+            faster = alt
+        else:
+            needed_limit = limit  # recomputed: no faster with more slots, so nothing to ask for
     why = []
     if by_target > usable:
         why.append("并发：⌈%g/%g⌉=%d 超过可用槽位 %d（上限 %d − 预留 %d）"
                    % (work, target_min, by_target, usable, limit, reserve))
     else:
         why.append("工作量：⌈%g 分钟 / 目标 %g 分钟⌉ = %d" % (work, target_min, by_target))
-    if n == units and units < min(usable, by_target):
+    if n0 == units and units < min(usable, by_target):
         why.append("受单元数 %d 限制" % units)
-    reduced = False
-    while n > 1 and overhead_min / (work / n + overhead_min) > max_overhead_ratio + EPS:
-        n -= 1
-        reduced = True
-    if reduced:
+    if n < n0:
         why.append("减少片数：固定开销 %g 分钟会超过单片时长的 %g%%" % (overhead_min, max_overhead_ratio * 100))
-    needed_limit = reserve + max(1, min(units, by_target))
     plan = {"units": units, "total_work_min": r1(work), "serial_min": r1(work + overhead_min),
             "limit": limit, "reserve": reserve, "usable_slots": usable, "needed_limit": needed_limit}
-    plan.update(_shard_fields(work, units, n, overhead_min, target_min))
+    plan.update(fields)
+    if faster:
+        plan["eta_at_needed_limit"] = faster["batch_eta_min"]
     if plan["over_target"]:
-        if needed_limit > limit:
-            why.append("并发上限 %d 不够：要在目标时长内完成需要上限 %d，可请用户提高 remote_concurrency / max_subtasks"
-                       % (limit, needed_limit))
-        else:
-            why.append("单片仍超过目标时长 1.25 倍：单元数或固定开销限制了片数，提高并发上限没有用")
+        if faster:
+            why.append("并发上限 %d 不够：上限提到 %d 时整批约 %g 分钟（现在约 %g 分钟），可请用户提高 remote_concurrency / max_subtasks"
+                       % (limit, needed_limit, faster["batch_eta_min"], fields["batch_eta_min"]))
+        else:  # recomputed with more slots: still `best` shards, so the same length
+            why.append("单片仍超过目标时长 1.25 倍：单元数或固定开销把片数限制在 %d，提高并发上限没有用" % best)
+    elif faster:
+        why.append("上限提到 %d 时整批约 %g 分钟（现在约 %g 分钟）"
+                   % (needed_limit, faster["batch_eta_min"], fields["batch_eta_min"]))
     plan["why"] = "；".join(why)
     return plan
 
@@ -239,24 +266,59 @@ def _num_text(v):
     return int(x) if x.is_integer() else x
 
 
-def parse_progress(text):
-    """Last 'HQ-PROGRESS done=37 total=150 rework=1 failed=0' line, or a JSON progress file.
-    Only finite numbers are kept; a line with no usable value is skipped."""
-    s = text.strip()
-    if s.startswith("{"):
-        try:
-            d = json.loads(s)
-        except ValueError:
-            d = None
-        if isinstance(d, dict):
-            o = {k: d[k] for k in PROGRESS_KEYS if k in d and num(d[k]) is not None}
-            if o and isinstance(d.get("updated_at"), str):
-                o["updated_at"] = d["updated_at"]
-            return o or None
+def _progress_record(d):
+    """A progress file (or one JSONL line of them): an object with a numeric done or total at the top level
+    and no "type" (CLI events carry one, and a usage event's "total" is not progress)."""
+    if not isinstance(d, dict) or "type" in d:
+        return None
+    o = {k: d[k] for k in PROGRESS_KEYS if k in d and num(d[k]) is not None}
+    if o and isinstance(d.get("updated_at"), str):
+        o["updated_at"] = d["updated_at"]
+    return o or None
+
+
+def _strings(v):
+    """Every string inside a JSON value, in document order (keys are not looked at)."""
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, dict):
+        for x in v.values():
+            yield from _strings(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from _strings(x)
+
+
+def _progress_in_json(d):
+    """A progress record, or the last progress line in the text of a CLI event (codex `item.text`, claude
+    `message.content[].text`, tool output ...): each string is read like a log by the same line rule."""
+    rec = _progress_record(d)
+    if rec:
+        return rec
+    last = None
+    for s in _strings(d):
+        p = _progress_in_text(s, json_lines=False)
+        if p:
+            last = p
+    return last
+
+
+def _progress_in_text(text, json_lines=True):
     last = None
     fence = False
     for line in text.splitlines():
-        if line.strip().startswith(("```", "~~~")):
+        t = line.strip()
+        if json_lines and not fence and t[:1] in ("{", "["):  # a JSONL event log (W worker out.jsonl)
+            try:
+                d = json.loads(t)
+            except ValueError:
+                d = None
+            if isinstance(d, (dict, list)):
+                p = _progress_in_json(d)
+                if p:
+                    last = p
+                continue
+        if t.startswith(("```", "~~~")):
             fence = not fence
             continue
         if fence:
@@ -272,6 +334,22 @@ def parse_progress(text):
         if o:
             last = o
     return last
+
+
+def parse_progress(text):
+    """Last 'HQ-PROGRESS done=37 total=150 rework=1 failed=0' line, or a JSON progress file. The text may be a
+    plain log, a JSON progress file, or a JSONL event log (one JSON object per line, as a W worker writes it):
+    the progress line is then looked for in the strings of each event, by the same rule as in a plain log.
+    Only finite numbers are kept; a line with no usable value is skipped."""
+    s = text.strip()
+    if s[:1] in ("{", "["):
+        try:
+            d = json.loads(s)
+        except ValueError:
+            d = None
+        if isinstance(d, (dict, list)):
+            return _progress_in_json(d)
+    return _progress_in_text(text)
 
 
 def cmd_progress(a):
@@ -300,12 +378,40 @@ def _counts(s):
     return done, total
 
 
+MIN_PROGRESS_SHARE = 0.1   # a shard's rate counts once it has done 10% of its units (as in replan)
+NO_MESSAGE_CHANNELS = {"A", "D", "F", "W"}  # runtimes.md: these cannot be told "stop at unit m" while running
+
+
+def _returned(s):
+    """Why a shard is no longer running: its report is in (delivered, or received with another STATUS)."""
+    if s.get("delivered"):
+        return "delivered"
+    if s.get("received"):
+        return "report_received"
+    return None
+
+
+def _can_message(s):
+    """Whether the running shard can be told to stop early: `can_message` when given, else by channel
+    (B can; A, D, F and W cannot; no channel given: assumed it can, the old behaviour)."""
+    v = s.get("can_message")
+    if isinstance(v, bool):
+        return v
+    ch = s.get("channel")
+    return not (isinstance(ch, str) and ch.strip().upper() in NO_MESSAGE_CHANNELS)
+
+
 def straggler_check(s, target_min=40.0, overhead_min=8.0, free_slots=0, now=None):
     """Decide whether to split the rest of one shard into new sessions.
 
-    Straggler: projected total > 2 x planned shard length. Re-split only if the remainder is still
-    worth it (> 2 x target): a shard close to done is left alone because a new session's start-up
-    overhead would eat the gain. Never more pieces than remaining units."""
+    A shard that already handed in its report is not running: skipped. Straggler: projected total > 2 x
+    planned shard length. The rate is only trusted from 10% of the units on; before that it is too early
+    (`sample_too_small`), unless the shard is already past 2 x its estimate (then it is late whatever the
+    rate). Past 2 x its estimate with no progress at all it is reported as stalled: there is no rate to
+    split by. Re-split only if the remainder is still worth it (> 2 x target): a shard close to done is
+    left alone because a new session's start-up overhead would eat the gain. Never more pieces than
+    remaining units, and never for a shard that cannot be told to stop early. New sessions start only after
+    the original confirmed it stops at keep_until (`dispatch_after`)."""
     if not isinstance(s, dict):
         return {"id": None, "action": "none", "reason": "invalid_shard"}
     est = num(s.get("est_min"))
@@ -316,14 +422,27 @@ def straggler_check(s, target_min=40.0, overhead_min=8.0, free_slots=0, now=None
     res = {"id": s.get("id"), "elapsed_min": r1(elapsed), "est_min": est, "done": done, "total": total}
     if not est_ok:
         res["est_min_defaulted"] = True
+    back = _returned(s)
+    if back:
+        return dict(res, action="none", reason=back)
+    overdue = elapsed is not None and elapsed > 2 * est + EPS
     if elapsed is None or total is None:
+        if overdue:  # past 2 x the estimate with no usable progress line at all
+            return dict(res, action="report", reason="stalled_zero_progress")
         return dict(res, action="none", reason="no_progress_data")
     remaining_units = max(0, total - (done or 0))
     if remaining_units <= EPS:
         return dict(res, action="none", reason="complete", remaining_min=0)
     work_min = elapsed - overhead_min
-    if not done or work_min <= EPS:
+    if not done:
+        if overdue:
+            return dict(res, action="report", reason="stalled_zero_progress")
         return dict(res, action="none", reason="no_rate_yet")
+    if work_min <= EPS:
+        return dict(res, action="none", reason="no_rate_yet")
+    if done < MIN_PROGRESS_SHARE * total - EPS and not overdue:
+        # start-up time is still most of the elapsed time: a rate from 1%-5% of the units mostly measures that
+        return dict(res, action="none", reason="sample_too_small", min_done=ceil9(MIN_PROGRESS_SHARE * total))
     rate = done / work_min  # units per minute
     remaining_min = remaining_units / rate
     projected = elapsed + remaining_min
@@ -337,6 +456,9 @@ def straggler_check(s, target_min=40.0, overhead_min=8.0, free_slots=0, now=None
     rem_u = int(math.ceil(remaining_units - EPS))
     if rem_u <= 1:
         return dict(res, action="report", reason="straggler_unsplittable")
+    if not _can_message(s):
+        # the original would keep writing the units handed to new sessions: wait for its report instead
+        return dict(res, action="report", reason="straggler_no_message_channel")
     if free_slots <= 0:
         return dict(res, action="report", reason="straggler_no_free_slot")
     k = min(int(free_slots), max(1, ceil9(remaining_min / target_min) - 1), rem_u - 1)
@@ -350,21 +472,23 @@ def straggler_check(s, target_min=40.0, overhead_min=8.0, free_slots=0, now=None
                 eta_after_min=r1(new_eta), saves_min=r1(remaining_min - new_eta),
                 extra_overhead_min=r1(k * overhead_min), split=split,
                 keep_until=base + split[1],
-                ranges=[[base + split[i] + 1, base + split[i + 1]] for i in range(k + 1)])
+                ranges=[[base + split[i] + 1, base + split[i + 1]] for i in range(k + 1)],
+                dispatch_after="original_confirms_keep_until")
 
 
 REPLAN_MIN_SHARDS = 3
-REPLAN_MIN_PROGRESS = 0.1   # a shard's measured unit time counts once it has done 10% of its units
+REPLAN_MIN_PROGRESS = MIN_PROGRESS_SHARE  # a shard's measured unit time counts once it has done 10% of its units
 REPLAN_ERROR = 0.5          # |median(measured / estimated - 1)| above this re-plans the rest
 REPLAN_AGREEMENT = 0.75     # and at least this share of shards err the same way
 
 
 def replan(shards, target_min=40.0, overhead_min=8.0, free_slots=0, now=None):
     """Batch-level: when most shards show the unit-time estimate was wrong the same way, re-plan the
-    remaining units with the measured unit time (same formula as `shards`). None otherwise."""
-    errs, meas, remaining, running = [], [], 0.0, 0
+    remaining units with the measured unit time (same formula as `shards`). None otherwise.
+    `cannot_message` lists running shards that cannot be given a new range while they run."""
+    errs, meas, remaining, running, unreachable = [], [], 0.0, 0, []
     for s in shards:
-        if not isinstance(s, dict) or s.get("delivered"):
+        if not isinstance(s, dict) or _returned(s):
             continue
         done, total = _counts(s)
         if total is None:
@@ -374,6 +498,8 @@ def replan(shards, target_min=40.0, overhead_min=8.0, free_slots=0, now=None):
             continue
         running += 1
         remaining += left
+        if not _can_message(s):
+            unreachable.append(s.get("id"))
         elapsed = _elapsed(s, now)
         est = num(s.get("unit_min_est"))
         if (elapsed is None or not done or est is None or est <= 0
@@ -394,10 +520,39 @@ def replan(shards, target_min=40.0, overhead_min=8.0, free_slots=0, now=None):
     rem_u = int(math.ceil(remaining - EPS))
     free = max(0, int(free_slots))
     plan = shard_plan(rem_u, unit, overhead_min, target_min, limit=running + free)
-    return {"measured_unit_min": round(unit, 3), "median_error": round(e, 2), "shards_measured": len(errs),
-            "remaining_units": rem_u, "shards_for_remaining": plan["shards"], "running": running,
-            "new_sessions": max(0, min(free, plan["shards"] - running)), "shard_min": plan["shard_min"],
-            "why": plan["why"]}
+    res = {"measured_unit_min": round(unit, 3), "median_error": round(e, 2), "shards_measured": len(errs),
+           "remaining_units": rem_u, "shards_for_remaining": plan["shards"], "running": running,
+           "new_sessions": max(0, min(free, plan["shards"] - running)), "shard_min": plan["shard_min"],
+           "why": plan["why"]}
+    if unreachable:
+        res["cannot_message"] = unreachable
+    return res
+
+
+def straggler_batch(shards, target_min=40.0, overhead_min=8.0, free_slots=0, now=None):
+    """Every shard's check plus the batch re-plan. Free slots go first to the re-split that saves the most
+    minutes (`saves_min` with all free slots), not to whichever shard comes first in the input. A re-plan
+    owns the free slots only when it needs new sessions; one that needs none leaves the re-splits alone."""
+    free_total = max(0, int(free_slots))
+    rp = replan(shards, target_min, overhead_min, free_total, now)
+    res = [straggler_check(s, target_min, overhead_min, free_total, now) for s in shards]
+    order = sorted((i for i, r in enumerate(res) if r["action"] == "resplit"),
+                   key=lambda i: (-res[i]["saves_min"], i))
+    free = free_total
+    for i in order:  # the others do not depend on the number of free slots
+        r = straggler_check(shards[i], target_min, overhead_min, free, now)
+        if r["action"] == "resplit":
+            free -= r["new_sessions"]
+        res[i] = r
+    obj = {"shards": res, "free_slots_left": free, "replan": rp}
+    if len(order) > 1:
+        obj["slot_order"] = [res[i]["id"] for i in order]
+    if rp is not None and rp["new_sessions"] > 0:  # the re-plan owns the free slots; resplits are advisory
+        obj["free_slots_left"] = max(0, free_total - rp["new_sessions"])
+        obj["note"] = "replan 优先，各片 resplit 建议仅供参考"
+    elif rp is not None:
+        obj["note"] = "replan 不需要新会话、不占空槽：各片 resplit 照常执行，free_slots_left 按它们计算"
+    return obj
 
 
 def cmd_straggler(a):
@@ -405,20 +560,7 @@ def cmd_straggler(a):
     shards = data.get("shards") if isinstance(data, dict) else data
     if not isinstance(shards, list) or not all(isinstance(s, dict) for s in shards):
         die("stdin must be a list of shard objects or {\"shards\": [...]}")
-    now = parse_now(a.now)
-    free = max(0, a.free_slots)
-    rp = replan(shards, a.target_min, a.overhead_min, max(0, a.free_slots), now)
-    res = []
-    for s in shards:
-        r = straggler_check(s, a.target_min, a.overhead_min, free, now)
-        if r["action"] == "resplit":
-            free -= r["new_sessions"]
-        res.append(r)
-    obj = {"shards": res, "free_slots_left": free, "replan": rp}
-    if rp is not None:  # the batch-level re-plan owns the free slots; per-shard resplits are advisory
-        obj["free_slots_left"] = max(0, max(0, a.free_slots) - rp["new_sessions"])
-        obj["note"] = "replan 优先，各片 resplit 建议仅供参考"
-    return out(obj)
+    return out(straggler_batch(shards, a.target_min, a.overhead_min, a.free_slots, parse_now(a.now)))
 
 
 # =====================================================================================
@@ -693,15 +835,46 @@ def cmd_delivered(a):
 # 5. layered verification: related tests in workers, full suite only for shared foundation
 # =====================================================================================
 
-DEFAULT_FOUNDATION = [
-    "**/package.json", "**/pnpm-lock.yaml", "**/yarn.lock", "**/package-lock.json",
-    "**/pnpm-workspace.yaml", "**/tsconfig*.json",
+# dependency manifests and their lock files, per ecosystem (file names, matched in any directory): a change to
+# either side of a pair changes what every test runs against, so it escalates to the full suite
+DEPENDENCY_FILES = (
+    ("npm", ("package.json",), ("package-lock.json", "npm-shrinkwrap.json")),
+    ("pnpm", ("package.json", "pnpm-workspace.yaml"), ("pnpm-lock.yaml",)),
+    ("yarn", ("package.json",), ("yarn.lock",)),
+    ("bun", ("package.json",), ("bun.lockb", "bun.lock")),
+    ("poetry", ("pyproject.toml",), ("poetry.lock",)),
+    ("uv", ("pyproject.toml",), ("uv.lock",)),
+    ("pdm", ("pyproject.toml",), ("pdm.lock",)),
+    ("pipenv", ("Pipfile",), ("Pipfile.lock",)),
+    ("pip", ("setup.py", "setup.cfg", "requirements*.txt"), ()),
+    ("go", ("go.mod", "go.work"), ("go.sum", "go.work.sum")),
+    ("cargo", ("Cargo.toml",), ("Cargo.lock",)),
+    ("bundler", ("Gemfile",), ("Gemfile.lock",)),
+    ("composer", ("composer.json",), ("composer.lock",)),
+    ("gradle", ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"), ("gradle.lockfile",)),
+    ("maven", ("pom.xml",), ()),
+    ("swiftpm", ("Package.swift",), ("Package.resolved",)),
+    ("pub", ("pubspec.yaml",), ("pubspec.lock",)),
+)
+
+
+def _dependency_globs():
+    seen = []
+    for _, manifests, locks in DEPENDENCY_FILES:
+        for name in manifests + locks:
+            g = "**/" + name
+            if g not in seen:
+                seen.append(g)
+    return seen
+
+
+DEFAULT_FOUNDATION = _dependency_globs() + [
+    "**/tsconfig*.json",
     "**/vite.config.*", "**/vitest.config.*", "**/vitest.workspace.*", "**/jest.config.*",
     "**/webpack.config.*", "**/babel.config.*", "**/.eslintrc*", "**/eslint.config.*",
     "**/setupTests.*", "**/test/setup*", "**/test-utils/**", "**/testing/**", "**/__mocks__/**",
     "**/.storybook/**",
-    "**/pyproject.toml", "**/setup.cfg", "**/conftest.py", "**/go.mod", "**/go.sum", "**/Cargo.toml",
-    "**/Makefile", ".github/workflows/**",
+    "**/conftest.py", "**/Makefile", ".github/workflows/**",
 ]
 
 
@@ -779,6 +952,10 @@ def _overlaps(a, b):
     return _under(a, b) or _under(b, a)
 
 
+def _owner_ids(v):
+    return {str(x) for x in v if x is not None} if isinstance(v, list) else ({str(v)} if v not in (None, "") else set())
+
+
 def _owner_of(path, owners):
     """Most specific owner entry (exact file or enclosing directory). Returns (key, set) or None."""
     best = None
@@ -787,9 +964,15 @@ def _owner_of(path, owners):
             best = (key, v)
     if best is None:
         return None
-    v = best[1]
-    ids = {str(x) for x in v if x is not None} if isinstance(v, list) else ({str(v)} if v not in (None, "") else set())
+    ids = _owner_ids(best[1])
     return (best[0], ids) if ids else None
+
+
+def _owned_inside(path, owners):
+    """Owner entries strictly below path (path is a directory, or written like one): {key: ids}, unowned
+    (null) entries left out. Each is more specific than anything above path, so its own ids decide."""
+    return {k: ids for k, v in owners.items() if k.rstrip("/") != path.rstrip("/") and _under(k.rstrip("/"), path)
+            for ids in [_owner_ids(v)] if ids}
 
 
 def _list(v):
@@ -798,8 +981,59 @@ def _list(v):
     return [v] if isinstance(v, str) else list(v) if isinstance(v, list) else []
 
 
-def merge_group(delivered, pending=(), owners=None, wait_max_min=10):
-    owners = {norm_path(k): v for k, v in (owners or {}).items()}
+PATTERN_RE = re.compile(r"[*?]")
+
+
+def merge_path(p, where):
+    """A path as merge-group compares it: repo-relative, '.' and '..' folded ('src/a/../shared/x' ->
+    'src/shared/x'), a trailing '/' kept (a directory). Ownership and overlap are decided on files and
+    directories only, so a pattern (* or ?), an absolute path, the repository root or a path that leaves the
+    repository is refused with ValueError instead of being silently compared as text. [ ] are literal."""
+    if not isinstance(p, str):
+        raise ValueError("%s: %r is not a path" % (where, p))
+    s = norm_path(p)
+    if PATTERN_RE.search(s):
+        head = re.split(r"[^/]*[*?]", s, maxsplit=1)[0]
+        hint = ("write %r for everything under that directory" % head) if head else "list the files"
+        raise ValueError("%s: %r is a pattern; merge-group only takes files and directories (%s)" % (where, p, hint))
+    if s.startswith("/") or re.match(r"^[A-Za-z]:/", s):
+        raise ValueError("%s: %r is absolute; give the path relative to the repository root" % (where, p))
+    parts = []
+    for seg in s.split("/"):
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            if not parts:
+                raise ValueError("%s: %r leaves the repository" % (where, p))
+            parts.pop()
+            continue
+        parts.append(seg)
+    if not parts:
+        raise ValueError("%s: %r is the repository root; name files or directories" % (where, p))
+    is_dir = s.endswith("/") or s.split("/")[-1] in (".", "..")
+    return "/".join(parts) + ("/" if is_dir else "")
+
+
+def merge_owners(owners):
+    """The owners table with merge_path keys; two keys that fold to the same path must agree."""
+    res, seen = {}, {}
+    for k, v in (owners or {}).items():
+        key = merge_path(k, "owners key")
+        same = seen.get(key.rstrip("/"))
+        if same is not None and _owner_ids(res[same]) != _owner_ids(v):
+            raise ValueError("owners keys %r and %r are the same path with different owners" % (same, k))
+        if same is None:
+            seen[key.rstrip("/")] = key
+            res[key] = v
+    return res
+
+
+def merge_group(delivered, pending=(), owners=None, wait_max_min=10, merged=()):
+    """One merge group for this check-in (see scale-out.md section 6). Raises ValueError for a path it cannot
+    compare (merge_path). A dependency counts as met only when it merged earlier (`merged`) or joins this
+    group first; one that is neither delivered, pending nor merged keeps the shard out (unknown_dependency)."""
+    owners = merge_owners(owners)
+    merged = {str(x) for x in merged}
     wait_max_min = max(0.0, wait_max_min)
     deferred, by_id, ids = [], {}, []
     dup = set()
@@ -828,6 +1062,11 @@ def merge_group(delivered, pending=(), owners=None, wait_max_min=10):
         if eta is not None and eta <= wait_max_min + EPS:
             soon.append((pid, eta))
     deps = {i: [str(x) for x in _list(by_id[i].get("depends_on"))] for i in ids}
+    files_of = {}
+    for i in ids:  # every path is checked up front, so a bad one fails the call whatever else is deferred
+        v = by_id[i].get("files")
+        if isinstance(v, (str, list)):
+            files_of[i] = [merge_path(f, "delivered %s files" % i) for f in _list(v)]
 
     # cycles among delivered shards (self-dependency included)
     state, cyclic = {}, set()
@@ -863,7 +1102,6 @@ def merge_group(delivered, pending=(), owners=None, wait_max_min=10):
         topo(i)
     group, claimed, in_group = [], {}, set()
     for i in order:
-        d = by_id[i]
         if i in cyclic:
             deferred.append({"id": i, "reason": "dependency_cycle",
                              "with": sorted(x for x in deps[i] if x in cyclic)})
@@ -872,15 +1110,30 @@ def merge_group(delivered, pending=(), owners=None, wait_max_min=10):
         if bad:
             deferred.append({"id": i, "reason": "depends_on:%s" % bad})
             continue
-        files = [norm_path(f) for f in _list(d.get("files"))]
-        foreign = {}
+        unknown = [x for x in deps[i] if x not in by_id and x not in pending_ids and x not in merged]
+        if unknown:  # not delivered, not pending, not merged: nothing shows it is done
+            deferred.append({"id": i, "reason": "unknown_dependency:%s" % unknown[0], "unknown": unknown})
+            continue
+        if i not in files_of:  # no file list: ownership and overlap cannot be checked
+            deferred.append({"id": i, "reason": "files_unknown"})
+            continue
+        files = files_of[i]
+        foreign, covers, inside = {}, {}, {}
         for f in files:
             o = _owner_of(f, owners)
             if o and i not in o[1]:
                 foreign[f] = sorted(o[1])
+            below = {k: sorted(ids) for k, ids in _owned_inside(f, owners).items() if i not in ids}
+            if below:
+                inside[f] = sorted(below)
+                covers.update(below)
         if foreign:
             deferred.append({"id": i, "reason": "touches_owned_file", "files": sorted(foreign),
                              "owners": foreign})
+            continue
+        if covers:  # a directory over someone else's file: expand it to the changed files, then group again
+            deferred.append({"id": i, "reason": "covers_owned_file", "files": sorted(inside),
+                             "inside": inside, "owners": covers})
             continue
         clash = {f: c for f in files for c in claimed if _overlaps(f, c)}
         if clash:
@@ -919,9 +1172,16 @@ def cmd_merge_group(a):
     owners = d.get("owners") or {}
     if not isinstance(owners, dict):
         die("owners must be an object {path: shard id}")
+    merged = d.get("merged") or []
+    if not isinstance(merged, list) or not all(isinstance(x, (str, int)) and not isinstance(x, bool) for x in merged):
+        die("merged must be a list of shard ids that were merged earlier")
     w = num(d.get("wait_max_min"))
-    return out(merge_group(_objs(d, "delivered"), _objs(d, "pending"), owners,
-                           w if w is not None else a.wait_max_min))
+    try:
+        r = merge_group(_objs(d, "delivered"), _objs(d, "pending"), owners,
+                        w if w is not None else a.wait_max_min, merged)
+    except ValueError as e:
+        die(str(e))
+    return out(r)
 
 
 # ---- failure location -------------------------------------------------------------------
