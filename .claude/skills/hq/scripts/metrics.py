@@ -5,6 +5,11 @@ Usage: metrics.py <file|dir...> [--format md|json] [--last N] [--project NAME]
                   [--since-version V] [--before-version V]
        metrics.py <file|dir...> --check-changelog CHANGELOG.md [--format md|json]
        metrics.py <file|dir...> --export-anon [--raw] [--last N] [--project NAME]
+       metrics.py <file|dir...> --check-run RUN_ID [--format md|json]
+--check-run validates one run's records (enum values, keys of nested objects, the run line and its task
+count, severity_max vs independent_review.major) and exits 1 when anything is wrong; it is the only mode
+that writes: a missing plugin_version / plugin_version_at_start on the run line is filled in with the
+installed plugin version.
 --export-anon prints an anonymized JSON for sharing: records are first reduced to a
 whitelist of enum/number/boolean fields (all free text, project and goal dropped, run ids
 hashed, timestamps cut to dates), then summarized; --raw also includes those records.
@@ -179,6 +184,55 @@ def reviewed(t):
     return t.get("review_outcome") in REVIEW_OUTCOMES
 
 
+SBR_ROUND_RE = re.compile(r"^(?:0|(?:[CHML]\d+)+)$")
+SBR_PART_RE = re.compile(r"([CHML])(\d+)")
+
+
+def parse_sbr(v):
+    """severity_by_round (v0.24.6) 'M2L5>M1L4>0' -> [{'C': 0, 'H': 0, 'M': 2, 'L': 5}, ...]; None when malformed.
+    One part per cold review round, oldest first; C/H/M/L = critical/high/medium/low counts, 0 = no findings."""
+    if not isinstance(v, str) or not v.strip():
+        return None
+    out = []
+    for part in v.strip().split(">"):
+        part = part.strip()
+        if not SBR_ROUND_RE.match(part):
+            return None
+        d = dict.fromkeys("CHML", 0)
+        for k, c in SBR_PART_RE.findall(part):
+            d[k] += int(c)
+        out.append(d)
+    return out
+
+
+def rounds_of(t):
+    """Cold review rounds (v0.24.6): review_rounds when it is an integer >= 0, else the number of rounds in a
+    well-formed severity_by_round, else None."""
+    v = num(t.get("review_rounds"))
+    if v is not None and v >= 0 and float(v).is_integer():
+        return int(v)
+    sbr = parse_sbr(t.get("severity_by_round"))
+    return len(sbr) if sbr else None
+
+
+def is_rework(t, rounds=True):
+    """review_outcome rework/failed; since v0.24.6 also a task that took >= 2 cold review rounds
+    (multi-round fixes used to pass as one 'pass_with_fixes' and stayed invisible)."""
+    if t.get("review_outcome") in ("rework", "failed"):
+        return True
+    r = rounds_of(t) if rounds else None
+    return r is not None and r >= 2
+
+
+def medium_streak(t):
+    """Longest run of consecutive review rounds that still had a Medium-or-above finding."""
+    best = cur = 0
+    for d in parse_sbr(t.get("severity_by_round")) or []:
+        cur = cur + 1 if d["C"] + d["H"] + d["M"] > 0 else 0
+        best = max(best, cur)
+    return best
+
+
 def verified_unreviewed(t):
     """No review outcome, but verified: verify_pass true and attempts <= 1 (a numeric attempts is required)."""
     a = num(t.get("attempts"))
@@ -267,7 +321,14 @@ def quality(tasks, runs, extra=None, unattributed=0):
         "has_found_issues": any(found_issues(t) for t in tasks),
         "avg_issues_user": rate(sum(issue(t, "user") for t in tasks), n),
         "major_issues": sum(1 for t in tasks if is_major(t, extra)),
-        "rework_rate": rate(sum(1 for t in tasks if t.get("review_outcome") in ("rework", "failed")), n),
+        "rework_rate": rate(sum(1 for t in tasks if is_rework(t)), n),
+        # v0.24.6: tasks that needed >= 3 cold review rounds; review_rounds coverage over reviewed tasks
+        "multi_round_n": sum(1 for t in tasks if (rounds_of(t) or 0) >= 3),
+        "has_review_rounds": any(rounds_of(t) is not None for t in tasks),
+        "review_rounds_n": sum(1 for t in tasks if reviewed(t) and rounds_of(t) is not None),
+        "review_rounds_coverage": rate(sum(1 for t in tasks if reviewed(t) and rounds_of(t) is not None),
+                                       sum(1 for t in tasks if reviewed(t))),
+        "reviewed_n": sum(1 for t in tasks if reviewed(t)),
         "integration_pass_rate": rate(sum(ip), len(ip)),
         "unreviewed_n": sum(1 for t in tasks if not reviewed(t)),
         "verified_unreviewed_n": sum(1 for t in tasks if verified_unreviewed(t)),
@@ -312,6 +373,7 @@ VALID = {
     "score": lambda t: any(score_val(t, d) is not None for d in SCORE_DIMS),
     "independent_review": lambda t: ir_rec(t) is not None,
     "review_wait_min": lambda t: num(t.get("review_wait_min")) is not None and t["review_wait_min"] >= 0,
+    "review_rounds": lambda t: rounds_of(t) is not None,
 }
 
 
@@ -799,7 +861,7 @@ def by_flag(tasks):
         rows.append({"key": k, "n": n, "insufficient": n < MIN_N, **fp_stats(ts),
                      "cov_first_pass": cov_frac(ts, ("attempts", "review_outcome")),
                      "cov_review": cov_frac(ts, ("review_outcome",)),
-                     "rework_rate": rate(sum(1 for t in ts if t.get("review_outcome") in ("rework", "failed")), n),
+                     "rework_rate": rate(sum(1 for t in ts if is_rework(t)), n),
                      "escalation_rate": rate(sum(1 for t in ts if isinstance(t.get("tier_changes"), list) and t["tier_changes"]), n),
                      "avg_cost_usd": mean(cost)})
     return rows
@@ -824,7 +886,7 @@ def by_verify_level(tasks, extra=None):
                      "escaped_per_task": rate(sum(integ(t, extra) + issue(t, "user") for t in ts), n),
                      "escaped_major": sum(1 for t in ts if is_major(t, extra)
                                           and integ(t, extra) + issue(t, "user") > 0),
-                     "rework_rate": rate(sum(1 for t in ts if t.get("review_outcome") in ("rework", "failed")), n)})
+                     "rework_rate": rate(sum(1 for t in ts if is_rework(t)), n)})
     return rows
 
 
@@ -893,7 +955,7 @@ SEG_RE = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?:\[(?P<sel>[^\]]+)\])?$
 # sample size of a selected value: the count that value was computed from, else the row's own size
 N_FIELD = {"ratio_median": "ratio_n", "avg_cost_usd": "cost_n", "avg_tokens": "tokens_n", "cost_per_est_min": "cost_n",
            "low_norm_ratio_median": "low_norm_ratio_n", "low_first_pass_rate": "low_reviewed_n",
-           "first_pass_rate": "reviewed_n", "rate": "tasks",
+           "first_pass_rate": "reviewed_n", "rate": "tasks", "review_rounds_coverage": "reviewed_n",
            "unit_est_error_median": "unit_est_n", "unit_est_bias_median": "unit_est_n",
            "wait_median": "wait_n", "wait_max": "wait_n", "acceptance_rate": "offered"}
 N_KEYS = ("n", "tasks", "shards", "offered")
@@ -1035,16 +1097,24 @@ def parse_changelog(text):
     return entries
 
 
-def rework_k(runs):
+def rework_k(runs, rounds=True):
     ts = [t for r in runs.values() for t in r["tasks"]]
-    return sum(1 for t in ts if t.get("review_outcome") in ("rework", "failed")), len(ts)
+    return sum(1 for t in ts if is_rework(t, rounds)), len(ts)
+
+
+def has_rounds(runs):
+    return any(rounds_of(t) is not None for r in runs.values() for t in r["tasks"])
 
 
 def quality_guard(runs, since, before):
     """Rework rate of runs in [since, before) vs runs < since. Fires when both sides have >= 5 tasks and the
-    rate rose by MORE than 5 percentage points (exactly +5pp does not fire); compared in integers."""
-    pk, pn = rework_k(filter_versions(runs, None, since))
-    qk, qn = rework_k(filter_versions(runs, since, before))
+    rate rose by MORE than 5 percentage points (exactly +5pp does not fire); compared in integers.
+    review_rounds >= 2 counts as rework only when both sides recorded review_rounds: a side without the field
+    would otherwise look better only because its multi-round fixes were not recorded."""
+    pre, post = filter_versions(runs, None, since), filter_versions(runs, since, before)
+    both = has_rounds(pre) and has_rounds(post)
+    pk, pn = rework_k(pre, both)
+    qk, qn = rework_k(post, both)
     if pn >= 5 and qn >= 5 and (qk * pn - pk * qn) * 100 > 5 * pn * qn:
         return "返工率 %.0f%% → %.0f%%" % (pk / pn * 100, qk / qn * 100)
     return None
@@ -1181,6 +1251,29 @@ def quality_signals(add, score, ir, effs, cov):
                 % (e["wait_median"], e["wait_max"]), e["wait_n"], deps=[("review_wait_min", fields["review_wait_min"]["rate"])])
 
 
+# ---------- v0.24.6: multi-round cold reviews whose severity does not come down ----------
+DIVERGE_ROUNDS = 3  # consecutive rounds with a Medium-or-above finding
+
+
+def review_divergence(runs):
+    out = []
+    for rid, r in runs.items():
+        for t in r["tasks"]:
+            k = medium_streak(t)
+            if k >= DIVERGE_ROUNDS:
+                out.append({"run_id": rid, "task_id": t.get("task_id") if isinstance(t.get("task_id"), str) else None,
+                            "rounds": rounds_of(t), "streak": k, "severity_by_round": t["severity_by_round"].strip()})
+    return out
+
+
+def divergence_signals(add, div):
+    # a stop rule (calibration.md 失败规则), not an estimate: no sample threshold, confidence fixed
+    for d in div:
+        add("task %s/%s" % (d["run_id"], d["task_id"] or "-"),
+            "严重度不降：连续 %d 轮冷审都有 Medium 及以上问题（%s），按 calibration.md 失败规则停止原会话续修，"
+            "换新会话做根因设计复审" % (d["streak"], d["severity_by_round"]), d["streak"], conf="strong")
+
+
 # ---------- v0.12.0: capability gaps (run record field capability_gaps) ----------
 GAP_KINDS = ("network", "credential", "local", "purchase", "tool", "permission", "host", "other")
 GAP_REMEDIES = ("env_change", "credential", "attach_local", "handoff_local", "purchase", "install",
@@ -1293,6 +1386,8 @@ def build(runs, corrupt):
     quality_signals(add, bs, ir, effs, cov)
     cap = capability_gaps(runs)
     capability_signals(add, cap)
+    div = review_divergence(runs)
+    divergence_signals(add, div)
     suppressed = [s for s in sig if s.get("suppressed")]
     sig = [s for s in sig if not s.get("suppressed")]
     return {
@@ -1314,7 +1409,7 @@ def build(runs, corrupt):
                      "user_corrections": sum(cnt(t.get("user_corrections")) for t in tasks)},
         "plan": plan,
         "scale_out": sc,
-        "coverage": cov, "by_score": bs, "independent_review": ir, "capability_gaps": cap,
+        "coverage": cov, "by_score": bs, "independent_review": ir, "capability_gaps": cap, "review_divergence": div,
         "by_version": by_version(runs, extra, skip), "by_flag": flags, "by_verify_level": levels, "recommendations": rec,
         "signals": sig, "suppressed_signals": suppressed,
     }
@@ -1380,9 +1475,11 @@ def render_md(rep):
     qo = rep["quality"]["overall"]
     # v0.3.3 columns appear only when the data has them, so old reports look the same
     show_partial, show_attr = bool(qo.get("verify_partial")), bool(qo.get("has_found_issues"))
+    show_rounds = bool(qo.get("has_review_rounds"))
     qh = (["范围", "n", "漂移率", "验证到位率"] + (["partial 数"] if show_partial else [])
           + ["问题/任务 review", "integration（含审核归因）" if show_attr else "integration"]
-          + (["审核归因数", "未归因数"] if show_attr else []) + ["user", "major 数", "返工率", "合并通过率", "备注"])
+          + (["审核归因数", "未归因数"] if show_attr else []) + ["user", "major 数", "返工率"]
+          + (["≥3 轮任务数"] if show_rounds else []) + ["合并通过率", "备注"])
     def qrow(name, q):
         kc = q.get("key_coverage") or {}
         low = [k for k in QUALITY_FIELDS if kc.get(k) is not None and kc[k] < SPARSE_BELOW]
@@ -1396,9 +1493,13 @@ def render_md(rep):
                 + ([q["verify_partial"]] if show_partial else [])
                 + [g("issues", f(q["avg_issues_review"])), (f(q["avg_issues_integration"]) if q["attributed_issues"] else g("issues", f(q["avg_issues_integration"])))]
                 + ([q["attributed_issues"], q["unattributed_found_issues"]] if show_attr else [])
-                + [g("issues", f(q["avg_issues_user"])), q["major_issues"], g("review_outcome", f(q["rework_rate"], "p")),
-                   f(q["integration_pass_rate"], "p"), "；".join(x for x in note if x)])
+                + [g("issues", f(q["avg_issues_user"])), q["major_issues"], g("review_outcome", f(q["rework_rate"], "p"))]
+                + ([q["multi_round_n"]] if show_rounds else [])
+                + [f(q["integration_pass_rate"], "p"), "；".join(x for x in note if x)])
     L += table(qh, [qrow("总体", qo)] + [qrow(q["run_id"], q) for q in rep["quality"]["per_run"]])
+    if show_rounds:
+        L += ["", "返工率 = review_outcome 为 rework/failed，或冷审 ≥ 2 轮（review_rounds，v0.24.6 起）；"
+              "≥3 轮任务数是冷审 3 轮及以上的任务。已审任务的 review_rounds 覆盖率 %s。" % f(qo.get("review_rounds_coverage"), "p")]
     if show_partial:
         L += ["", "验证到位率只算 verify_pass=true；partial（只做了部分验证，如只核对文档、未实机运行）单列，不算到位。"]
     if show_attr:
@@ -1542,7 +1643,7 @@ TOKEN_RE = re.compile(r"^[A-Za-z0-9._:/@+-]{1,64}$")  # model / effort names
 TASK_NUMS = ("tier_score", "est_min", "actual_min", "tokens", "cost_usd", "attempts", "handoffs",
              "derived_tasks", "checkpoints", "user_corrections",
              "units_planned", "units_actual", "unit_min_est", "overhead_min", "test_min", "rework_rounds",
-             "review_wait_min")
+             "review_wait_min", "review_rounds")
 TASK_BOOLS = ("user_manual_adjust", "scope_violation", "drift", "verify_pass", "resplit")
 RUN_NUMS = ("wall_min", "critical_path_min", "tasks", "max_concurrency", "throttle_events",
             "autonomy_stops", "decisions", "standing_seq", "recommended_next", "concurrency_limit",
@@ -1649,6 +1750,9 @@ def anon_task(t, rid, idx, idmap=None):
         o["independent_review"] = {"ran": a_bool(r.get("ran")),
                                    "trigger": a_set(r.get("trigger"), IR_TRIGGERS),
                                    "findings": num(r.get("findings")), "major": num(r.get("major"))}
+    if "severity_by_round" in t:  # structure only: well-formed values survive, anything else is dropped to null
+        sbr = parse_sbr(t["severity_by_round"])
+        o["severity_by_round"] = ">".join("".join("%s%d" % (k, d[k]) for k in "CHML" if d[k]) or "0" for d in sbr) if sbr else None
     if "test_scope" in t:
         o["test_scope"] = t["test_scope"] if isinstance(t["test_scope"], str) and t["test_scope"] in ("related", "full") else None
     if "task_type" in t:
@@ -1730,6 +1834,222 @@ def export_anon(runs, corrupt, raw):
     return o
 
 
+# ---------- v0.24.6: --check-run: validate one run's records, fill in the plugin version ----------
+SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+NESTED_KEYS = {
+    "issues": {"review", "integration", "user", "severity_max"},
+    "independent_review": {"ran", "trigger", "findings", "major"},
+    "score": set(SCORE_DIMS),
+}
+LIST_KEYS = {  # list fields whose items are objects with a closed set of keys
+    "found_issues": {"severity", "origin_task_id"},
+    "followups": {"desc", "fixed_in"},
+    "tier_changes": {"from", "to", "reason"},
+    "capability_gaps": {"kind", "task_id", "remedy", "resolved_by", "degraded", "user_accepted"},
+    "assist_disabled": {"profile", "reason"},
+}
+RUN_VERSION_KEYS = ("plugin_version_at_start", "plugin_version")
+
+
+def installed_version():
+    """(version, source file) of the installed plugin: .hq-install.json next to SKILL.md (install.sh copies),
+    else .claude-plugin/plugin.json two levels up (plugin installs and the repository itself)."""
+    for path in (os.path.join(SKILL_DIR, ".hq-install.json"),
+                 os.path.join(SKILL_DIR, "..", "..", ".claude-plugin", "plugin.json")):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                v = json.load(fh).get("version")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if vnorm(v):
+            return vnorm(v), os.path.normpath(path)
+    return None, None
+
+
+def fill_run_version(files, rid):
+    """Write the installed version into run lines of `rid` whose plugin_version(_at_start) is missing or does not
+    parse as X.Y.Z. Returns (filled {key: version}, source, error)."""
+    ver, src = installed_version()
+    filled = {}
+    for path in files:
+        stem = os.path.splitext(os.path.basename(path))[0]
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.readlines()
+        changed = False
+        for i, line in enumerate(lines):
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict) or rec.get("type") != "run":
+                continue
+            r = rec.get("run_id")
+            if (r if isinstance(r, str) and r else stem) != rid:
+                continue
+            miss = [k for k in RUN_VERSION_KEYS if vtuple(rec.get(k)) is None]
+            if not miss:
+                continue
+            if not ver:
+                return {}, None, "run 行缺 %s，且找不到已安装版本（%s/.hq-install.json 或 .claude-plugin/plugin.json）" % (
+                    "、".join(miss), SKILL_DIR)
+            for k in miss:
+                rec[k] = ver
+                filled[k] = ver
+            lines[i] = json.dumps(rec, ensure_ascii=False) + "\n"
+            changed = True
+        if changed:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.writelines(lines)
+    return filled, src, None
+
+
+def _enum_problem(where, key, v, allowed):
+    if v is None or (isinstance(v, str) and v in allowed):
+        return []
+    return ["%s %s=%s 不在取值表内（%s）" % (where, key, json.dumps(v, ensure_ascii=False), "/".join(sorted(allowed)))]
+
+
+def _shape_problems(where, rec):
+    out = []
+    for k, keys in NESTED_KEYS.items():
+        v = rec.get(k)
+        if v is None:
+            continue
+        if not isinstance(v, dict):
+            out.append("%s %s 应是对象" % (where, k))
+            continue
+        out += ["%s 未知键 %s.%s" % (where, k, x) for x in sorted(set(v) - keys)]
+    for k, keys in LIST_KEYS.items():
+        v = rec.get(k)
+        if v is None:
+            continue
+        if not isinstance(v, list):
+            out.append("%s %s 应是列表" % (where, k))
+            continue
+        for j, it in enumerate(v):
+            if not isinstance(it, dict):
+                out.append("%s %s[%d] 应是对象" % (where, k, j))
+                continue
+            out += ["%s 未知键 %s[].%s" % (where, k, x) for x in sorted(set(it) - keys)]
+    return out
+
+
+def check_task(t):
+    where = "[task %s]" % (t.get("task_id") if isinstance(t.get("task_id"), str) else "?")
+    out = _shape_problems(where, t)
+    for k in ("kind", "risk", "tier", "host", "channel", "verify_level", "review_outcome"):
+        out += _enum_problem(where, k, t.get(k), ENUMS[k])
+    out += _enum_problem(where, "plan_tier", t.get("plan_tier"), ENUMS["tier"])
+    vp = t.get("verify_pass")
+    if vp is not None and not isinstance(vp, bool) and vp != "partial":
+        out.append("%s verify_pass=%s 只能是布尔或 \"partial\"" % (where, json.dumps(vp, ensure_ascii=False)))
+    i = t.get("issues") if isinstance(t.get("issues"), dict) else {}
+    out += _enum_problem(where, "issues.severity_max", i.get("severity_max"), SEVERITY)
+    ir = t.get("independent_review") if isinstance(t.get("independent_review"), dict) else {}
+    out += _enum_problem(where, "independent_review.trigger", ir.get("trigger"), set(IR_TRIGGERS))
+    sc = t.get("score") if isinstance(t.get("score"), dict) else {}
+    out += ["%s score.%s=%s 只能是 0/1/2" % (where, d, json.dumps(sc[d])) for d in SCORE_DIMS
+            if sc.get(d) is not None and score_val(t, d) is None]
+    for x in t.get("found_issues") if isinstance(t.get("found_issues"), list) else []:
+        if isinstance(x, dict):
+            out += _enum_problem(where, "found_issues[].severity", x.get("severity"), {"minor", "major"})
+    for x in t.get("tier_changes") if isinstance(t.get("tier_changes"), list) else []:
+        if isinstance(x, dict):
+            out += _enum_problem(where, "tier_changes[].from", x.get("from"), ENUMS["tier"])
+            out += _enum_problem(where, "tier_changes[].to", x.get("to"), ENUMS["tier"])
+    rr, sbr = t.get("review_rounds"), t.get("severity_by_round")
+    rv = num(rr)
+    if rr is not None and (rv is None or rv < 0 or not float(rv).is_integer()):
+        out.append("%s review_rounds=%s 应是 ≥ 0 的整数" % (where, json.dumps(rr, ensure_ascii=False)))
+    if sbr is not None:
+        p = parse_sbr(sbr)
+        if p is None:
+            out.append("%s severity_by_round=%s 格式不对（每轮如 M2L5，轮间用 >，无问题写 0）" % (where, json.dumps(sbr, ensure_ascii=False)))
+        elif rv is not None and float(rv).is_integer() and rv >= 0 and len(p) != int(rv):
+            out.append("%s severity_by_round 有 %d 轮，review_rounds=%d" % (where, len(p), int(rv)))
+    major = num(ir.get("major"))
+    if major and major > 0 and i.get("severity_max") != "major":
+        out.append("%s independent_review.major=%s，issues.severity_max 却是 %s（应为 major）"
+                   % (where, f(major), json.dumps(i.get("severity_max"), ensure_ascii=False)))
+    return out
+
+
+def check_run_record(run, n_tasks):
+    where = "[run]"
+    out = _shape_problems(where, run)
+    out += _enum_problem(where, "host", run.get("host"), ENUMS["host"])
+    for x in run.get("capability_gaps") if isinstance(run.get("capability_gaps"), list) else []:
+        if isinstance(x, dict):
+            for k, allowed in (("kind", GAP_KINDS), ("remedy", GAP_REMEDIES), ("resolved_by", GAP_RESOLVED)):
+                out += _enum_problem(where, "capability_gaps[].%s" % k, x.get(k), set(allowed))
+    tn = num(run.get("tasks"))
+    if tn is None or tn != n_tasks:
+        out.append("%s tasks=%s，实际 task 行 %d 条" % (where, json.dumps(run.get("tasks"), ensure_ascii=False), n_tasks))
+    out += ["%s %s=%s 解析不出版本号" % (where, k, json.dumps(run.get(k), ensure_ascii=False))
+            for k in RUN_VERSION_KEYS if vtuple(run.get(k)) is None]
+    return out
+
+
+def corrupt_in(files, rid):
+    """Corrupt lines in the files that hold at least one record of `rid` (or are named <rid>.jsonl)."""
+    bad = 0
+    for path in files:
+        stem = os.path.splitext(os.path.basename(path))[0]
+        mine, n = stem == rid, 0
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    n += 1
+                    continue
+                if not isinstance(rec, dict):
+                    n += 1
+                elif (rec.get("run_id") if isinstance(rec.get("run_id"), str) and rec.get("run_id") else stem) == rid:
+                    mine = True
+        bad += n if mine else 0
+    return bad
+
+
+def check_run(files, rid):
+    filled, src, err = fill_run_version(files, rid)
+    runs, _ = load(files)
+    r = runs.get(rid)
+    problems = [err] if err else []
+    if r is None or (r["run"] is None and not r["tasks"]):
+        problems.append("没有找到 run %s 的记录" % rid)
+        return {"run_id": rid, "ok": False, "tasks": 0, "filled": filled, "version_source": src,
+                "problems": problems, "warnings": []}
+    bad = corrupt_in(files, rid)
+    if bad:
+        problems.append("损坏行 %d 条（不是合法 JSON 或不是对象）" % bad)
+    if r["run"] is None:
+        problems.append("[run] 缺 run 行（每批收尾必须追加一行 type:\"run\"）")
+    else:
+        problems += [x for x in check_run_record(r["run"], len(r["tasks"])) if not (err and "解析不出版本号" in x)]
+    for t in r["tasks"]:
+        problems += check_task(t)
+    cov = coverage(r["tasks"])["fields"]
+    warnings = ["关键字段 %s 覆盖率 %s（< 50%%，报告会写“数据不足”）" % (k, f(cov[k]["rate"], "p"))
+                for k in KEY_FIELDS if cov[k]["sparse"]]
+    return {"run_id": rid, "ok": not problems, "tasks": len(r["tasks"]), "filled": filled, "version_source": src,
+            "problems": problems, "warnings": warnings}
+
+
+def render_check_run(res):
+    L = ["# run %s 记录检查" % res["run_id"], ""]
+    if res["filled"]:
+        L.append("- 已写入 %s（来源 %s）" % ("、".join("%s=%s" % kv for kv in sorted(res["filled"].items())),
+                                        res["version_source"]))
+    L.append("- task 行 %d 条；问题 %d 条" % (res["tasks"], len(res["problems"])))
+    L += ["  - " + x for x in res["problems"]]
+    L += ["- 提醒：" + x for x in res["warnings"]]
+    L += ["", "结论：%s" % ("通过" if res["ok"] else "不通过（改正上面的问题后重跑）")]
+    return "\n".join(L) + "\n"
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Summarize hq run records into a metrics report.")
     ap.add_argument("paths", nargs="*", help="jsonl files or directories")
@@ -1742,6 +2062,8 @@ def main(argv=None):
                     help="only runs whose version in effect (plugin_version_at_start, else plugin_version) >= V")
     ap.add_argument("--before-version", metavar="V", help="only runs whose version in effect < V")
     ap.add_argument("--check-changelog", metavar="CHANGELOG", help="evaluate `验收判定` lines of 待验证 entries")
+    ap.add_argument("--check-run", metavar="RUN_ID",
+                    help="validate one run's records (exit 1 on problems) and fill in its plugin_version")
     a = ap.parse_args(argv)
     if a.raw and not a.export_anon:
         ap.error("--raw requires --export-anon")
@@ -1750,6 +2072,10 @@ def main(argv=None):
             ap.error("%s: cannot parse version %r (expected X.Y.Z)" % (opt, v))
     if not a.paths:
         ap.error("paths are required")
+    if a.check_run:
+        res = check_run(collect_files(a.paths), a.check_run)
+        sys.stdout.write(json.dumps(res, ensure_ascii=False, indent=2) + "\n" if a.format == "json" else render_check_run(res))
+        return 0 if res["ok"] else 1
     runs, corrupt = load(collect_files(a.paths))
     if a.project:
         runs = {k: v for k, v in runs.items() if run_project(v) == a.project}
@@ -1772,4 +2098,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

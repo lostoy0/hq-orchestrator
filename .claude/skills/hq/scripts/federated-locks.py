@@ -1163,11 +1163,16 @@ def _build_prompt(b, ctx):
     L.append("- 自审：你的环境能开只读的子会话或子代理，就让它只看 diff 和验收标准做一次审查；不能就在卡片写“未独立审查”。")
     L.append("")
     L.append("## 5. 提交与推送")
-    L.append("- 在分支 %s 上提交，提交信息以 `[%s]` 开头；提交正文写清改了什么、怎么验证的。" % (br, br))
+    L.append("- 在分支 %s 上提交。提交说明：标题遵守仓库自己的提交规范（如 Conventional Commits），正文写清改了什么、怎么验证的，"
+             "正文末尾加一行 `HQ-Task: %s`。" % (br, br))
     if push == "direct":
         L.append("- 推送：`git fetch origin && git rebase origin/%s`，验证通过后 `git push origin HEAD:%s`。禁止强推，不开 PR。" % (target, target))
+    elif target == br:
+        # the batch's target IS the task branch: push it, never forbid it (v0.24.6: the old text said both)
+        L.append("- 推送：`git push origin HEAD:%s`（远端还没有这个分支时就是新建；远端已有且领先时先 `git fetch origin %s && git rebase FETCH_HEAD`）。"
+                 "只推 %s，不要推送到 main 或任何默认分支，禁止强推，不开 PR。" % (br, br, br))
     else:
-        L.append("- 推送：`git fetch origin && git rebase origin/%s`，然后 `git push origin %s`。**不要推送到 %s**，禁止强推，不开 PR。" % (target, br, target))
+        L.append("- 推送：`git fetch origin && git rebase origin/%s`，然后 `git push origin HEAD:%s`。**不要推送到 %s**，禁止强推，不开 PR。" % (target, br, target))
     L.append("- 平台只允许推送到它自己指定的分支：推到那个分支，在卡片里写实际的分支名。仓库没有远程：只在本地分支 %s 上提交，不用推送。" % br)
     L.append("- 用了 A 方式且已推送成功时才清理：`git worktree remove %s`，再 `git worktree prune`；没推送成功就保留，不加 --force。" % wt)
     L.append("")
@@ -1198,6 +1203,18 @@ def _build_prompt(b, ctx):
     L.append("说明: <一句话：卡在哪、缺什么（命令原文和报错）；有未提交的改动写明所在目录>")
     L.append("```")
     return "\n".join(L)
+
+
+_BR = r"[`*]*([A-Za-z0-9._/-]+)"
+_PUSH_RE = re.compile(r"git push origin (?:HEAD:)?([A-Za-z0-9._/-]+)|(?<!不要)(?<!禁止)(?<!不得)推送到\s*" + _BR + r"|只推\s*" + _BR)
+_NOPUSH_RE = re.compile(r"(?:不要|禁止|不得)推送到\s*" + _BR)
+
+
+def push_contradictions(text):
+    """Branch names that a prompt both tells the executor to push to and not to push to (sorted)."""
+    pushed = {x for m in _PUSH_RE.finditer(text) for x in m.groups() if x}
+    banned = {m.group(1) for m in _NOPUSH_RE.finditer(text)}
+    return sorted(pushed & banned)
 
 
 def cmd_render_prompt(args):
@@ -1260,6 +1277,10 @@ def cmd_render_prompt(args):
         if args.id and b["id"] != args.id:
             continue
         prompt = _build_prompt(b, ctx)
+        bad = push_contradictions(prompt)
+        if bad:  # self-check: one branch both pushed to and forbidden would leave the executor unable to push
+            die("批次 %s 的提示词自相矛盾：分支 %s 同时出现在推送和“不要推送到”指令里（检查任务说明和 branch）"
+                % (b["id"], ", ".join(bad)), 4)
         rec = {"id": b["id"], "prompt": prompt, "warnings": lint_pack_text(b["_brief"])}
         if b.get("model") or b.get("effort"):
             rec["recommend"] = {"model": b.get("model"), "effort": b.get("effort"),
@@ -1374,7 +1395,7 @@ def main(argv=None):
     s.add_argument("--minutes", type=float, default=None, help="实际用时（分钟，kind=sync 可选）")
     s.add_argument("--markdown", action="store_true", help="输出带 text 围栏的可复制文案")
 
-    s = sub.add_parser("render-prompt", help="生成外部任务包的模型中立启动提示词（检查任务说明里的模型/宿主专有写法）")
+    s = sub.add_parser("render-prompt", help="生成外部任务包的模型中立启动提示词（检查任务说明里的模型/宿主专有写法；同一分支既要推又不让推时退出码 4）")
     s.add_argument("--plan", required=True, help="计划 JSON；批次带 brief（HQ 写好的任务说明文件，相对计划文件）")
     s.add_argument("--file", help="可选锁表路径：把活跃锁和预留包的写界列进禁止修改")
     s.add_argument("--id", default=None, help="只生成这个批次")
