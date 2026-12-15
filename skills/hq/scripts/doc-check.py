@@ -637,7 +637,12 @@ def check_launch(text, backlog=None, prd=None):
     # scope decided by the recon step (c1): it says which veto items apply to this release
     paid = meta.get("paid")
     if paid not in ("yes", "no"):
-        E("元数据", "paid 必须是 yes 或 no（本版本是否收费，取 c1 侦察的结论；它决定收费流程这类否决项是否适用）")
+        if paid is None:  # checklists written before paid existed: say where to add it and what to put
+            E("元数据", "paid 必须是 yes 或 no：这份检查表没有 paid 这一行（旧版本生成的检查表没有），在文件开头的元数据"
+                      "（两行 `---` 之间）补一行 `paid: yes` 或 `paid: no`，取 c1 侦察的结论（本版本是否收费；"
+                      "`paid: no` 要有依据）；它决定收费流程这类否决项是否适用")
+        else:
+            E("元数据", "paid 必须是 yes 或 no（本版本是否收费，取 c1 侦察的结论；它决定收费流程这类否决项是否适用）")
         paid = None  # not declared: the paid veto items are treated as applicable
     applies = lambda cond: cond is None or paid != "no"
     hs = headings(body)

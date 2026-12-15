@@ -696,6 +696,16 @@ class LaunchCheckTest(unittest.TestCase):
             rc, out = self.run_launch(launch_doc(paid=bad))
             self.assertEqual(rc, 1, out)
             self.assertIn("元数据: paid 必须是 yes 或 no", "\n".join(out["errors"]))
+        # 旧版本生成的检查表没有 paid 这一行：报错里说清在哪补、补什么、取哪一步的结论
+        rc, out = self.run_launch(launch_doc(paid=None))
+        msg = [e for e in out["errors"] if e.startswith("元数据: paid")]
+        self.assertEqual(len(msg), 1, out)
+        for part in ("没有 paid", "两行 `---` 之间", "`paid: yes`", "`paid: no`", "c1"):
+            self.assertIn(part, msg[0])
+        # 写了但取值不对：只说取值不合法，不提“没有这一行”
+        rc, out = self.run_launch(launch_doc(paid="maybe"))
+        msg = [e for e in out["errors"] if e.startswith("元数据: paid")]
+        self.assertNotIn("没有 paid", msg[0])
         # 没声明范围时按收费处理：L-42 不能靠“不适用”跳过
         rc, out = self.run_launch(launch_doc({"L-42": ("不适用", "", "不收费", "")}, paid=None))
         self.assertIn("L-42: 否决项（收费流程不通）在本版本适用，不能写“不适用”", "\n".join(out["errors"]))

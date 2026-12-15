@@ -153,7 +153,7 @@ updated: 2026-11-26
 
 ## 9. 机械检查
 
-能用脚本检查的完成标准都用脚本检查，结果写进评审记录：计划清单用 `scripts/backlog-check.py`，需求文档和竞品报告用 `scripts/doc-check.py prd|research <文件>`，架构文档用 `scripts/doc-check.py arch <architecture.md> --detailed <detailed-design.md> --prd <需求文档>`，原型用 `scripts/prototype-check.py`（静态）和 `scripts/prototype-walk.mjs`（需要 Playwright，逐页逐状态截图并执行流程），上线检查用 `scripts/doc-check.py launch <checklist.md>`。`scripts/stage-status.py --docs <docs_root>` 一次列出所有阶段产物的状态（齐不齐、检查有没有错误、依据的上游是否已更新），`/hq-blueprint` 用它决定跑哪些阶段。脚本报错误时先修再评审，不要把格式问题留给评审者。
+能用脚本检查的完成标准都用脚本检查，结果写进评审记录：计划清单用 `scripts/backlog-check.py`，需求文档和竞品报告用 `scripts/doc-check.py prd|research <文件>`，架构文档用 `scripts/doc-check.py arch <architecture.md> --detailed <detailed-design.md> --prd <需求文档>`，原型用 `scripts/prototype-check.py`（静态）和 `scripts/prototype-walk.mjs`（需要 Playwright，逐页逐状态截图并执行流程），上线检查用 `scripts/doc-check.py launch <checklist.md> --backlog <backlog.json> --prd <需求文档>`（有计划清单、需求文档就带上）。`scripts/stage-status.py --docs <docs_root>` 一次列出所有阶段产物的状态（齐不齐、检查有没有错误、依据的上游是否已更新），`/hq-blueprint` 用它决定跑哪些阶段。脚本报错误时先修再评审，不要把格式问题留给评审者。
 
 ## 10. 接管已有产物
 

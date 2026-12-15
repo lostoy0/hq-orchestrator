@@ -894,7 +894,7 @@ The PLAYBOOK's `runs_persist`:
 |---|---|---|
 | `off` | Records stay in local `.hq/runs/` (local runs also copy to `~/.claude/hq/runs/`) | Local-only use |
 | `branch` | After each batch, `runs-persist.sh save branch` writes the records under `runs/` on a dedicated `hq/runs` branch and pushes it; append-only, safe with several sessions writing at once, never touches the working tree or the current branch | Cloud (recommended; `/hq` asks once at the end of the first cloud run) |
-| `commit` | `runs-persist.sh save commit` commits only the record files to the current branch, pushed with the batch | Automatic fallback when `hq/runs` cannot be pushed |
+| `commit` | `runs-persist.sh save commit` commits only the record files to the current branch, pushed with the batch | Projects that cannot use a dedicated branch (your call; when `hq/runs` cannot be pushed the records stay on the local branch, and the setting is never switched here automatically) |
 
 `/hq-retro` first runs `runs-persist.sh fetch` to copy the `hq/runs` records into `.hq/runs-archive/`, then summarizes them with the local records (each run counted once). `hq/runs` is a separate history branch; do not merge it into other branches.
 

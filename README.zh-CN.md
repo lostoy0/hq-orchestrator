@@ -894,7 +894,7 @@ PLAYBOOK 的 `runs_persist`：
 |---|---|---|
 | `off` | 只写本地 `.hq/runs/`（本地运行另存 `~/.claude/hq/runs/`） | 只在本地用 |
 | `branch` | 每批结束后 `runs-persist.sh save branch`：把记录写进专用分支 `hq/runs` 的 `runs/` 下并推送；只追加，多个会话同时写不冲突，不碰工作区和当前分支 | 云端（推荐；云端第一次运行结束时 `/hq` 会问你一次） |
-| `commit` | `runs-persist.sh save commit`：只把记录文件提交到当前分支，随本批改动一起推 | 推不上 `hq/runs` 时自动降级到这里 |
+| `commit` | `runs-persist.sh save commit`：只把记录文件提交到当前分支，随本批改动一起推 | 不能用专用分支的项目（由你决定；`hq/runs` 推不上去时记录先留在本地分支，保存方式不会自动改成这里） |
 
 `/hq-retro` 会先运行 `runs-persist.sh fetch` 把 `hq/runs` 上的记录取到 `.hq/runs-archive/`，再和本地记录一起汇总（同一次运行只算一次）。`hq/runs` 是独立的历史分支，不要合并进别的分支。
 

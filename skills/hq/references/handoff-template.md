@@ -95,7 +95,7 @@ QUESTIONS: <需要用户决定的事；没有写 none>
 - HQ 独占文件（严禁外部会话触碰）：<hq_exclusive_files 列表>
 - 公共收敛文件（任一时刻最多归属 1 个会话）：<convergent_files 列表>
 - 成对下发规约：每次输出外部会话启动提示词时，必须同步在下方配好可直接 1 秒复制的【HQ 开工报备】（单项版 + 多批组合版）
-- 三张卡片自动响应：收到【HQ 开工报备】→ 落锁不打断在跑子 Agent；收到【HQ 同步汇报卡片】→ git pull + federated-locks.py audit 零越界审计 + 释锁 + 自动接力；收到【HQ 释放锁报备】→ 释锁并回流队列
+- 三张卡片自动响应：收到【HQ 开工报备】→ 落锁不打断在跑子 Agent；收到【HQ 同步汇报卡片】→ git fetch + 合并前 federated-locks.py audit 零越界审计（分支模式 --target/--candidate，直推模式 --range；审计通过前不 merge、不 pull）+ 按 SKILL.md 第 8 步审核后合入 + 释锁 + 自动接力；收到【HQ 释放锁报备】→ 释锁并回流队列
 
 ## 3. 当前活跃外部锁快照（接班后请以锁表文件为准）
 <粘贴 `federated-locks.py status --file <锁表> --markdown` 输出；无活跃锁写“无”>

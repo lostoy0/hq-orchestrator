@@ -22,7 +22,7 @@
 
 ## 未发布（第 0 波优先 5 组，2026-12-15）
 
-来源：三方交叉评审定稿 `.hq/retro/2026-12-15-cross-review.md` 第 0 波的优先 5 组（上线与需求否决、归并与接力、授权与提交边界、记录保护、资源误判）。普通改动，不升版本号；`skills/hq/SKILL.md` 只改了第 88 行一处，其余需要接线的地方见各条“没改的部分”，留给后续波次。
+来源：三方交叉评审定稿 `.hq/retro/2026-12-15-cross-review.md` 第 0 波的优先 5 组（上线与需求否决、归并与接力、授权与提交边界、记录保护、资源误判）。普通改动，不升版本号；主流程和相关文档的接线见本段最后一条。
 
 ### 清单检查：需求文档的 P0 必须进清单；依赖已取消任务、验证下限、归属重叠、并列关键任务
 - **改动**（`skills/hq/scripts/backlog-check.py`；`skills/hq/references/backlog-schema.md` 的 requirements、tasks 字段表和“检查”一节；`skills/hq/SKILL.md`“按计划执行”的“先检查”一条；`skills/hq-plan/SKILL.md` 第 6 节“转换”一处；`tests/test_backlog_check.py`、`tests/test_stage_status.py`）：
@@ -126,7 +126,7 @@
   - 测试 23 项（改前 21 项失败；没失败的 2 项是守护：完全没配身份时仍用 `hq-worker` 兜底，旧版本留下的 worker 目录 `state` 口径不变）。覆盖：正常提交、无改动、`read-only`、CLI 失败、身份残缺、`useConfigOnly`、`index.lock` 占用后重试、嵌套仓库（有无提交）、worker 切走分支、worker 自己提交、`commit` 子命令的幂等和各种拒绝。
 - **原因/假设**：CX-17、AG-18、C-05：代提交失败（身份残缺、`index.lock`、嵌套仓库、worker 切了分支）时旧脚本只往日志里写一句，`status` 仍是 `done`、退出码 0，分支上没有提交，主会话按“已交付”归并的是空分支。假设：提交结果单列后，主会话不再把空分支当交付；失败的改动留在 worktree 可重试，不会被清理掉。
 - **验收指标**：W 通道任务里“`done` 但 `hq/<id>` 没有新提交”的情况为 0；`commit_failed`/`commit_blocked` 的任务没有被清理 worktree。
-- **验收判定**：不适用：运行记录里没有代提交结果的字段（`SKILL.md` 接线前主会话也不会读 `status.commit`）；行为由 `tests/test_cli_worker_boundary.sh` 的固定回归把关，复盘时人工核对。
+- **验收判定**：不适用：运行记录里没有代提交结果的字段；行为由 `tests/test_cli_worker_boundary.sh` 的固定回归把关，复盘时人工核对。
 - **状态**：待验证
 - **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
 
@@ -184,7 +184,7 @@
   - `save branch`、`save commit` 新增 `--no-push`；环境变量 `HQ_NO_PUSH` 非空且不是 `0`/`false`/`no` 时同样禁推。禁推时 `save branch` 只更新本地分支 `hq/runs`、不调用 `git push`，输出 `SAVED … pushed=no reason=no-push`，退出码 0（没有远程时也一样）；`save commit` 本来就不推送，输出同样带 `reason=no-push`。`fetch` 只读远程，不受影响。
   - 推送失败（退出码仍是 3）：输出加 `saved_local=yes`，stderr 写明记录已在本地分支、可稍后重试 `save branch`、保存方式不变，不要因此改 PLAYBOOK 的 `runs_persist`，要改或本批改用 `save commit` 先问用户；用法说明去掉“可改用 commit 模式”。
   - 测试新增 17 个断言（改前 12 个失败）：禁推时远程的 ref 和对象文件都不变（`--no-push`、`HQ_NO_PUSH=1`、没有远程三种情况）、本地分支是最新记录、`HQ_NO_PUSH=0` 照常推送、`save commit --no-push`、推送失败的输出与提示、用法说明；旧用例 6 只是不再把 stderr 打到测试输出。
-  - **没改的部分**：`SKILL.md` 第 157 行（停机第 4 步“`runs_persist` 开启时照常保存”）和第 325 行（“退出码 3 就改用 `save commit`，并把 PLAYBOOK 改成 `runs_persist: commit`”）本次不能改（本批只允许改 `SKILL.md` 第 88 行附近）。在后续波次接线之前，主会话按 `SKILL.md` 现有文字收尾时不会带 `--no-push`，第 325 行与脚本的新提示相互矛盾；README“保存运行记录”表里“推不上 `hq/runs` 时自动降级到这里”同样待那时一起改。
+  - `SKILL.md` 第 157、325 行和 README“推不上 `hq/runs` 时自动降级到这里”的接线见本段最后一条。
 - **原因/假设**：CX-04：`/hq --stop --no-push` 要求只做本地提交，`runs_persist: branch` 的收尾保存却照常推送；A-26：推送失败一次就把 PLAYBOOK 永久改成 commit 模式，运行记录进主干历史且不问用户。假设：脚本层有了禁推开关并在失败时明说“保存方式不变”，`SKILL.md` 接线后，禁推的收尾不再有远端写入，推送失败不再悄悄改策略。
 - **验收指标**：`SKILL.md` 接线后，带 `--no-push` 收口的运行在远端 `hq/runs` 上没有新提交；PLAYBOOK 的 `runs_persist` 不再因推送失败被改。
 - **验收判定**：不适用：运行记录里没有“收尾是否禁推”“远端写入次数”“保存方式是否变更”的字段；行为由 `tests/test_runs_persist.sh` 的固定回归把关，接线后复盘人工核对。
@@ -198,7 +198,7 @@
   - 报告总览单列“版本未知的 run”（JSON `overview.runs_without_version`）；它们本来就不进 `--since-version`/`--before-version` 和验收判定的版本切分。
   - 新增 `metrics.py <记录目录> --start-run <run_id>`：一批开始时调用，在 `<目录>/<run_id>.jsonl` 写下 run 行的开头（`started_at`、`plugin_version_at_start` = 当时已安装的版本）。这个 run 已有任何记录、找不到已安装版本、`run_id` 不能当文件名时拒绝写入。这是脚本唯一自己取“已安装版本”的地方。
   - 新增 `--check-run <run_id> --fill-version <版本>`：显式补写，版本由调用方给出。已有合法版本的字段不改；与 run 行已记的版本矛盾时不补并说明（要补的起始版本晚于已记的 `plugin_version`，或要补的 `plugin_version` 早于已记的起始版本）；同一个 run 有多条 run 行时不补。只重写 run 行这一行，其余各行逐字节保留；写同目录临时文件后 `os.replace` 原子替换，读取之后文件被追加过就放弃、原文件不动。
-  - 把 `--start-run` 接进 `SKILL.md` 第 9 步属于后续波次；在那之前按现行流程收尾的批次会在 `--check-run` 看到“版本未知”并按提示补一次 `--fill-version`。
+  - `--start-run`、`--task-ids` 接进主流程见本段最后一条；接线之前开工的批次没有起始版本，`--check-run` 会报“版本未知”，确知版本时补一次 `--fill-version`。
 - **原因/假设**：三方交叉评审（2026-12-15）C1，来源 AG-04、CX-20、A-01、A-15。对本仓库 5 个真实运行（全部是 v0.10.6）各跑一次 `--check-run`，其中 2 个只有 `plugin_version`、没有起始版本的 run 被写成 `plugin_version_at_start=0.24.6`，按版本分组从 `0.10.6 × 5` 变成 `0.10.6 × 3 + 0.24.6 × 2`，6 条待验证条目的判定从“样本不足”一起翻成“未达到”（质量护栏“返工率 0% → 14%”）。写入方式是读全文后以 `"w"` 重开：截断后中断会留下 0 字节文件，读写之间别的会话追加的行会丢，非 UTF-8 的行被按替换字符重编码。假设：校验只读之后，复查旧运行不再改变被测对象；起始版本只在开工那一刻取，事后不猜，版本切分才可信。
 - **验收指标**：上述反例全部转为预期结果并收进回归测试（校验前后文件哈希一致、按版本分组不变、判定不翻转；写入失败或写入期间被追加时原文件不动；非 UTF-8 行逐字节保留），全量测试通过。运行期：下次复盘的 3f 里不再出现“旧运行被归到当前版本”，总览的“版本未知的 run”能对上实际缺版本的批次。
 - **验收判定**：不适用：这条改的是校验是否改写文件，由固定回归测试判定（`tests/test_metrics_record_guard.py`）；运行期要看的“有没有旧运行被改记版本”在 `metrics.py` 的 JSON 报告里没有可取的数值（`runs_without_version` 是列表，判定语法取不到“0 个”）。
@@ -241,6 +241,28 @@
 - **原因/假设**：macOS 按需创建 1GB 交换文件，用过 1GB 以上占比就会过半，`swap_used_pct > 50 → RED` 让开发机常年 RED/0 槽（AG-03、C-08：评审机实测 RED/0，而内核压力级别只是 2；台账靠用户口头豁免）。假设：改判据后 macOS 不再因交换区占比被判 RED；重任务仍受真实可用内存约束（Codex 的公式对照：本机重任务仍是 0 槽，轻任务 0→1；本次实现在 2026-12-15 本机实跑结果相同），不以放宽资源换并发。
 - **验收指标**：macOS 本机运行的资源基线里，`limited_by` 不再出现 `swap`，`reason` 不再出现“大量使用交换区”；`throttle_events` 不因此上升。
 - **验收判定**：不适用：`metrics.py` 的报告没有资源等级和受限项的字段；行为由 `tests/test_resources.sh` 的固定回归把关，复盘时人工核对台账“资源基线”和 `throttle_events`。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 接线：主流程和相关文档改用本段各条的新行为
+- **改动**（`skills/hq/SKILL.md`；`PROMPT.md`；`skills/hq/references/handoff-template.md`、`references/stages/common.md`；`skills/hq-plan/SKILL.md`；`skills/hq-launch/SKILL.md`；`skills/hq/scripts/doc-check.py` 的缺 `paid` 报错；`tests/test_doc_check.py`；`README.md`、`README.zh-CN.md`“保存运行记录”表）：
+  - `SKILL.md`（70468 → 73948 字节，388 → 389 行；main 上是 70211 字节）。先删被替代的旧说法再写新的，不搬章节、不拆文件：
+    - 按计划执行（E）：依赖纳入本批时不纳入 `dropped`；拆出的子任务（`B-003a`）只记台账、不写进清单（清单的编号规则也不收这种写法），拆开的任务等子任务全部完成才回写 `done`；回写后的 `backlog-check.py` 同样带 `--prd`。
+    - `/hq --sync`（A）：`git fetch` → **合并前** `federated-locks.py audit`（分支模式 `--target/--candidate`，直推模式 `--range`）→ 审核 → 合入；审计通过前不 `merge`、不 `pull`；卡片只是声明，`未提供` 或互相矛盾的栏按没有证据处理。替换原来的“`git fetch/pull` → 对 `git diff --name-only` 审计”。
+    - `/hq --report`、`/hq --stop` 的卡片（A）：同步卡片 `--base` 改为推送前终检的目标旧提交（不是派发基线），补 `--cleanup`、`--risks`；释放卡补 `--remote-status`。
+    - `/hq --stop` 第 3 步（A）：外部会话直推目标分支只限 `DONE`，且要在变基后做写界终检（`git status --short` 无输出、`audit --target origin/<目标分支> --candidate HEAD` 零越界）；`PARTIAL`、终检做不了或反复推不上时改推 `hq/<会话ID>`。
+    - `/hq --stop` 第 4 步、第 9 步保存（F12）：带 `--no-push` 收口时用 `save branch --no-push`；`save branch` 退出码 3 时记录已在本地分支，保存方式不变，要改成 `commit` 先问用户。删掉原来的“改用 `save commit` 并把 PLAYBOOK 改成 `runs_persist: commit`”。
+    - 第 1 步（F、C）：W 通道写明无沙箱后端默认拒绝、问过用户后 `allow-unsandboxed`；生成 `run_id` 后运行 `metrics.py --start-run`。
+    - 第 5 步（D1）：受限项看 `limited_by`/`limits`；macOS 按内核内存压力级别判，交换区占比只作参考；“交换区持续上涨”比较前后两次的 `swap_used_mb`。
+    - 第 6 步（F3）：W 任务 `start` 用 `--owns` 传归属文件。
+    - 第 8 步（B、F）：`delivered` 为真只表示收到完整的完成声明；W 的 `commit_failed`/`commit_blocked` 不算交付，处理后 `commit --id` 重试，worktree 不清理；查漂移用主仓库里的提交区间，不进 worker 的 worktree 跑裸 git，W 另看 `commit.unowned_tracked`、`worker_commits` 和 `main_workspace`；分片校验失败时按 `locate` 的 `next` 回退并在保留组上重跑，替换原来的“只回退或修复那一片”。未做 S1 的统一门禁。
+    - 第 9 步（C）：`--check-run` 加 `--task-ids <本批应有的任务编号>`，写明它只读、不把 `tasks` 改成实有行数凑数；更新记录写完整行；版本字段由 `--start-run` 写起始版本、确知版本才 `--fill-version`（删掉“`--check-run` 按已安装版本补写”）；写进 `~/.claude/hq/runs/` 的行都带 `project`。
+    - PLAYBOOK `worker_clis`（F6）：列在这里或 `assist` 里不等于授权无沙箱运行。
+  - 清单外：`PROMPT.md` 控并发一条把“大量用交换区”改为内存压力级别（macOS 不看交换区占比）；`handoff-template.md` 同步卡片的响应改为“fetch → 合并前审计 → 审核后合入”；`stages/common.md` 上线检查命令带 `--backlog`、`--prd`；`hq-plan/SKILL.md` 第 1 节“已有代码实现了部分需求”改为写 `implemented` 证据；README“保存运行记录”表的 `commit` 一行不再写“推不上时自动降级到这里”。
+  - 旧检查表缺 `paid`：`hq-launch/SKILL.md` 的 c1 写明更新已有 `launch/checklist.md` 时先按 c1 的结论补上 `paid`；`doc-check.py launch` 在缺这一行时报“这份检查表没有 paid 这一行……在文件开头的元数据（两行 `---` 之间）补一行 `paid: yes` 或 `paid: no`，取 c1 侦察的结论”，取值写错时报错不变；退出码和判定不变。测试在 `test_paid_scope_must_be_declared` 里加断言（改前失败）。
+- **原因/假设**：本段前面各条的脚本行为要靠主流程的文字触发：不接线时主会话不传 `--owns`、不读 `status.commit`、收尾不带 `--no-push`、推送失败仍改 PLAYBOOK、每批 `--check-run` 都报“版本未知”、`/hq --sync` 先 pull 再审计。假设：接线后这些行为在实际运行里生效；第四节待主人决定的问题一律按各条现有的默认做法写，不改脚本行为。
+- **验收指标**：接线后的头 3 个批次：`--check-run` 不再报“版本未知”；`overview.missing_task_records`、`extra_task_records` 为 0；W 任务分支上没有归属外文件；没有因推送失败被改掉的 `runs_persist`。
+- **验收判定**：不适用：本段还没有版本号，`since` 无从切分；W 分支文件和 `runs_persist` 变更也不在运行记录里。发版后可补 `overview.missing_task_records <= 0 since=<版本>`。
 - **状态**：待验证
 - **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
 
