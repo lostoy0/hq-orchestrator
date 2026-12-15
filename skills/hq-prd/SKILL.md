@@ -12,7 +12,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 ## 先读
 
-1. 找 hq 技能目录 `<hq>`：本文件同级的 `../hq/`（里面有 `SKILL.md`）；没有就读 `~/.hq/skill-path`；再没有就用 shell 查找：`find ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills -path '*hq/SKILL.md' 2>/dev/null | head -1`，取其目录。
+1. 找 hq 技能目录 `<hq>`：先用当前生效的技能根（本文件同级的 `../hq/`，里面有 `SKILL.md`）；没有再读 `~/.hq/skill-path`；都没有才用 shell 查找：`find .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills ~/.gemini/config/skills -path '*hq/SKILL.md' 2>/dev/null | head -1`，取其目录。
 2. 读 `<hq>/SKILL.md`（主流程：本次运行按它执行）、`<hq>/references/stages/common.md`（阶段通用规则）、`<hq>/references/roles/pm.md`，以及本文件同级的 `template.md`（文档格式）。要做竞品速览时再读同级的 `../hq-research/SKILL.md` 和 `../hq-research/template.md`。
 3. 台账头部写 `stage: prd`。
 
@@ -52,7 +52,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 | d1 侦察 | 只读：读全部输入和代码，产出产品目标、目标用户、核心场景、已有功能（含已实现的）、约束、输入之间的冲突、候选的待决定事项 | research | T2 | - |
 | d2 竞品速览 | 只在第 2 节要求时做 | research | 按 `/hq-research` | d1 |
 | d3 骨架与关键决策 | 写第 1、2、6 章（概述、范围、商业化）的完整内容；列出全部功能和非功能需求的编号、标题、模块、优先级，给每个模块分好编号段（如账号 F-001–F-019、记账 F-020–F-039）；列出 `D-xx`，每条附推荐 | docs | T3（全新产品、商业模式未定时 T4） | d1、d2 |
-| d4 功能详写 | 按模块写第 4 章的功能需求；功能超过约 15 个时每个模块一个任务并行，每个任务只写自己的编号段；另一个任务写第 5 章非功能需求 | docs | T2–T3 | d3 |
+| d4 功能详写 | 按模块写第 4 章的功能需求；功能超过约 15 个时每个模块一个任务并行，各写片段：每个任务只写自己的编号段，交到 `.hq/fragments/prd/<模块>.md`，不直接改需求文档；另一个任务写第 5 章非功能需求的片段；由 d5 一人合稿 | docs | T2–T3 | d3 |
 | d5 合稿 | 合并 d4；写第 3、7–11 章（用户旅程、埋点、上线必需项、风险、假设与待确认、需求索引）；统一术语，检查前后一致 | docs | T3 | d4 |
 | d6 检查 | 主会话运行 `python3 <hq>/scripts/doc-check.py prd <需求文档>`，有错误就交回 d5 修改，直到没有错误 | - | - | d5 |
 | d7 评审 | 评审团并行，按 `common.md` 第 5 节 | review | 按角色卡 | d6 |

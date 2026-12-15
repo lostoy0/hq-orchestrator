@@ -38,7 +38,7 @@
 - 一键安装：`./install.sh --host auto`（自动检测）或 `--host opencode,cursor`。默认的最小目录布局下，OpenCode 通常从 `~/.agents/skills` 读到，Cursor 从 `~/.claude/skills` 读到；`./install.sh --list` 可以先看计划。
 - 也可用社区通用安装器：`npx skills add lostoy0/hq-orchestrator -a opencode -a cursor`（是否完整复制 `scripts/`、`references/` 待核实；缺了脚本时资源检测和 W 通道不可用）。
 - 调用：在会话里说“用 hq 技能 + 目标”，或按该工具的技能触发方式。
-- 脚本路径：先读 `~/.hq/skill-path`（安装脚本写入的 hq 目录），再按 SKILL.md 第 1 步的 find 路径找。
+- 脚本路径：按 `SKILL.md` 第 1 步“技能根”的顺序找：当前生效的技能根 → `~/.hq/skill-path`（安装脚本写入的 hq 目录）→ 那里的查找命令；脚本在 `<hq>/scripts/`。
 
 ## 5. 已知限制与待核实项
 

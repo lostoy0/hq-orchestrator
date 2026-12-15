@@ -20,12 +20,67 @@
 
 ---
 
-## 未发布（第 0 波，2026-12-15）
+## 未发布（第 0 波、第 1 波，2026-12-15）
 
-来源：三方交叉评审定稿 `.hq/retro/2026-12-15-cross-review.md` 第 0 波。普通改动，不升版本号。本段分两批，新的在前：
+来源：三方交叉评审定稿 `.hq/retro/2026-12-15-cross-review.md` 第 0 波和第 1 波。普通改动，不升版本号。本段分三批，新的在前：
 
+- 第 1 波 S1–S6（结构性改造：归并前统一门禁、交付状态分开记、审核收口办法、记录命令、入口分流与侦察脚本、蓝图跳过证据与发布回执），见下面以“第 1 波”开头的六条。
 - 其余条目（包 A：A1、A2、A3、A5、A7；包 B：B2、B4、B5；包 C：C3、C4、C5、C7、C8；包 D：D2、D3；包 E：E1 余项、E2、E4、E5、E6；包 F：F4、F7、F8、F9、F10、F11），主流程和相关文档的接线见“第 0 波其余条目的接线”一条；
 - 优先 5 组（上线与需求否决、归并与接力、授权与提交边界、记录保护、资源误判），接线见“接线（优先 5 组）”一条。
+
+### 第 1 波 S1：归并前统一门禁（`merge-gate.py`），A、B、W、F 四个通道共用一个入口
+- **改动**：新增 `skills/hq/scripts/merge-gate.py`（复用 `federated-locks.py` 的 git 与写界函数，不另起一套）。`check` 用派发基线和实际候选提交比较（候选变基过时按与目标的共同基点，并提示），另列未提交、已暂存和未跟踪项（A 用 `--worktree` 指向任务的 worktree，W 读 `cli-worker` 的代提交结果、`unowned_tracked` 和主工作区快照），枚举新增、删除、改名两端，查写界（`--owns`/`--owns-file`/锁表 `--lock-file --id`）和受保护文件；删测试、新增跳过标记只进 `review_flags` 提示复核；没有改动默认不通过，只读或无需改动的任务加 `--allow-empty`。`same` 在合入前确认分支还指着审过的那个提交。`SKILL.md` 第 8 步“查漂移”、`/hq --sync` 和 `federated-sessions.md` 的收口改为调用它。
+- **原因/假设**：三方评审（CX-02、AG-11、AG-16、CX-D7）复现：第 8 步写的是 `git fetch` 加无参数 `git diff --stat`，看不见已提交的越界改动；各通道各查各的。假设统一入口按提交区间审之后，越界改动在合入前都能拦下，合法的无改动任务照样通过。
+- **验收指标**：`tests/test_merge_gate.py` 24 个用例（改动前脚本不存在，全部失败），全量测试通过；之后的复盘里不再出现“合入后才发现越界或审的不是合入的那个提交”。
+- **验收判定**：不适用：由固定回归测试把关；运行记录里的 `scope_violation` 由门禁输出填，复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 第 1 波 S2：交付状态分开记，只有验收通过且提交已集成的任务才解锁后继
+- **改动**：`record.py mark` 分开记进程退出、已提交（或无需改动）、声明交付（`DONE`/`PARTIAL`）、已验收、提交已集成；部分交付逐项记（`--items`、`--remaining`、`--accepted --items`）；`record.py ready` 只把自身验收通过且提交已集成（是 `--integration` 分支的祖先）的任务或子项算完成，列出新解锁的后继和要回流的项。`metrics.py` 认识 `delivery` 嵌套字段和 `dispatched_at`/`finished_at`。`SKILL.md` 第 8 步、`/hq --sync` 的 PARTIAL 收口和自动接力改用它。
+- **原因/假设**：CX-06、CX-17、AG-02、CX-D1：现在只查越界就把卡片里声明完成的项标 DONE 并自动接力，进程退出、提交、声明、验收混成一个状态。假设分开记之后，没验收或没集成的产物不再被后继当作依据。
+- **验收指标**：`tests/test_record_delivery.py` 的四态与逐项用例（改动前全部失败），全量测试通过；复盘里不再出现“后继基于未验收或未合入的产物开工”。
+- **验收判定**：不适用：由固定回归测试把关。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 第 1 波 S3：审核的通用收口办法（`references/review-protocol.md`），代码、文档、F 通道共用
+- **改动**：新增 `skills/hq/references/review-protocol.md`：保留现有触发门槛（不给小修新增全量审核）；首轮全量审、审核者不看实现者的结论，宿主文档第 5 节注明能否空历史派发（不能就标“同上下文复核”）；只读审核者返回结构化意见、主会话落盘；逐条分诊（采纳、驳回写理由、延后进待办）；次轮只看上轮意见、修复改动和受影响的回归；默认 2 轮、高风险 3 轮，到上限仍有阻断就停下走根因复核或问用户，不自动通过；影响验收、数据、权限、回滚的问题任何轮次照拦，其余后发问题记迟到发现；“连续两轮同类不通过”和“连续三轮有 Medium 及以上”分别保留；高风险任务统一为“合入前审候选、合入后复测组合”；F 通道按裁决 1 收口（Critical 和 High 清零，Medium 逐条分诊）。`stages/common.md` 第 5 节、`federated-sessions.md` 的审核环节、8 个宿主文档、`SKILL.md` 第 8 步改为引用它。
+- **原因/假设**：CL-02、CX-13、CX-09、AG-21、AG-09：审核轮次无上限容易发散，第 8 步两处对高风险任务的写法相反，F 通道的收口标准各写各的。假设统一后审核轮数收敛、不再出现“到上限自动通过”。
+- **验收指标**：`tests/test_doc_wiring.py` 的 S3 用例（改动前失败），全量测试通过；复盘时审核轮数达到上限的任务都有根因复核或用户决定的记录。
+- **验收判定**：不适用：文档规则，由接线测试把关；轮数和每轮严重度由 `record.py finish` 从审核记录补进 `review_rounds`、`severity_by_round`，复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 第 1 波 S4：记录命令（`record.py`），派发时整批登记一次，收尾只填判断类字段
+- **改动**：新增 `skills/hq/scripts/record.py`：`register` 派发时整批登记一次（任务号含主会话自己做的、派生的审核和重试；归属、授权、基线、验收引用、依赖），登记表 `<run>.tasks.json`；`finish` 从登记表、worker 目录、门禁输出、审核记录和 git 补事实（档位、模型、通道、用时、尝试次数、越界、审核轮数和每轮严重度、交付状态），主会话只填约 10 个判断类字段，传事实字段会被拒；时间戳由脚本打；写入前按 `metrics.py` 校验，不过整批不写；返回运行中告警（审核轮数到上限、尝试 2 次、花费到预算 80%、费用未知）；`close` 收口 run 行并按登记的任务号跑 `--check-run`；`ledger` 把台账任务表渲染在 `<!-- hq:tasks -->` 标记之间；`show`、`status` 中断后读回。兼容没有 worker 目录的 A 通道和主会话任务，不做状态机。`SKILL.md` 第 6、9 步改用它（第 9 步缩短，主会话不必再读 `metrics-schema.md`），台账模板的任务表改为由记录渲染。
+- **原因/假设**：CL-03、AG-16、CX-22、CX-29、CX-32 等：手写记录漏行（一批声明 6 条只写了 4 条）、字段靠主会话抄、写错了到复盘才发现。假设改成登记加补事实后，记录不再缺行，主会话花在记录上的上下文明显减少。
+- **验收指标**：`tests/test_record.py`、`tests/test_record_delivery.py`（改动前脚本不存在，全部失败），全量测试通过；之后的运行 `--check-run` 的 `missing_records` 为 0。
+- **验收判定**：不适用：由固定回归测试把关；缺行情况复盘时看 `--check-run` 输出。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 第 1 波 S5：入口分流、可选模式按需读取、侦察脚本（`preflight.py`）、矛盾清理
+- **改动**：
+  - `SKILL.md` 第 0 步改为入口分流：控制命令（`--report`、`--stop`、`--update`、`--lock`/`--sync`/`--unlock`/`--handoff` 和粘贴的卡片、`--assist-show`）只做命令本身；可直接做的小任务写明不受“3 次工具调用”限制，仍按风险验证；从零目标且缺需求、架构、计划时建议 `/hq-blueprint`（不自动运行）；其余进入编排。铁律 1 同步改写。
+  - 可选模式移到按需读取的 `references/modes/`：`assist.md`、`standing.md`、`backlog.md`、`federated.md`、`report-stop.md`（内容原样搬移，只改了互相引用）；铁律、质量门槛、验证分级、停止条件、被权限拒绝的处理留在主文件。`SKILL.md` 从 75,689 字节降到 50,676 字节。
+  - description 从 815 字符压到 317 字符（dsh 默认截断在 500），去掉标题里的版本号（`SKILL.md`、`PROMPT.md`）。
+  - 推送、合入、保存、清理的授权收成一张“授权表”（`自主决策与停止条件` 一节）：`--no-push` 时所有收尾出口远端零写入；未交付的工作区不清理，汇报写本地 SHA 和路径；第 9 步、`report-stop.md` 改为引用它。
+  - 新增 `scripts/preflight.py`：第 1 步确定性的读取一次做完（PLAYBOOK 授权项含默认值、台账模式、仓库、CI 触发规则、资源、辅助配置检查、文档阶段状态），只读；工具可用性、授权和实测仍由主会话做。
+  - 矛盾清理：`calibration.md` 的 dsh 档位行改为指向 `hosts/dsh.md` 第 3 节（原行含 dsh 不支持的 `medium`，且与宿主文档不一致）；辅助执行者可在评审里提供额外意见但不算独立通过、最终裁决归主宿主（裁决 3；`calibration.md` 规则 10、`stages/common.md`、`docs/design-stages.md`）；规则 3“只读调研最高 T2”写明阶段技能的 T3 侦察例外（`/hq-arch` a1、`/hq-plan` p1）；九处查找技能目录统一为“当前生效的技能根 → `~/.hq/skill-path` → 同一条查找命令”（含 `~/.gemini/config/skills`，项目目录在前），宿主文档的找脚本改为引用它；A 通道“约 10 分钟内的小任务”与第 2 步粒度不一致，删去时长；`/hq-prd` d4、`/hq-arch` a4 并行写同一份文档改为“各写片段、一人合稿”（`stages/common.md` 第 1 节写成通用规则）。
+- **原因/假设**：CL-01、AG-06、CX-25、CL-09、CL-13、AG-09、CX-04、CX-26、CX-27、CX-33：可选模式占主文件约 38% 且排在第 0 步之前；描述被截断；规则互相矛盾时模型只能猜。假设主文件变短、入口先分流后，小任务不再被硬拆或卡在“3 次调用”上，从零目标更早走蓝图，压缩后重读的开销变小。
+- **验收指标**：`tests/test_doc_consistency.py`（24 个用例，改动前 18 个失败或报错）、`tests/test_preflight.py`（14 个用例，改动前全部失败），全量测试通过；同宿主同模型的前后人工抽样（8 个场景）结果见第 1 波实施汇报；之后的复盘里小任务（预计不到 30 分钟）的运行不再被拆成多个子任务。
+- **验收判定**：不适用：文档结构和规则由静态一致性测试把关；行为变化只有人工抽样，复盘时人工核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+
+### 第 1 波 S6：蓝图“可跳过”要有本阶段证据，下一步命令用清单里的首版编号；发布回执
+- **改动**：`stage-status.py` 新增 `--record-review`（评审或走查记录，绑定本阶段和上游的指纹）、`--approve-skip`（明确批准的例外，写理由和批准人）、`--record-release`（检查过的候选提交或构件、实际部署的版本、环境、冒烟和观察结果，写进 `<docs_root>/launch/releases.json`）；输出增加每个阶段的 `skippable`、`skip_evidence`，顶层 `recheck`（只重查受影响的阶段）、`first_release`、`next_command`（按清单里实际的首版编号），以及各版本的发布状态（没有回执显示“待发布”，不显示已上线）。`/hq-blueprint` 只在有证据时跳过、`--skip research` 传 `--no-research` 给需求阶段；`/hq-plan`、`/hq-blueprint` 的下一步命令取 `next_command`；`/hq-launch` 写发布回执。
+- **原因/假设**：CX-08、CX-28、CX-D3：蓝图判断“可跳过”只看产物齐不齐，下一步命令写死 R1，上线后没有回执。假设有证据才跳过之后，过期或没评审的阶段不会被跳过；有回执之后“已上线”的判断有据可查。
+- **验收指标**：`tests/test_stage_status_s6.py` 15 个用例（改动前 13 个失败或报错），原有阶段状态测试照常通过，全量测试通过。
+- **验收判定**：不适用：由固定回归测试把关。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
 
 ### 联邦写锁（`federated-locks.py`）：写界匹配按段重写，`**/` 开头、连续 `**`、不带斜杠的目录、`[slug]` 路由都按字面意思生效
 - **改动**（`skills/hq/scripts/federated-locks.py` 的路径与匹配部分：`norm_path`、新增的 `norm_file`/`file_list`/`looks_like_file`/`_tokens`/`_seg_witness`/`_path_witness`/`overlap_example`/`case_insensitive_at`，重写的 `compile_glob`/`matches_file`/`patterns_overlap`，`_collect_audit`、`_worktree_state`、`_scope_violations`、`status`；`skills/hq/references/federated-sessions.md` 1.2 的“写界写法”、第 5 节 audit 一行；新增 `tests/test_federated_locks_glob.py`、`tests/test_federated_locks_paths.py`）：

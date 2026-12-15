@@ -34,7 +34,7 @@
 |---|---|---|---|---|---|
 | Claude Code | haiku / low | sonnet / low | sonnet / medium | opus / medium | opus / high（必要时 xhigh） |
 | Codex | 见 `references/hosts/codex.md` 第 3 节 | | | | |
-| dsh（DeepSeek Harness，DeepSeek 推荐路径） | flash / low | flash / low | flash / medium | pro / medium | pro / high |
+| dsh（DeepSeek Harness，DeepSeek 推荐路径） | 见 `references/hosts/dsh.md` 第 3 节（flash/pro 两档，思考深度只有 off/low/high/max） | | | | |
 | OpenCode | 见 `references/hosts/opencode.md` 第 3 节（`hq-t0…t4` 子代理，`provider/model#variant`） | | | | |
 | Antigravity | 见 `references/hosts/antigravity.md` 第 3 节 | | | | |
 | DeepSeek 后端（经 Claude Code / Codex） | 见 `references/hosts/deepseek.md` 第 3 节 | | | | |
@@ -43,7 +43,7 @@
 - 宿主文档第 3 节是该宿主映射的详细说明；本表的 Claude Code 行与 `hosts/claude-code.md` 保持一致，改一处同时改另一处。
 - **首次在新宿主上运行时**，主会话把实际用的映射写进项目 `.hq/PLAYBOOK.md` 的“选档偏好”（注明宿主），之后该宿主优先按 PLAYBOOK 的映射。
 - **effort 可能被环境变量覆盖（待实测，不下结论）**：Claude Code 接 DeepSeek 后端时官方建议设 `CLAUDE_CODE_EFFORT_LEVEL=max`，可能覆盖按档位设置的思考深度（见 `references/hosts/deepseek.md`）。此时本表的深度列可能不生效；复盘按 `flags` 的 `effort_env:max` 分组，样本不足前不据此调整档位。
-- dsh 行的 flash/pro 是档次名，具体 provider/model 以 `list_subagent_models` 返回为准（见 `references/hosts/dsh.md` 第 3 节，改一处同时改另一处）。
+- dsh 的档位表只在 `references/hosts/dsh.md` 第 3 节维护（flash/pro 是档次名，具体 provider/model 以 `list_subagent_models` 返回为准），本表不重复。
 - W 通道跨厂商时，按目标 CLI 所属宿主的映射选模型，task 记录的 model 写成 `<cli>:<模型名>`。
 
 ## 修正规则
@@ -52,7 +52,7 @@
    - 需求明确（模糊度 0）的任务：选最低能胜任的档位；离上一档分数线只差 1 分、或在两档之间犹豫时，按规则 9 上调一步。
    - 需求模糊（模糊度 ≥1）或高风险（风险 2）的任务：直接用够强的档位，争取一次做对；失败一次的重来成本通常超过省下的差价。
 2. **看不准就先调研**：模糊度得 2 分、难度判断不了时，先派一个短小的只读调研子会话（T1–T2，目标是给出根因或方案和实际难度），再按调研结论给实现任务打分派发。
-3. 只读调研任务最高到 T2。
+3. 只读调研任务默认最高到 T2。例外以阶段技能的任务表为准：已有大型代码库或多份上游要汇总的侦察（`/hq-arch` 的 a1、`/hq-plan` 的 p1）可到 T3。
 4. 审核任务比被审任务低一档，但不低于 T1 对应的模型（Claude Code 为 sonnet）。安全和数据相关的审核不降档。
 5. **失败与升档**：失败先看是不是任务说明的问题，是就改说明、保持原档位重试一次；还是失败，或子会话报告卡住，就升一档新开子会话从它的分支接着做（交接见 `SKILL.md` 第 7 步“动态调档”）。累计 2 次失败后不再原样重试：换方案（拆小、先调研）或在汇报里列为卡住项，同时继续推进其他任务。
    - **升档无效时**：宿主映射里高一档与当前档的模型和思考深度完全相同（如 dsh 的 T3、T4），或已经是 T4，不新开同配置的会话重试（只是重复同一次尝试）。改为：先派只读调研找根因或拆小，带着结论用原档位新开会话；PLAYBOOK `worker_clis` 或 `assist` 已授权更强的其他厂商模型时，可以交给它；都不行就在汇报里列为卡住项。台账记 `flags` `escalation:noop`。
@@ -91,6 +91,7 @@
      - 常驻模式下停用持续到本会话结束，用户重新 `--assist` 才恢复。同一 profile 连续 2 次运行都被停用时，在汇报里建议把它从 `assist.use` 去掉（不自动改 PLAYBOOK）。
    - **与规则 9 的关系**：辅助按 `low` 成本计，拿不准时上调一整档；上调后超过 `max_tier` 就留给主宿主，不派辅助。
    - **关键路径**：任务在关键路径上，而辅助所在通道明显更慢（例如本机资源 `YELLOW`/`RED`/`UNKNOWN`、W 槽位已满）时，留给主宿主。
+   - **辅助参加评审**（定稿裁决 3，2026-12-15）：辅助可以在评审团（`references/stages/common.md` 第 5 节）或独立审核时**提供额外意见**，但**不算独立通过**，不占评审团的必需席位；最终裁决归主宿主。
    - **审核**：辅助的产出一律走 `SKILL.md` 第 8 步，审核方是主宿主，**不按规则 4 降档**，至少用主宿主的 T1 映射（Claude Code 为 sonnet）；改动超过约 150 行另派独立审核。
    - **失败回收**：辅助失败（说明本身有问题时先改说明，同一辅助重试一次；T3、T4 不重试，见上）→ 不再在辅助上重试，由主宿主高一档从它的分支接手（按规则 5 的交接写法）；限流、CLI 不可用、缺密钥时直接改派主宿主，`flags` 写 `assist_unavailable:<原因>`，并按上条停用这个 profile。
    - **记录**：task 记录写 `assist: <profile>`；run 记录可选字段 `assist_disabled` 列出本次停用的 profile 和原因；复盘按 metrics 报告“3d 辅助执行者 vs 主宿主”比较同档一次通过率和交接率（≈ 回收率）。辅助某档一次通过率比主宿主同档低 20 个百分点以上，或回收率超过 30%（每组至少 5 个任务）时，提出下调该 profile 的 `max_tier` 或停用它。
@@ -107,6 +108,7 @@
    - **记录**：因资源或额度没开到用户希望的并发时，run 的 `throttle_events` 照常计数。复盘对比 `downgrade:user_allowed` 与同档未降的一次通过率和返工率；降档组一次通过率低 15 个百分点以上（每组至少 5 个任务）时，在汇报里提醒用户这种授权的代价。
 
 ## 变更记录
+- 未发布（2026-12-15，第 1 波 S5，文字一致性，档位数值不变，版本号未改）：dsh 映射行改为指向 `references/hosts/dsh.md` 第 3 节（原行与宿主文档不一致且含 dsh 不支持的 `medium`）；规则 3 写明阶段技能里 T3 侦察的例外；规则 10 写明辅助可在评审里提供额外意见、不算独立通过、最终裁决归主宿主（定稿裁决 3）。
 - 0.5.7（2026-12-14，插件 0.24.6）：规则 5 新增“发散型返工”：连续 2 轮冷审 FAIL 且新问题同类或落在上一轮新增规则边界上时，不升档、不在原会话续修，换新会话做根因设计复审，用户签字后再实现，修复轮只跑受影响面的校验；同模块连续 2 包只剩 Low 不再开新包。档位数值不变；依据 x-argus 返工审计，待复盘验证。
 - 2026-12-09：各宿主映射表补 Antigravity 行，规则 9 默认成本系数补 `Antigravity` 为 `low`（档位数值不变）。
 - 0.5.6（2026-12-07，插件 0.16.0）：规则 10 的 `assist.max_tier` 可设到 T4（默认仍 T2）；T4 与 T3 同样产出必审、失败由主宿主接手；high/e2e 级和所有审核仍始终留给主宿主；用户偏好，待复盘验证。

@@ -130,7 +130,7 @@ By default `/hq <goal>` handles one batch. To keep going batch after batch in th
 
 **Taking over a session that is already open**: a skill installed after a session started usually only shows up in `/hq` after you reopen the session. To avoid that, type this in the session (replace the path with your skill directory; `find ~/.claude ~/.agents -path '*hq/SKILL.md'` finds it):
 ```
-Read ~/.claude/skills/hq/SKILL.md in full and take over this session in its standing mode: first write what we have already finished and decided into the ledger's takeover background, then wait for my goal.
+Read ~/.claude/skills/hq/SKILL.md in full, then references/modes/standing.md next to it, and take over this session in standing mode: first write what we have already finished and decided into the ledger's takeover background, then wait for my goal.
 ```
 In a session without file access, paste all of `PROMPT.md` and then say "standing".
 
@@ -888,6 +888,7 @@ In a terminal (`$D` is the hq skill's `scripts/` directory, found as shown at th
 | Pre-merge gate (shared by all channels: range, adds/deletes/renames, uncommitted items, scope) | `python3 "$D/merge-gate.py" check --base <dispatch base> --candidate hq/<id> --target hq/integration --owns 'src/x/**'` |
 | Delivery state and running alerts of a batch | `python3 "$D/record.py" status --run <run_id>` |
 | Re-render the ledger's task table | `python3 "$D/record.py" ledger --run <run_id> --write .hq/LEDGER.md` |
+| Deterministic reads of recon (read-only: playbook, repository, CI triggers, resources, assist settings, doc stages) | `python3 "$D/preflight.py" --repo .` |
 | JSON for other tools | `python3 "$D/metrics.py" .hq/runs --format json` |
 | Export anonymized data (with per-record rows) | `python3 "$D/metrics.py" .hq/runs --export-anon --raw` |
 | Save run records to the `hq/runs` branch and push | `bash "$D/runs-persist.sh" save branch` |
@@ -987,6 +988,8 @@ Reference docs (skills/hq/references/)
   roles/*.md                             role cards (product, design, architecture, engineering, QA, security, research, ops, legal, growth, business)
   stages/common.md                       shared rules for stage skills: output layout, ids and traceability, modes, review protocol, decision order
   backlog-schema.md                      format of the backlog.json plan
+  review-protocol.md                     how reviews close: full first round, item-by-item triage, round limits, late findings, Channel F closing (shared by code, docs and F)
+  modes/*.md                             optional modes (assist workers, standing, backlog, federated and packs, report and safe stop), read on demand from step 0 of SKILL.md
 
 Scripts (skills/hq/scripts/)
   resources.sh                           resource probing (Linux cgroup v1/v2 & macOS); outputs how many more local tasks can be started
@@ -1001,6 +1004,9 @@ Scripts (skills/hq/scripts/)
   prototype-check.py, prototype-walk.mjs static check and walk-through of clickable prototypes (walk-through needs Playwright; both adopt foreign prototypes)
   stage-status.py                        reports each stage's outputs: complete or not, check results with the error text, stale or not; --require-ok works as a gate
   fetch-page.py                          fetches a page's text with curl through the session proxy (when the host's own fetch tool cannot reach sites)
+  preflight.py                           the deterministic reads of step 1 (playbook, ledger, repository, CI triggers, resources, assist settings, doc stages); read-only, prints JSON
+  merge-gate.py                          pre-merge gate shared by A/B/W/F: dispatch base vs candidate commit, uncommitted items, both ends of adds/deletes/renames, scope; `same` confirms it is still the reviewed commit
+  record.py                              run records: batch registration, delivery states kept apart, facts filled at finish with only judgement typed in, validated on write, running alerts, ledger task table
 
 Adapters and installation
   scripts/bump-version.sh                release: updates every version number in one go (--check only verifies)

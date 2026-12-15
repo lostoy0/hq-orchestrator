@@ -105,7 +105,7 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 
 - **安装**：`./install.sh --host antigravity`（个人范围装到 `~/.agents/skills`，和 Codex 共用；`--scope project` 装到 `<项目>/.agents/skills`）。`./install.sh --host auto` 会同时检测 `agy` 命令、`~/.gemini/antigravity-cli` 和桌面端 `~/.gemini/antigravity`。云端容器项目建议同时保留项目内副本（如 `.agents/skills/` 或 `.claude/skills/`）随仓库拉取即可生效。
 - **调用**：在云端、桌面端或 `agy` 会话里输入 `/hq <目标>`、`/hq --stay`、`/hq --stay --fed`（联邦常驻）、`/hq --pack [N]`、`/hq --lock`、`/hq --sync`、`/hq --unlock <id>`、`/hq --handoff`、`/hq --report`（即时出汇报/同步卡片）、`/hq --stop`（如 `/hq --stop --push`，安全刹车收口并推送）、`/hq-retro`、`/hq-plan` 等；也可以直接说中文短句（“进入联邦司令部模式”“打包 3 组启动包”“生成接班提示词”“出同步卡片”“安全停下”“收口并推送”）或粘贴三张协议卡片。非交互运行（仅本地）：`agy -p "/hq <目标>"`。
-- **找脚本**：先读 `~/.hq/skill-path`；没有就 `find ~/.agents/skills ~/.gemini/config/skills .agents/skills .claude/skills -path '*hq/scripts/resources.sh' 2>/dev/null | head -1`。
+- **找脚本**：按 `SKILL.md` 第 1 步“技能根”的顺序：当前生效的技能根 → `~/.hq/skill-path` → 那里的查找命令（已含 `~/.gemini/config/skills`）；脚本在 `<hq>/scripts/`。
 - **worktree 与归并**：
   - **形态 A（远程云端）**：主会话用 `git worktree add /tmp/hq-wt-<id> -b hq/<id>` 在仓库外创建工作树；子代理交付后直接在主仓库按 `hq/<id>` 审核归并，完成后 `git worktree remove /tmp/hq-wt-<id>` 并删临时分支。
   - **形态 B（本地）**：A 的 `branch`/`share` 工作区在仓库外（桌面端 `~/.gemini/antigravity/worktrees/`，CLI `~/.gemini/antigravity-cli/worktrees/`），无需 git 忽略；交付后先 `git branch -f hq/<id> <子代理分支>` 再审核归并，合入后 `manage_subagents kill` 会自动删除工作区目录和 `subagent-*` 分支（保留 `hq/<id>` 和 `transcript.jsonl`）；W 的 `.hq/worktrees/` 按 `SKILL.md` 第 6 步确认已忽略。

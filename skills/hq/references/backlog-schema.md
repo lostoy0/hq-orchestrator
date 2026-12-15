@@ -1,6 +1,6 @@
 # 计划清单格式（backlog.json）— 格式版本 hq-backlog/1
 
-`/hq-plan` 写，`/hq` 读（按计划执行，见 `SKILL.md`“按计划执行”）。给人看的版本计划在同目录的 `roadmap.md`；两者冲突时以本文件为准，`roadmap.md` 由它生成。
+`/hq-plan` 写，`/hq` 读（按计划执行，见 `references/modes/backlog.md`）。给人看的版本计划在同目录的 `roadmap.md`；两者冲突时以本文件为准，`roadmap.md` 由它生成。
 
 用 JSON 而不是 YAML：标准库就能读写和检查（`scripts/backlog-check.py`），不依赖第三方包。缩进 2 空格，每个任务一个对象，便于看 diff。
 

@@ -130,7 +130,7 @@ $hq --assist antigravity 给 api 加导出 CSV   # Codex
 
 **接管一个已经开着的会话**：会话启动后才装的技能，通常要重开会话才会出现在 `/hq` 里。不想重开时，在那个会话里输入下面这句（路径换成你的技能目录，可用 `find ~/.claude ~/.agents -path '*hq/SKILL.md'` 查找）：
 ```
-读取 ~/.claude/skills/hq/SKILL.md 全文，按其中“常驻模式”接管本会话：先把我们之前对话里已做完的事和已定的决策写进台账“接管背景”，然后等我给目标。
+读取 ~/.claude/skills/hq/SKILL.md 全文，再读同目录的 references/modes/standing.md，按常驻模式接管本会话：先把我们之前对话里已做完的事和已定的决策写进台账“接管背景”，然后等我给目标。
 ```
 没有文件访问权限的会话，把 `PROMPT.md` 整段粘进去，再说“常驻”。
 
@@ -891,6 +891,7 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 | 归并前门禁（四个通道共用：区间、增删改名、未提交项、写界） | `python3 "$D/merge-gate.py" check --base <派发基线> --candidate hq/<id> --target hq/integration --owns 'src/x/**'` |
 | 看一批任务的交付状态和运行中告警 | `python3 "$D/record.py" status --run <run_id>` |
 | 重新渲染台账任务表 | `python3 "$D/record.py" ledger --run <run_id> --write .hq/LEDGER.md` |
+| 侦察时的确定性读取（只读：PLAYBOOK、仓库、CI 触发、资源、辅助配置、文档阶段） | `python3 "$D/preflight.py" --repo .` |
 | 不推送（如 `/hq --stop --no-push` 收口时）：只写进本地分支 `hq/runs`，远程零写入 | `bash "$D/runs-persist.sh" save branch --no-push` |
 | 提交到当前分支（PLAYBOOK 设了 `runs_persist: commit`，或用户同意本批改用时） | `bash "$D/runs-persist.sh" save commit` |
 | 取回 `hq/runs` 上的记录（到 `.hq/runs-archive/`） | `bash "$D/runs-persist.sh" fetch` |
@@ -987,6 +988,8 @@ PLAYBOOK 的 `runs_persist`：
   roles/*.md                             角色卡（产品、设计、架构、开发、测试、安全、研究、运维、法务、运营增长、商务）
   stages/common.md                       阶段技能通用规则：产物目录、编号与追溯、模式、评审协议、决策优先级
   backlog-schema.md                      计划清单 backlog.json 的格式
+  review-protocol.md                     审核收口办法：首轮全量、逐条分诊、轮次上限、迟到发现、F 通道收口（代码、文档、F 共用）
+  modes/*.md                             可选模式（辅助执行者、常驻、按计划执行、联邦与外部任务包、汇报与安全停机），由 SKILL.md 第 0 步按需读取
 
 脚本（skills/hq/scripts/）
   resources.sh                           资源探测（Linux cgroup v1/v2 与 macOS），输出还能新开几个本地任务
@@ -1001,6 +1004,9 @@ PLAYBOOK 的 `runs_persist`：
   prototype-check.py、prototype-walk.mjs 可点击原型的静态检查和自动走查（走查需要 Playwright；都支持接管外来格式的原型）
   stage-status.py                        列出各阶段产物的状态（齐不齐、检查结果和错误原文、是否过期）；--require-ok 可做闸门
   fetch-page.py                          用 curl 走会话代理抓取网页正文（宿主自带的抓取工具打不开时用）
+  preflight.py                           第 1 步侦察里确定性的读取（PLAYBOOK、台账、仓库、CI 触发、资源、辅助配置、文档阶段），只读，输出 JSON
+  merge-gate.py                          归并前门禁（A/B/W/F 共用）：派发基线与候选提交比较、未提交项、增删改名两端、写界；same 确认还是审过的提交
+  record.py                              运行记录：整批登记、交付状态分开记、收尾补事实只填判断、写入即校验、运行中告警、渲染台账任务表
 
 适配器与安装
   scripts/bump-version.sh                发版：一次改齐各处版本号（--check 只核对）
