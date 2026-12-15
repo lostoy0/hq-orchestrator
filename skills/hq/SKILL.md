@@ -105,7 +105,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 | `/hq --fed`（等价 `--federated`，可与 `--stay`/`--backlog` 组合，如 `/hq --stay --fed`） | “进入联邦司令部模式”“开启联邦并行”“联邦模式” | 启用联邦司令部模式：开启全局写锁（默认 `.hq/federated-locks.json`；锁表不存在时先运行 `federated-locks.py init --file <锁表> --hq-exclusive <hq_exclusive_files> --convergent <convergent_files> --handoff-file <handoff_file>`，其他子命令不建表）、成对下发（启动提示词 + 可 1 秒复制的【HQ 开工报备】单项版 & 多批组合版）、以及收口自动接力（`auto_relay: true`） |
 | `/hq --pack [N] [--model <名\|auto>] [--push branch\|direct] [--sop lite\|full] [目标]` | “拉一批并行任务”“出 N 个外部任务包”“打包 N 组启动包”“生成外部会话包”“打包几个任务给别的模型做，用 <模型>” | **任意宿主可用**（锁表不存在就先 `init`）。带目标先规划，不带就取 READY 队列/待办池/backlog。N 默认 `min(5, 零冲突可并行就绪数)`，活跃锁和预留包计入。每包按难度打分选档：模型默认当前会话模型（`--model <名>` 全部指定，`--model auto` 按映射逐包推荐，可跨厂商），思考深度按档位；**不因 N 降档**。运行 `check-plan`、`render-prompt`（HQ 只写任务说明，提示词由脚本按模型中立模板生成：不含模型名、厂商名、思考深度设置和宿主专有命令，有 ⚠ 先改说明）与 `render-cards --reserve` 后逐包输出：包头（档位、推荐模型/深度及该执行端的设置方法、预计用时、理由）+ 自包含启动提示词（默认 `lite`：一个会话一个 worktree，推 `hq/<id>`，不直推目标分支）+ 单项【HQ 开工报备】，末尾附组合版；同时落盘 `.hq/packs/<pack_id>/`。详见 `federated-sessions.md` 第 0 节 |
 | `/hq --lock` | 直接粘贴 `【HQ 开工报备】` / “开工报备”“登记外部锁” | 运行 `federated-locks.py lock` 核查零重叠与公共收敛文件唯一归属（同 ID 的预留包转为活跃锁，写界和收敛文件取预留与卡片的并集，卡片里的 `执行模型` 用 `--model/--effort/--executor` 记下），落盘写锁并更新台账（按项目约定推送），**不打断 HQ 自身正在运行的子 Agent** |
-| `/hq --sync` | 直接粘贴 `【HQ 同步汇报卡片】` / “同步外部会话”“收口接力” | `git fetch`（`push_policy: branch` 时取 `hq/<id>`）→ **合并前**运行 `federated-locks.py audit` 零越界审计（分支模式 `--target/--candidate`，直推模式 `--range`，取法见 `federated-sessions.md` 第 3 节；通过前不 `merge`、不 `pull`）→（卡片只是声明，`未提供` 或互相矛盾的栏按没有证据处理；`branch` 时按第 8 步审核，外部执行端按辅助执行者标准：超过约 150 行或 T3+ 另派只读独立审核，再按 `merge_default` 合入）→ 零越界则释锁（`收口状态: DONE` 用 `unlock --reason done`；`收口状态: PARTIAL` 用 `unlock --reason partial`，已完成任务标 `DONE`、未完成任务回流 `READY` 队列）并更新看板与 `channel: "F"` 记录（`model` 记 `<执行端>:<模型>`，取卡片的 `执行端`/`执行模型`/`用时`）→ **`auto_relay: true` 时不等用户追问，自动分析 DAG 新解锁任务直接输出下一批可顶替空位的成对启动包** |
+| `/hq --sync` | 直接粘贴 `【HQ 同步汇报卡片】` / “同步外部会话”“收口接力” | `git fetch`（`push_policy: branch` 时取 `hq/<id>`）→ **合并前**过归并前门禁 `merge-gate.py check --lock-file <锁表> --id <id> --base <派发基线> --candidate <候选> [--target origin/<目标分支>]`（与第 8 步同一个入口；直推模式取法见 `federated-sessions.md` 第 3 节；通过前不 `merge`、不 `pull`）→ 卡片只是声明（`未提供` 或互相矛盾的栏按没有证据处理），按第 8 步审核（外部执行端按辅助执行者标准，超过约 150 行或 T3+ 另派只读独立审核；收口按 `references/review-protocol.md` 第 8 节）→ `merge-gate.py same` 确认还是审过的提交后按 `merge_default` 合入 → 释锁（`DONE` 用 `unlock --reason done`；`PARTIAL` 用 `unlock --reason partial`，**逐项算**：`record.py mark --claimed PARTIAL --items <完成任务> --remaining <未完成任务>`，逐项核对后 `--accepted --items <通过的项>`，未完成的回流）→ 合入后 `record.py ready` 列出新解锁任务和回流项（只有验收通过且提交已集成的任务或子项才解锁后继），`record.py finish` 记 `channel: "F"`（`model` 记 `<执行端>:<模型>`）→ **`auto_relay: true` 时不等用户追问**，按 `ready` 的结果直接输出下一批可顶替空位的成对启动包 |
 | `/hq --unlock <id>` | 直接粘贴 `【HQ 释放锁报备】` / “释放锁”“外部会话中止”“这个包不做了” | 运行 `federated-locks.py unlock` 释放异常/中止外部会话的写锁（没开工的预留包用 `--reason cancel` 撤销），将未完成任务回流就绪队列 |
 | `/hq --handoff` | “生成接班提示词”“司令部交接” | 运行 `federated-locks.py status --markdown`，按 `references/handoff-template.md` 第 2 节更新 `federated.handoff_file` 并输出含最新活跃锁表、公共收敛文件与宿主并发策略的新 HQ 一键接班提示词 |
 
@@ -254,7 +254,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 - **派 worktree 任务前**：确认宿主的 worktree 目录（见宿主文档；W 见 `cli-worker.sh`）已被 git 忽略（`git check-ignore -q <目录>/x`），没有就写进 `.git/info/exclude`。否则临时目录会显示成未跟踪文件，可能触发 hook 或被误提交。合并后用 `git worktree remove` 清理并删掉临时分支（W 用 `cli-worker.sh clean --id <id>`，状态和日志保留，同一任务号之后可以重新 start）。W 任务 `start` 时用 `--owns` 逐项传归属文件，代提交只提交归属内的改动（不传就全部提交）。
 - 降级模式不派发：主会话按同一份说明亲自做，同样遵守归属文件和验证级别。
 - create_session 一类调用返回超时或无结果时，先列出子会话确认是否已创建，再决定是否重派，避免同一任务被派两次（两个会话写同一分支）。
-- 派发后立即在台账记下：通道、模型、深度、worker id、分支、开始时间、预计时长。
+- **整批登记一次**：派发时运行 `python3 <scripts>/record.py register --run <run_id> --file <批次.json> --repo .`，一次登记这批全部任务（含主会话自己做的 `channel: main`、派生的审核、之后才派的后继）：任务号、标题、kind、risk、档位、模型、深度、通道、验证级别、预计时长、归属（`owns`）、授权（`auth`）、基线（`base`）、验收引用（`acceptance`）、依赖（`deps`）、worker id、分支、W 的 `worker_dir`；F 会话或打包任务写 `items`（逐项交付的子项编号）。派发时间由脚本打；有依赖的任务真正派出时 `record.py mark --task <id> --dispatched`，重试用 `register --retry <id> [--tier … --model … --reason …]`。中断或压缩后用 `record.py show [--task <id>]` 读回。台账任务表用 `record.py ledger --run <run_id> --write .hq/LEDGER.md` 渲染。
 
 ## 第 7 步：监控与动态调档
 
@@ -293,39 +293,35 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 |---|---|---|---|
 | doc | 文档、配置 | 机械检查（格式、链接、行数） | 看 diff |
 | code | 普通代码 | 受影响部分的测试、lint、类型检查 | 看 diff 和证据 |
-| high | 数据、安全、并发、公开 API | 上一级 + 补回归用例 | 逐个复跑验收命令；合并后另派独立审核 |
+| high | 数据、安全、并发、公开 API | 上一级 + 补回归用例 | 合入前审候选（逐个复跑验收命令 + 独立审核），合入后复测组合 |
 | e2e | 需要本地环境的端到端 | 不跑 | 合并后统一跑一次 |
 
 步骤：
-1. **看报告**：必须按模板交付，缺验证证据的视为没完成。`STATUS: PARTIAL`/`NEEDS_INPUT`、有 `BLOCKERS`，或 `VERIFY` 显示依据不足（如事实只来自搜索摘要）的产物，不得作为下游任务的依据：先按 `references/blockers.md` 第 4 节补救后重做，或经用户明确同意降级并标注。完成判定看 `## 交付` 小节标题、其中的 `STATUS: DONE` 和有结果的 `VERIFY:`（或约定的完成文件），用 `scale.py delivered`；正文里出现“交付”两个字（如“交付段待补记”）不算。`delivered` 为真只表示收到了完整的完成声明，能不能归并由第 2、3 步核对证据后决定。W 的 `status` 是 `commit_failed` / `commit_blocked` 时没有交付（改动没提交上，原因在 `commit.detail`）：处理后用 `cli-worker.sh commit --id <id>` 重试。派发时传了 `--verify-cmd` 的，看 `status` 的 `verify.result`（`passed` 才算验证通过）。
-2. **查漂移**：在主仓库里看提交区间 `git diff --stat <基线>..hq/<id>`（远程分支先 `git fetch origin hq/<id>`），确认没越出归属文件；不进 worker 的 worktree 跑裸 `git`（那里的 `.git` 指针、钩子可能被改过）。W 另看 `status` 的 `commit`：`unowned_tracked`（被改的归属外已跟踪文件）、`worker_commits`（worker 自己的提交，不经过归属过滤和拦截，按区间逐个核对）；无沙箱 worker 再看 `main_workspace`。只有 high 级任务才由主会话逐个复跑验收命令。
-3. **独立审核**（high 级，或 T3 及以上，或改动超过约 300 行；辅助执行者的产出超过约 150 行；**辅助执行者的 T3、T4 产出必审**，不论行数，`trigger` 记 `tier`）：另派只读审核子代理，只给代码和验收标准，不给实现者的结论。审核发现的每个问题记进审核任务的 `found_issues`（标严重度和引入它的来源任务），汇总时计到来源任务头上（来源任务的 `issues.integration` 不再重复记）；只做了部分验证（如只核对文档、没实机运行）的，`verify_pass` 记 `"partial"`，不记 `true`。
+1. **看报告**：必须按模板交付，缺验证证据的视为没完成。`STATUS: PARTIAL`/`NEEDS_INPUT`、有 `BLOCKERS`，或 `VERIFY` 显示依据不足（如事实只来自搜索摘要）的产物，不得作为下游任务的依据：先按 `references/blockers.md` 第 4 节补救后重做，或经用户明确同意降级并标注。完成判定看 `## 交付` 小节标题、其中的 `STATUS: DONE` 和有结果的 `VERIFY:`（或约定的完成文件），用 `scale.py delivered`；正文里出现“交付”两个字（如“交付段待补记”）不算。`delivered` 为真只表示收到了完整的完成声明，能不能归并由第 2、3 步核对证据后决定。**交付状态分开记**：进程退出、已提交、声明交付、已验收、提交已集成是五件事（`record.py mark --exited / --claimed DONE|PARTIAL / --commit <sha> | --no-changes / --accepted | --rejected`），部分交付逐项记（`--items`、`--remaining`）；只有自身验收通过、且提交已集成的任务（或子项）才算 `DONE`、才解锁后继（`record.py ready`）。W 的 `status` 是 `commit_failed` / `commit_blocked` 时没有交付（改动没提交上，原因在 `commit.detail`）：处理后用 `cli-worker.sh commit --id <id>` 重试。派发时传了 `--verify-cmd` 的，看 `status` 的 `verify.result`（`passed` 才算验证通过）。
+2. **查漂移**（A、B、W、F 共用一个入口）：在主仓库里运行 `python3 <scripts>/merge-gate.py check --repo . --base <派发基线> --candidate <候选> --target <合并目标> --owns <归属,…>`（B 先 `git fetch origin hq/<id>`，候选写 `origin/hq/<id>`；A 加 `--worktree <任务的 worktree>`；W 用 `--worker-dir .hq/workers/<id>` 代替 `--base`，脚本读代提交结果、`unowned_tracked`、主工作区快照，不进 worker 的 worktree 跑裸 `git`；F 用 `--lock-file <锁表> --id <id>` 代替 `--owns`）。它按派发基线和实际候选提交比较（候选变基过时按与目标的共同基点），另列未提交和未跟踪项，枚举增删和改名两端，查写界和受保护文件（`--protected`）；退出码 1 就不归并。删测试、新增跳过标记只在 `review_flags` 里提示复核；确认是只读或无需改动的任务才加 `--allow-empty`。输出的 `candidate` 留着，存成 `.hq/gates/<id>.json` 供第 9 步用。只有 high 级任务才由主会话逐个复跑验收命令。
+3. **独立审核**（high 级，或 T3 及以上，或改动超过约 300 行；辅助执行者的产出超过约 150 行；**辅助执行者的 T3、T4 产出必审**，不论行数，`trigger` 记 `tier`）：另派只读审核子代理，只给门禁审过的候选改动和验收标准，不给实现者的结论。轮次、分诊、停下的条件按 `references/review-protocol.md`（默认 2 轮、高风险 3 轮，到上限仍有阻断就停下走根因复核或问用户，不自动通过；审核记录落盘 `.hq/reviews/<id>.json`）。审核发现的每个问题记进审核任务的 `found_issues`（标严重度和引入它的来源任务），汇总时计到来源任务头上（来源任务的 `issues.integration` 不再重复记）；只做了部分验证（如只核对文档、没实机运行）的，`verify_pass` 记 `"partial"`，不记 `true`。
 4. **归并**：普通任务也按组，按 DAG 拓扑顺序合进 `hq/integration`（分片任务用 `scale.py merge-group` 取这一组，`merged` 传已合入的片 id；`unknown_dependency`、`covers_owned_file`、`files_unknown` 按 `references/scale-out.md` 第 6 节处理）：
    - doc 级与配置/数字类小改动（改枚举、改超时数字）：看 diff + 机械检查即合，不跑测试。
    - 普通代码：每次巡检把已交付的攒成一组合入，合完统一跑一次受影响部分的校验（分片任务：类型检查 + 各片改动并集的关联测试）。
-   - high 级（数据、安全、资金、迁移）：合入前仍逐条复跑验收并另派独立审核。
+   - high 级（数据、安全、资金、迁移）：合入前审候选（逐条复跑验收 + 独立审核），合入后复测组合（`review-protocol.md` 第 7 节）。
+   - 合入前用 `merge-gate.py same --ref <要合入的分支> --sha <门禁输出的 candidate>` 确认还是审过的那个提交；变了就重新过门禁。
    - **全量测试只在一组合完、推主干前、发版前、CI 要求的节点跑**（PLAYBOOK 可选“每 N 片”），不按任务各跑一次；e2e 也在这时跑。一起校验失败时用 `scale.py locate` 拿排查顺序（它不判定哪片“干净”）：回退 `next.revert_and_retest`，在保留组 `next.kept` 上重跑 `next.retest`，通过才保留这组，不通过就对保留组再 `locate`（`scale-out.md` 第 6 节）。
    - 推送按 `ci.push_policy`：只改记录类文件可直接推，代码改动攒批推。`ci.prefer: local` 时不手动触发 workflow，不为跑 CI 推额外分支或开 PR，检查用项目本地脚本跑。
    - 汇报写清这组合入了哪些、跑了哪些校验、为什么跑或没跑全量。小冲突自己解决，大冲突派子任务。规则见 `references/scale-out.md` 第 5、6 节。
-5. **收尾**：通过的标 `DONE`，按宿主文档归档或停止 worker（B 归档会话，W 合入后用 `cli-worker.sh clean --id <id>`，不再需要时先 `stop`），worktree 按第 6 步清理（W 的 `commit_failed` / `commit_blocked` 改动还在 worktree 里，处理完之前不清理）。不通过的按 `calibration.md` 的失败规则处理。
+5. **收尾**：验收通过的 `record.py mark --task <id> --accepted`（不通过 `--rejected`），合入集成分支后才算 `DONE`；用 `record.py ready` 取新解锁的后继补位。按宿主文档归档或停止 worker（B 归档会话，W 合入后用 `cli-worker.sh clean --id <id>`，不再需要时先 `stop`），worktree 按第 6 步清理（W 的 `commit_failed` / `commit_blocked` 改动还在 worktree 里，处理完之前不清理）。不通过的按 `calibration.md` 的失败规则处理。
    - **远程 `hq/*` 分支**：确认已完全合入（`git merge-base --is-ancestor origin/hq/<id> <目标分支>`）后再删。有的宿主可能不允许删除远程分支（如云端会话报 `unexpected disconnect` 或 `remote end hung up`），试一次就停，不要反复重试或绕路，把没删掉的分支列进汇报，交给用户删除。
 6. 合入哪个分支、开 PR：按 PLAYBOOK“授权”区的 `merge_default`、`open_pr`，默认 `ask`；`merge_default: hq` 时主会话按安排决定合到哪个分支（含 main），`open_pr: never` 时不开 PR。
 
 ## 第 9 步：记录数据与小结
 
-- **每个任务结束时**往 `.hq/runs/<run_id>.jsonl` 追加一行 `type:"task"`，审核、集成、修复任务也各写一条；**每批收尾必须**追加一行 `type:"run"`（报告会单列缺 run 行的批次）。只用手头已有的信息，**不为记录数据额外派子会话**。字段定义以 `references/metrics-schema.md` 为准，主会话直接追加；更新已写的记录（如回填 `fixed_in`）时改原来那一行或追加带全部字段的完整行，只含变化字段的行会被隔离。写完运行 `scripts/metrics.py .hq/runs --check-run <run_id> --task-ids <本批应有的任务编号>`（编号取台账任务表，不从已写的记录里抄；它只读），非零退出就补上缺的、按列出的问题改正后重跑，不把 `tasks` 改成实有行数凑数；关键字段覆盖率低于 50% 时它会提醒。要点：
-  - task：run_id、task_id、host、kind、risk、tier_score、tier、plan_tier（按计划执行时）、model、effort、channel、est_min、actual_min、tokens、cost_usd、attempts、tier_changes、handoffs、derived_tasks、checkpoints、user_manual_adjust、scope_violation、drift、verify_level、verify_evidence、verify_pass、issues{review, integration, user, severity_max}、review_outcome、user_corrections。
-  - run：host、wall_min、critical_path_min、tasks、max_concurrency、throttle_events、autonomy_stops、decisions、integration_pass、plugin_version_at_start（开工时 `--start-run` 写入，收尾的 run 行要带上它和 `started_at`）、plugin_version（没升插件版本就与起始版本相同；两个都缺时 `--check-run` 报“版本未知”，确知版本才用 `--fill-version <版本>` 补）、capability_gaps（每个能力缺口一项，见 `blockers.md` 第 6 节）。审核任务另记可选 `found_issues[{severity, origin_task_id}]`；有待修项时记 `followups[{desc, fixed_in}]`，修好后回填 `fixed_in`。
-  - 用量：用 worker_usage 读取（具体见宿主文档）。`cost_usd` 是主要成本指标；`tokens` = input + output + cache_write，不含 cache_read（口径见 schema“用量口径”）。分不出缓存读取时 tokens 填 `null`、总数写进 `tokens_incl_cache_read`（另一口径，不与 tokens 相加）。拿不到就填 `null`，不要猜。降级模式的 channel 记 `main`。
-  - 跨厂商：用到非宿主自带的模型时，model 写成 `<cli>:<模型名>`。
-  - 规则标记（`bias:+1(…)`、`downgrade:user_allowed(-N)`、`rate_limited`、`assist_unavailable:<原因>`、`billing:<计费方>`、`effort_env:<值>`、`tier:not-applied`）一律写进 task 的 `flags` 数组，`metrics.py` 按标记分组对比。
-  - 选档与审核：task 另记 `score`（5 维打分原始值 `{scope,ambiguity,context,risk,verify}`）、`independent_review`（触发独立审核时 `{ran,trigger,findings,major}`，trigger 取 `high|tier|lines|assist_lines|other`）、`review_wait_min`（交付到开始审核的分钟数，不计入 actual_min）、`review_rounds`（冷审轮数）和 `severity_by_round`（如 `M2L5>M1L4`）；拿不到写 null。
-  - 分片任务：task 另记 `shard_group`、`task_type`、`units_planned`/`units_actual`、`unit_min_est`、`overhead_min`、`resplit`、`test_scope`、`test_min`、`rework_rounds`；每组合入记一条 `type:"merge"`；run 记录写 `concurrency_limit`、`target_shard_min`、`reserved_slots`、`max_overhead_ratio`。
-  - 辅助执行者：task 记录写 `assist: <profile>`（主宿主自己做的写 null），model 写成 `<profile>:<模型名>`；辅助失败被主宿主接手时，这条 task 的 `handoffs` 加 1、`tier_changes` 记一次，`assist` 仍写原来的 profile。
-- 本地运行时，同时追加一份到 `~/.claude/hq/runs/`（非 Claude Code 宿主也用这个目录，便于统一复盘），用于跨项目累积；task、run 行都写 `project`（复盘按它筛选，同名 run 按它区分）。
-- **保存进仓库**（PLAYBOOK `runs_persist`）：`branch` 时整批结束后运行同目录的 `scripts/runs-persist.sh save branch`（写进专用分支 `hq/runs` 并推送，不碰工作区）；退出码 3（推不上去）时记录已在本地分支 `hq/runs`（`saved_local=yes`），下次 `save branch` 再推；保存方式不变，要改成 `commit` 或本批改用 `save commit` 先问用户。退出码 5 表示有同名记录文件和分支上的内容分叉、没有覆盖（其余记录照常保存）：本地文件别删，把 stderr 列出的文件告诉用户，由用户决定改名另存，或确认本地版本应覆盖后加 `--overwrite <文件名>` 重跑。`commit` 时直接 `save commit`（提交到当前分支，随本批改动一起推）。云端运行且 PLAYBOOK 没写这项时，第一次汇报里问用户一次（推荐 `branch`），答案写进 PLAYBOOK，不再问；本地没写就是 `off`。
-- **小结**：每批结束后在台账“小结”区写 3 到 5 行要点，并把本项目特有的经验更新进 `.hq/PLAYBOOK.md`（模板 `references/playbook-template.md`；最多 30 条，每条附证据，新的替换旧的）。
-- 累计约 5 次运行或 20 个任务时，在汇报里提示用户运行 `/hq-retro` 做复盘校准。
+记录用 `scripts/record.py`：主会话只填判断类字段，事实由脚本从登记表、worker 目录、门禁输出、审核记录和 git 补，时间戳由脚本打，写入前按 `metrics.py` 的规则校验。**不为记录数据额外派子会话**；字段含义在 `references/metrics-schema.md`，复盘或排查时才读。
+- **收尾**（审核归并后，一批任务一次调用）：`record.py finish --run <run_id> --file <判断.json>`。每项只写 `task_id` 和判断类字段：`verify_pass`（只做了部分验证写 `"partial"`）、`verify_evidence`、`issues`（`review`/`integration`/`user` 计数和 `severity_max`）、`review_outcome`、`user_corrections`、`drift`/`drift_note`、`notes`；有的再加 `tokens`、`cost_usd`（用 worker_usage 读，拿不到写 null，不猜；`tokens` 不含缓存读取，分不出时总数写 `tokens_incl_cache_read`）、`found_issues`（审核任务，标严重度和来源任务）、`followups`、`handoffs`、`derived_tasks`、`checkpoints`；`gate` 写门禁输出的路径，`review` 写审核记录的路径。档位、模型、通道、用时、尝试次数、越界、审核轮数和每轮严重度、交付状态由脚本补，主会话传了会被拒。校验没过整批不写，按列出的问题改正后重跑。审核、集成、修复任务也各收尾一条；要更新已写的记录（如回填 `fixed_in`）就对同一任务再 `finish` 一次，脚本写完整修订。
+- 输出的 `alerts` 是运行中告警（审核轮数到上限、同一任务尝试 2 次、花费到预算 80%、费用未知的条数），按停止条件和 `review-protocol.md` 处理；`record.py status` 随时可看。
+- **收口**（每批必须）：`record.py close --run <run_id> --file <run 判断.json>`，只写 `goal`、`integration_pass`、`decisions`、`autonomy_stops`、`throttle_events`、`max_concurrency`、`critical_path_min`、`plugin_version`（没升插件就与起始版本相同）、`capability_gaps`（`blockers.md` 第 6 节）；常驻模式加 `standing_seq`、`from_recommendation`、`recommended_next`。脚本填起止时间、`wall_min`、任务数、起始版本，按登记表的任务号跑 `metrics.py --check-run`；非零退出就补上缺的记录。分片任务每组合入另记一行 `type:"merge"`（`scale-out.md`）。
+- 规则标记（`bias:+1(…)`、`downgrade:user_allowed(-N)`、`assist_unavailable:<原因>` 等）登记时写进任务的 `flags`；跨厂商模型写 `<cli>:<模型名>`，辅助执行者登记 `assist: <profile>`。
+- 本地运行时把 `.hq/runs/<run_id>.jsonl` 另存一份到 `~/.claude/hq/runs/`（跨项目复盘；非 Claude Code 宿主也用这个目录）。
+- **保存进仓库**（PLAYBOOK `runs_persist`）：`branch` 时整批结束后运行 `scripts/runs-persist.sh save branch`（写进专用分支 `hq/runs` 并推送，不碰工作区）；退出码 3（推不上去）记录已在本地分支，下次再推，保存方式不变，要改先问用户；退出码 5 有同名记录分叉、没覆盖，把 stderr 列出的文件告诉用户决定。`commit` 时 `save commit`。云端运行且没写这项时，第一次汇报里问一次（推荐 `branch`）；本地没写就是 `off`。推送受第 8 步“授权表”约束。
+- **小结**：每批结束后在台账“小结”区写 3 到 5 行要点，并把本项目特有的经验更新进 `.hq/PLAYBOOK.md`（最多 30 条，每条附证据，新的替换旧的）。累计约 5 次运行或 20 个任务时，在汇报里提示用户运行 `/hq-retro`。
 
 ## 第 10 步：汇报
 
@@ -371,11 +367,11 @@ run_id: <run_id> | 自主级别: 自动（停止条件 1–4）| merge_default: 
 宿主: claude-code/codex/dsh/opencode/antigravity/cursor/other（降级） | 环境: 云端/本地 | 通道: A,B,C,D,W,F | 仓库: <remote> 基线 <branch>@<sha> | 预算: 远程≤4 失败≤2
 资源基线: <resources.sh 输出>
 
-| id | 标题 | 依赖 | 档位 | 模型/深度 | 位置 | 验证级别 | 状态 | worker id | 分支 | 尝试 | 预计/实际(分) | 备注 |
-|----|------|------|------|-----------|------|----------|------|-------------|------|------|---------------|------|
-| t1 | ...  | -    | T2   | sonnet/medium | B | code | RUNNING | session_... | hq/t1 | 1 | 20/- | 选档理由 |
+<!-- hq:tasks -->
+（任务表由 `record.py ledger --run <run_id> --write .hq/LEDGER.md` 渲染在这两行之间，不手写）
+<!-- /hq:tasks -->
 
-状态取值: PLANNED / READY / RUNNING / REVIEW / DONE / FAILED / BLOCKED
+状态取值: PLANNED / RUNNING / REVIEW / PARTIAL / DONE（验收通过且已集成）/ FAILED / BLOCKED；选档理由写进“决策”区
 ## 接管背景（常驻模式接管已有会话时填，≤20 行）
 ## 活跃外部锁（联邦模式：会话 ID | 分支 | 独占写界 | 公共收敛文件 | 状态；与 .hq/federated-locks.json 保持一致）
 ## 待办池（常驻模式：标题 | 来源 | 预计档位/用时，新的在上；要本地会话做的标 needs_local 和交接文件）

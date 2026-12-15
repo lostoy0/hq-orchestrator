@@ -104,7 +104,7 @@ roadmap.md 和 backlog.json 不一致时以 backlog.json 为准；改动清单�
   - 版本总览表（同 roadmap 第 2 项）和关键路径；
   - 评审轮次、各级问题数、未解决项；
   - 假设与待确认，每条附推荐选项；
-  - 下一步：`/hq --backlog <backlog.json 路径> R1`（或直接说“执行 R1”）开始执行第一个版本；缺需求文档或架构文档时，同时建议运行对应的阶段命令。
+  - 下一步：运行 `python3 <hq>/scripts/stage-status.py --docs <docs_root> --format json`，用它的 `next_command`（清单里第一个还有任务的版本，例如 `/hq --backlog <backlog.json 路径> <首版编号>`；或直接说“执行 <首版编号>”）开始执行第一个版本；缺需求文档或架构文档时，同时建议运行对应的阶段命令。
 
 ## 6. 导入已有计划
 

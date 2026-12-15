@@ -2625,6 +2625,8 @@ NESTED_KEYS = {
     "issues": {"review", "integration", "user", "severity_max", "severity_by_stage"},
     "independent_review": {"ran", "trigger", "findings", "major"},
     "score": set(SCORE_DIMS),
+    # S2 (wave 1): the separate delivery facts record.py writes
+    "delivery": {"exited", "committed", "claimed", "accepted", "integrated", "items_done", "items_remaining"},
 }
 LIST_KEYS = {  # list fields whose items are objects with a closed set of keys
     "found_issues": {"severity", "origin_task_id"},
@@ -2829,7 +2831,7 @@ TASK_FIELD_TYPES = {
     "est_min": "num0", "actual_min": "num0", "cost_usd": "num0", "unit_min_est": "num0", "overhead_min": "num0",
     "test_min": "num0", "review_wait_min": "num0",
     "user_manual_adjust": "bool", "scope_violation": "bool", "drift": "bool", "resplit": "bool",
-    "flags": "strs",
+    "flags": "strs", "dispatched_at": "ts", "finished_at": "ts",
 }
 RUN_FIELD_TYPES = {
     "run_id": "str", "project": "str", "goal": "str", "plugin_version": "str", "plugin_version_at_start": "str",
@@ -2955,6 +2957,14 @@ def check_task(t):
     out += _type_problems(where, t, TASK_FIELD_TYPES)
     out += _type_problems(where, i, {k: "int0" for k in STAGES}, "issues.")
     out += _type_problems(where, ir, {"ran": "bool", "findings": "int0", "major": "int0"}, "independent_review.")
+    dl = t.get("delivery") if isinstance(t.get("delivery"), dict) else {}
+    out += _type_problems(where, dl, {"exited": "bool", "accepted": "bool", "integrated": "bool",
+                                      "items_done": "strs", "items_remaining": "strs"}, "delivery.")
+    out += _enum_problem(where, "delivery.claimed", dl.get("claimed"), {"DONE", "PARTIAL"})
+    cm = dl.get("committed")
+    if cm is not None and cm is not False and not (isinstance(cm, str) and cm.strip()):
+        out.append("%s delivery.committed=%s 应是提交号、\"none\"（无改动）或 false（没提交上）"
+                   % (where, json.dumps(cm, ensure_ascii=False)))
     fn = num(ir.get("findings"))
     if major is not None and fn is not None and major > fn:
         out.append("%s independent_review.major=%s 大于 findings=%s" % (where, f(major), f(fn)))

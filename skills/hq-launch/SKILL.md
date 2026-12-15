@@ -94,3 +94,4 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
   - 需要你确认的事项（每条：去哪里看、看什么）；
   - 八个方面各自的通过 / 不通过 / 待确认数；起草了哪些材料；
   - 下一步：修完阻塞问题后再跑一次 `/hq-launch`；结论为“可以上线”时，按运维手册发布。
+- **发布回执**：本技能不部署。用户（或项目已授权的流水线）发布之后，记一份回执：`python3 <hq>/scripts/stage-status.py --docs <docs_root> --record-release <版本> --candidate <检查过的候选提交或构件> --deployed <实际部署的版本> --env <环境> --smoke "<冒烟结果>" --observation "<观察结果>"`（写进 `<docs_root>/launch/releases.json`，五项缺一不记）。实际部署的版本和检查过的候选对不上时，在观察结果里写明并建议补查。没有回执的版本在 `stage-status.py` 里显示“待发布”，汇报和蓝图索引里也只写“待发布”，不写已上线。

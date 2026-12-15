@@ -1,0 +1,807 @@
+#!/usr/bin/env python3
+"""记录命令：派发时整批登记，收尾从 worker 状态、git、门禁和审核记录补事实，主会话只填判断类字段。
+
+  record.py register --run <run_id> [--runs .hq/runs] --file <批次.json|-> [--repo .]
+  record.py register --run <run_id> --retry <任务号> [--tier T3 --model … --effort … --reason …]
+  record.py mark     --run <run_id> --task <任务号,…> [--dispatched] [--exited] [--claimed DONE|PARTIAL]
+                     [--items a,b] [--remaining c] [--accepted | --rejected] [--commit <sha> | --no-changes]
+                     [--blocked <原因>]
+  record.py ready    --run <run_id> [--repo .] [--integration hq/integration]
+  record.py status   --run <run_id> [--repo .] [--integration hq/integration]
+  record.py finish   --run <run_id> --file <判断.json|-> [--repo .] [--integration hq/integration]
+  record.py close    --run <run_id> --file <run 判断.json|->
+  record.py ledger   --run <run_id> [--write .hq/LEDGER.md]
+  record.py show     --run <run_id> [--task <任务号>]
+
+登记（register）：一批任务一次登记，任务号含主会话自己做的（channel main）、派生的审核和重试。每项写归属（owns）、
+授权（auth）、基线（base）、验收引用（acceptance）、依赖（deps），F 会话或打包任务可写 items（逐项交付的子项编号）。
+登记表在 <runs>/<run_id>.tasks.json（不进复盘统计，中断后用 show 按任务号读回）。没有前置依赖的任务登记时打派发
+时间戳；有依赖或写了 "queued": true 的，真正派发时用 mark --dispatched 打。这一批还没有记录时顺带 --start-run。
+
+交付状态（S2）：进程退出（exited）、已提交（committed）、声明交付（claimed: DONE/PARTIAL）、已验收（accepted）、
+提交已集成（integrated）分开记。只有自身验收通过、且验收的那个提交已是集成分支的祖先（没有改动的任务验收通过即可）
+才算完成、才解锁后继；部分交付逐项算（items），没做完的（remaining）回流。ready 列出可以派发的后继和要回流的项。
+
+收尾（finish）：一次传一批判断。主会话只填判断类字段（见 JUDGEMENT）；事实字段（档位、通道、用时、尝试次数、
+越界、审核轮数、交付状态、时间戳……）由脚本从登记表、worker 目录、门禁输出（gate：merge-gate.py check 的 JSON）、
+审核记录（review，格式见 references/review-protocol.md）补，主会话传了就拒绝。写入前用 metrics.py 的同一套规则校验，
+有问题整批不写。同一任务再收尾时写一条带全部字段的完整修订。顺带返回运行中告警（alerts）。
+
+收口（close）：主会话只填 run 的判断类字段；run_id、project、host、起止时间、wall_min、tasks、起始版本由脚本填，
+写完按登记表里的任务号跑 metrics.py --check-run。
+
+台账（ledger）：任务表由登记表和记录渲染，写在台账的 <!-- hq:tasks --> 与 <!-- /hq:tasks --> 之间，其余手写区不动。
+
+只用标准库。退出码：0 成功；1 校验没通过（finish 什么都没写；close 已写入但 --check-run 有问题）；2 输入错误。
+"""
+import argparse
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timezone
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCHEMA = "hq-tasks/1"
+MARK_BEGIN, MARK_END = "<!-- hq:tasks -->", "<!-- /hq:tasks -->"
+
+
+def _load(name, fn):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, fn))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+metrics = _load("hq_metrics", "metrics.py")
+
+# fields a task is registered with (派发时已定)
+REG_FIELDS = {"task_id", "title", "kind", "risk", "tier", "plan_tier", "model", "effort", "channel", "verify_level",
+              "est_min", "owns", "auth", "base", "acceptance", "deps", "worker_id", "worker_dir", "branch", "assist",
+              "score", "tier_score", "flags", "parent", "items", "queued", "shard_group", "task_type", "units_planned"}
+REG_REQUIRED = ("task_id", "title", "kind", "risk", "tier", "channel", "verify_level", "acceptance")
+# fields only the main session can judge
+JUDGEMENT = {"task_id", "verify_pass", "verify_evidence", "issues", "review_outcome", "user_corrections",
+             "user_manual_adjust", "drift", "drift_note", "notes", "handoffs", "derived_tasks", "checkpoints",
+             "found_issues", "followups", "tokens", "cost_usd", "tokens_incl_cache_read", "independent_review",
+             "review_wait_min", "flags", "units_actual", "test_scope", "test_min", "rework_rounds", "gate", "review"}
+RUN_JUDGEMENT = {"goal", "integration_pass", "decisions", "autonomy_stops", "throttle_events", "max_concurrency",
+                 "critical_path_min", "capability_gaps", "plugin_version", "standing_seq", "from_recommendation",
+                 "recommended_next", "concurrency_limit", "target_shard_min", "reserved_slots", "max_overhead_ratio",
+                 "assist_disabled", "notes", "stage", "stage_mode", "stages_run", "open_assumptions"}
+SEV_LETTER = {"critical": "C", "blocker": "C", "high": "H", "major": "H", "medium": "M", "low": "L", "minor": "L"}
+STATES = ("PLANNED", "READY", "RUNNING", "REVIEW", "PARTIAL", "DONE", "FAILED", "BLOCKED")
+
+
+def die(msg, code=2):
+    print("record.py: " + msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_ts(s):
+    if not isinstance(s, str) or not s.strip():
+        return None
+    try:
+        return datetime.strptime(s.strip(), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def minutes(a, b):
+    ta, tb = parse_ts(a), parse_ts(b)
+    if ta is None or tb is None or tb < ta:
+        return None
+    m = (tb - ta).total_seconds() / 60.0
+    return int(m) if m == int(m) else round(m, 1)
+
+
+def read_input(path):
+    try:
+        text = sys.stdin.read() if path == "-" else open(path, encoding="utf-8").read()
+        return json.loads(text)
+    except OSError as e:
+        die("读不了 %s：%s" % (path, e))
+    except ValueError as e:
+        die("%s 不是合法 JSON：%s" % (path, e))
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return None
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            v = json.load(fh)
+        return v if isinstance(v, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def atomic_write(path, text):
+    d = os.path.dirname(path) or "."
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".record-", dir=d)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+
+
+def git(repo, *args):
+    try:
+        r = subprocess.run(["git", "-C", repo] + list(args), capture_output=True, text=True,
+                           env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+    except OSError:
+        return 127, ""
+    return r.returncode, r.stdout.strip()
+
+
+def resolve(repo, ref):
+    if not repo or not isinstance(ref, str) or not ref.strip() or ref.startswith("-"):
+        return None
+    rc, out = git(repo, "rev-parse", "--verify", "--quiet", ref + "^{commit}")
+    return out if rc == 0 and re.match(r"^[0-9a-f]{40,64}$", out) else None
+
+
+# ---------- registry ----------
+def reg_path(a):
+    return os.path.join(a.runs, a.run + ".tasks.json")
+
+
+def jsonl_path(a):
+    return os.path.join(a.runs, a.run + ".jsonl")
+
+
+def load_reg(a, must=True):
+    p = reg_path(a)
+    if not os.path.exists(p):
+        if must:
+            die("run %s 还没有登记表（%s）：派发时先 register" % (a.run, p))
+        return None
+    reg = read_json(p)
+    if not reg or reg.get("schema") != SCHEMA or not isinstance(reg.get("tasks"), dict):
+        die("%s 不是 %s 登记表；不要手改它" % (p, SCHEMA))
+    return reg
+
+
+def save_reg(a, reg):
+    atomic_write(reg_path(a), json.dumps(reg, ensure_ascii=False, indent=2) + "\n")
+
+
+def all_item_ids(reg):
+    return {i: tid for tid, t in reg["tasks"].items() for i in t.get("items") or []}
+
+
+def new_delivery():
+    return {"exited": None, "committed": None, "claimed": None, "claimed_at": None, "accepted": None,
+            "no_changes": False, "commit": None, "items": {}, "remaining": [], "blocked": None}
+
+
+def validate_task(t, known):
+    if not isinstance(t, dict):
+        return ["任务项应是对象"]
+    probs = ["%s 缺 %s" % (t.get("task_id", "?"), k) for k in REG_REQUIRED if t.get(k) in (None, "")]
+    unknown = sorted(set(t) - REG_FIELDS)
+    if unknown:
+        probs.append("%s 有不认识的字段 %s（事实字段由脚本补，判断类字段收尾时填）" % (t.get("task_id", "?"), "、".join(unknown)))
+    for k in ("kind", "risk", "tier", "channel", "verify_level"):
+        v = t.get(k)
+        if v is not None and v not in metrics.ENUMS[k]:
+            probs.append("%s 的 %s=%s 不在 %s 里" % (t.get("task_id", "?"), k, json.dumps(v, ensure_ascii=False),
+                                                   "/".join(sorted(metrics.ENUMS[k]))))
+    if t.get("plan_tier") is not None and t["plan_tier"] not in metrics.ENUMS["tier"]:
+        probs.append("%s 的 plan_tier 不是 T0–T4" % t.get("task_id"))
+    for k in ("owns", "deps", "items", "flags"):
+        v = t.get(k)
+        if v is not None and not (isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v)):
+            probs.append("%s 的 %s 应是字符串数组" % (t.get("task_id", "?"), k))
+    if t.get("owns") is None and t.get("kind") in ("code", "config", "docs"):
+        probs.append("%s 是改文件的任务，要写 owns（归属文件）" % t.get("task_id", "?"))
+    est = t.get("est_min")
+    if est is not None and (isinstance(est, bool) or not isinstance(est, (int, float)) or est < 0):
+        probs.append("%s 的 est_min 应是 ≥ 0 的数字" % t.get("task_id", "?"))
+    for d in t.get("deps") or []:
+        if d not in known:
+            probs.append("%s 依赖的 %s 不是已登记的任务或子项" % (t.get("task_id", "?"), d))
+    return probs
+
+
+def cmd_register(a):
+    reg = load_reg(a, must=False)
+    if a.retry:
+        if reg is None or a.retry not in reg["tasks"]:
+            die("%s 还没有登记，不能重试" % a.retry)
+        t = reg["tasks"][a.retry]
+        ts = now()
+        prev = minutes(t.get("dispatched_at"), ts) if t.get("dispatched_at") else None
+        t["attempt_min"] = (t.get("attempt_min") or 0) + (prev or 0)
+        t["attempts"] = int(t.get("attempts") or 1) + 1
+        if a.tier and a.tier != t.get("tier"):
+            if a.tier not in metrics.ENUMS["tier"]:
+                die("--tier 只能是 T0–T4")
+            t.setdefault("tier_changes", []).append({"from": t.get("tier"), "to": a.tier, "reason": a.reason or ""})
+            t["tier"] = a.tier
+        for k in ("model", "effort"):
+            if getattr(a, k):
+                t[k] = getattr(a, k)
+        t["dispatched_at"] = ts
+        t["delivery"] = new_delivery()
+        t["finished_at"] = None
+        save_reg(a, reg)
+        print(json.dumps({"ok": True, "retried": a.retry, "attempts": t["attempts"]}, ensure_ascii=False))
+        return 0
+    if not a.file:
+        die("register 要 --file <批次.json|->（或 --retry <任务号>）")
+    doc = read_input(a.file)
+    if isinstance(doc, list):
+        doc = {"tasks": doc}
+    if not isinstance(doc, dict) or not isinstance(doc.get("tasks"), list) or not doc["tasks"]:
+        die("批次要写成 {\"project\":…, \"host\":…, \"base\":…, \"tasks\":[…]}，tasks 不能为空")
+    fresh = reg is None
+    if fresh:
+        reg = {"schema": SCHEMA, "run_id": a.run, "created_at": now(), "tasks": {}, "order": []}
+    for k in ("project", "host", "budget_usd", "base", "review_round_limit"):
+        if doc.get(k) is not None:
+            if k == "host" and doc[k] not in metrics.ENUMS["host"]:
+                die("host=%s 不在 %s 里" % (doc[k], "/".join(sorted(metrics.ENUMS["host"]))))
+            reg[k] = doc[k]
+    repo = os.path.abspath(a.repo) if a.repo else reg.get("repo")
+    reg["repo"] = repo
+    ids_now = [t.get("task_id") for t in doc["tasks"] if isinstance(t, dict)]
+    dup = sorted({x for x in ids_now if ids_now.count(x) > 1} | {x for x in ids_now if x in reg["tasks"]})
+    if dup:
+        die("任务号 %s 已登记过：重试同一任务用 register --retry <任务号>；新任务换个号" % "、".join(map(str, dup)))
+    known = set(reg["tasks"]) | set(all_item_ids(reg)) | set(ids_now)
+    for t in doc["tasks"]:
+        if isinstance(t, dict):
+            known |= set(t.get("items") or [])
+    probs = []
+    for t in doc["tasks"]:
+        probs += validate_task(t, known)
+    items = [i for t in doc["tasks"] if isinstance(t, dict) for i in t.get("items") or []] + list(all_item_ids(reg))
+    clash = sorted({i for i in items if items.count(i) > 1} | (set(items) & (set(reg["tasks"]) | set(ids_now))))
+    if clash:
+        probs.append("子项编号 %s 重复或与任务号相同" % "、".join(clash))
+    if probs:
+        die("登记没通过，什么都没写：\n  - " + "\n  - ".join(probs))
+    ts = now()
+    warnings = []
+    for t in doc["tasks"]:
+        e = {k: v for k, v in t.items() if k != "queued"}
+        base = e.get("base") or reg.get("base")
+        if base:
+            e["base"] = resolve(repo, base) or base
+        else:
+            warnings.append("%s 没有基线（base）：归并前门禁要用它" % e["task_id"])
+        e.setdefault("deps", [])
+        e.setdefault("owns", [])
+        e["attempts"] = 1
+        e["dispatched_at"] = None if (e["deps"] or t.get("queued")) else ts
+        e["delivery"] = new_delivery()
+        e["finished_at"] = None
+        reg["tasks"][e["task_id"]] = e
+        reg["order"].append(e["task_id"])
+    started = None
+    if not os.path.exists(jsonl_path(a)) or os.path.getsize(jsonl_path(a)) == 0:
+        res = metrics.start_run(a.runs, a.run)
+        started = res.get("ok")
+        if not res.get("ok"):
+            warnings += res.get("problems") or []
+    save_reg(a, reg)
+    out = {"ok": True, "run_id": a.run, "registered": [t["task_id"] for t in doc["tasks"]], "file": reg_path(a),
+           "start_run": started}
+    if warnings:
+        out["warnings"] = warnings
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+
+# ---------- delivery facts ----------
+def worker_facts(t):
+    """Facts a W worker directory holds: exit, commit, minutes. Read-only, never inside the worktree."""
+    wd = t.get("worker_dir")
+    if not wd or not os.path.isdir(wd):
+        return {}
+    f = {}
+    ec = read_text(os.path.join(wd, "exit_code"))
+    ended = read_text(os.path.join(wd, "ended_at"))
+    if ec is not None or ended:
+        f["exited"] = True
+        f["exit_code"] = int(ec) if ec and ec.lstrip("-").isdigit() else None
+    started = read_text(os.path.join(wd, "started_at"))
+    if started and ended:
+        f["minutes"] = minutes(started, ended)
+    c = read_json(os.path.join(wd, "commit.json"))
+    if c:
+        r = c.get("result")
+        if r == "committed" and c.get("sha"):
+            f["committed"] = c["sha"]
+        elif r == "no_changes":
+            f["committed"] = "none"
+        elif r in ("failed", "blocked"):
+            f["committed"] = False
+        f["commit_result"] = r
+    return f
+
+
+def facts(t, repo, integration):
+    """Delivery state of one task: the five separate facts, plus the derived state."""
+    d = dict(new_delivery(), **(t.get("delivery") or {}))
+    w = worker_facts(t)
+    exited = w.get("exited") if w.get("exited") is not None else d["exited"]
+    committed = d["commit"] or ("none" if d["no_changes"] else None)
+    if committed is None and "committed" in w:
+        committed = w["committed"]
+    items = t.get("items") or []
+    acc_items = {i: (d["items"].get(i) or {}).get("accepted") for i in items}
+    if items:  # a task with items is accepted only when every item is
+        accepted = False if d["accepted"] is False else (True if all(v is True for v in acc_items.values()) else None)
+    else:
+        accepted = d["accepted"]
+    if committed == "none":
+        integrated = True
+    elif isinstance(committed, str) and committed:
+        tip = resolve(repo, integration)
+        sha = resolve(repo, committed) or committed
+        integrated = bool(tip) and git(repo, "merge-base", "--is-ancestor", sha, tip)[0] == 0
+    else:
+        integrated = False
+    if d["blocked"]:
+        state = "BLOCKED"
+    elif accepted is False:
+        state = "FAILED"
+    elif accepted is True and integrated:
+        state = "DONE"
+    elif items and any(v is True for v in acc_items.values()) or d["claimed"] == "PARTIAL":
+        state = "PARTIAL"
+    elif d["claimed"] or exited:
+        state = "REVIEW"
+    elif t.get("dispatched_at"):
+        state = "RUNNING"
+    else:
+        state = "PLANNED"
+    item_state = {i: {"claimed": (d["items"].get(i) or {}).get("claimed"), "accepted": acc_items[i],
+                      "done": acc_items[i] is True and integrated} for i in items}
+    return {"exited": exited, "committed": committed if committed is not None else (False if w.get("committed") is False else None),
+            "claimed": d["claimed"], "accepted": accepted, "integrated": integrated, "state": state,
+            "items": item_state, "remaining": [i for i in d["remaining"] if acc_items.get(i) is not True],
+            "commit_result": w.get("commit_result"), "worker_minutes": w.get("minutes")}
+
+
+def all_facts(reg, repo, integration):
+    repo = repo or reg.get("repo") or "."
+    return {tid: facts(t, repo, integration) for tid, t in reg["tasks"].items()}
+
+
+def done_ids(reg, fs):
+    done = {tid for tid, f in fs.items() if f["state"] == "DONE"}
+    for tid, f in fs.items():
+        done |= {i for i, s in f["items"].items() if s["done"]}
+    return done
+
+
+def unlocked(reg, fs):
+    done = done_ids(reg, fs)
+    out = []
+    for tid in reg["order"]:
+        t = reg["tasks"][tid]
+        if t.get("dispatched_at") or fs[tid]["state"] in ("DONE", "FAILED", "BLOCKED"):
+            continue
+        if all(d in done for d in t.get("deps") or []):
+            out.append(tid)
+    return out
+
+
+def cmd_mark(a):
+    reg = load_reg(a)
+    ids = [x.strip() for x in a.task.split(",") if x.strip()]
+    bad = [x for x in ids if x not in reg["tasks"]]
+    if bad:
+        die("没有登记的任务：%s" % "、".join(bad))
+    if a.accepted and a.rejected:
+        die("--accepted 和 --rejected 只能给一个")
+    if a.claimed and a.claimed not in ("DONE", "PARTIAL"):
+        die("--claimed 只能是 DONE 或 PARTIAL")
+    ts = now()
+    for tid in ids:
+        t = reg["tasks"][tid]
+        d = dict(new_delivery(), **(t.get("delivery") or {}))
+        declared = t.get("items") or []
+        sel = [x.strip() for x in (a.items or "").split(",") if x.strip()]
+        rem = [x.strip() for x in (a.remaining or "").split(",") if x.strip()]
+        wrong = [x for x in sel + rem if x not in declared]
+        if wrong:
+            die("%s 没有声明子项 %s（登记时的 items：%s）" % (tid, "、".join(wrong), "、".join(declared) or "无"))
+        if a.dispatched and not t.get("dispatched_at"):
+            t["dispatched_at"] = ts
+        if a.exited:
+            d["exited"] = True
+        if a.claimed:
+            d["claimed"], d["claimed_at"] = a.claimed, ts
+            for i in (sel if declared else []) or ([] if a.claimed == "PARTIAL" else declared):
+                d["items"].setdefault(i, {})["claimed"] = True
+            d["remaining"] = rem
+        if a.commit:
+            sha = resolve(reg.get("repo"), a.commit)
+            if reg.get("repo") and not sha:
+                die("解析不了提交 %s（远程分支先 git fetch）" % a.commit)
+            d["commit"], d["no_changes"] = sha or a.commit, False
+        if a.no_changes:
+            d["no_changes"], d["commit"] = True, None
+        if a.accepted or a.rejected:
+            val = bool(a.accepted)
+            if declared:
+                for i in sel or declared:
+                    d["items"].setdefault(i, {})["accepted"] = val
+                if a.rejected:
+                    d["accepted"] = False if not sel else d["accepted"]
+            else:
+                d["accepted"] = val
+        if a.blocked:
+            d["blocked"] = a.blocked
+        t["delivery"] = d
+    save_reg(a, reg)
+    fs = all_facts(reg, None, a.integration)
+    print(json.dumps({"ok": True, "tasks": {tid: fs[tid] for tid in ids}}, ensure_ascii=False, indent=2))
+    return 0
+
+
+# ---------- alerts ----------
+def recorded_rows(a):
+    """Latest task row per task_id and the run line(s) of this run, read from <run>.jsonl."""
+    rows, runs = {}, []
+    p = jsonl_path(a)
+    if os.path.exists(p):
+        with open(p, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    d = json.loads(line) if line.strip() else None
+                except ValueError:
+                    continue
+                if isinstance(d, dict) and d.get("type") == "task" and isinstance(d.get("task_id"), str):
+                    rows[d["task_id"]] = d
+                elif isinstance(d, dict) and d.get("type") == "run":
+                    runs.append(d)
+    return rows, runs
+
+
+def alerts(reg, rows):
+    out = []
+    limit_default = int(reg.get("review_round_limit") or 2)
+    for tid in reg["order"]:
+        t = reg["tasks"][tid]
+        if int(t.get("attempts") or 1) >= 2:
+            out.append({"kind": "attempts", "task_id": tid, "value": int(t["attempts"]),
+                        "text": "%s 已尝试 %d 次：每任务最多失败 2 次，再失败按 calibration.md 失败规则换档或停下" % (tid, int(t["attempts"]))})
+        r = rows.get(tid) or {}
+        rr = r.get("review_rounds")
+        limit = 3 if t.get("risk") == "high" else limit_default
+        if isinstance(rr, int) and rr >= limit:
+            out.append({"kind": "review_rounds", "task_id": tid, "value": rr, "limit": limit,
+                        "text": "%s 审核已 %d 轮（上限 %d）：仍有未决阻断就停下走根因复核或问用户，不自动通过（review-protocol.md）" % (tid, rr, limit)})
+    budget = reg.get("budget_usd")
+    costs = [r.get("cost_usd") for r in rows.values()]
+    known = [c for c in costs if isinstance(c, (int, float)) and not isinstance(c, bool)]
+    unknown = len(costs) - len(known)
+    if isinstance(budget, (int, float)) and not isinstance(budget, bool) and budget >= 0:
+        spent = round(sum(known), 4)
+        if spent >= 0.8 * budget:
+            out.append({"kind": "budget", "value": spent, "limit": budget,
+                        "text": "已记录花费 $%s，达到预算 $%s 的 %s%%%s：超出前按停止条件 2 先问" % (
+                            spent, budget, int(round(100 * spent / budget)) if budget else 100,
+                            "（另有 %d 条费用未知，没算进去）" % unknown if unknown else "")})
+    if unknown:
+        out.append({"kind": "cost_unknown", "value": unknown,
+                    "text": "%d 条任务记录费用未知（cost_usd 为 null）：预算占比只算了已知部分" % unknown})
+    return out
+
+
+# ---------- finish ----------
+def review_facts(path):
+    rv = read_json(path)
+    if rv is None:
+        die("审核记录 %s 读不了或不是 JSON 对象" % path)
+    rounds = rv.get("rounds")
+    if not isinstance(rounds, list):
+        die("审核记录 %s 缺 rounds 数组（格式见 references/review-protocol.md）" % path)
+    parts, total, major = [], 0, 0
+    for r in rounds:
+        fs = (r or {}).get("findings") if isinstance(r, dict) else None
+        fs = fs if isinstance(fs, list) else []
+        cnt = {}
+        for x in fs:
+            sev = str((x or {}).get("severity", "")).strip().lower() if isinstance(x, dict) else ""
+            letter = SEV_LETTER.get(sev)
+            if not letter:
+                die("审核记录 %s 里有不认识的严重度 %r" % (path, sev))
+            cnt[letter] = cnt.get(letter, 0) + 1
+            if letter in ("C", "H"):
+                major += 1
+        total += len(fs)
+        parts.append("".join("%s%d" % (k, cnt[k]) for k in "CHML" if cnt.get(k)) or "0")
+    out = {"review_rounds": len(rounds), "severity_by_round": ">".join(parts) if parts else None}
+    if rv.get("independent"):
+        out["independent_review"] = {"ran": True, "trigger": rv.get("trigger") or "other", "findings": total,
+                                     "major": major}
+    return out
+
+
+def build_row(a, reg, tid, j, prev, fs):
+    t = reg["tasks"][tid]
+    row = {"type": "task", "run_id": a.run}
+    for k in ("project", "host"):
+        if reg.get(k):
+            row[k] = reg[k]
+    for k in ("task_id", "title", "kind", "risk", "tier", "plan_tier", "model", "effort", "channel", "verify_level",
+              "est_min", "assist", "score", "tier_score", "shard_group", "task_type", "units_planned"):
+        if t.get(k) is not None:
+            row[k] = t[k]
+    row["attempts"] = int(t.get("attempts") or 1)
+    row["tier_changes"] = t.get("tier_changes") or []
+    fin = now()
+    row["dispatched_at"], row["finished_at"] = t.get("dispatched_at"), fin
+    f = fs[tid]
+    end = (t.get("delivery") or {}).get("claimed_at") or fin
+    cur = f["worker_minutes"] if f["worker_minutes"] is not None else minutes(t.get("dispatched_at"), end)
+    if cur is not None:
+        total = cur + (t.get("attempt_min") or 0)
+        row["actual_min"] = int(total) if total == int(total) else round(total, 1)
+    row["delivery"] = {k: f[k] for k in ("exited", "committed", "claimed", "accepted", "integrated")}
+    if t.get("items"):
+        row["delivery"]["items_done"] = sorted(i for i, s in f["items"].items() if s["done"])
+        row["delivery"]["items_remaining"] = f["remaining"]
+    gate = j.get("gate")
+    if gate:
+        g = read_json(gate)
+        if g is None:
+            die("门禁输出 %s 读不了（merge-gate.py check 的 JSON）" % gate)
+        row["scope_violation"] = bool(g.get("violations"))
+        if row["delivery"]["committed"] is None and g.get("candidate"):
+            row["delivery"]["committed"] = g["candidate"]
+    if j.get("review"):
+        if j.get("independent_review") is not None:
+            die("%s 同时给了 review 记录和 independent_review：独立审核的事实从审核记录读" % tid)
+        row.update(review_facts(j["review"]))
+    for k, v in j.items():
+        if k in ("gate", "review"):
+            continue
+        if k == "flags":
+            row["flags"] = sorted(set((t.get("flags") or []) + (v or [])))
+        else:
+            row[k] = v
+    if "flags" not in row and t.get("flags"):
+        row["flags"] = t["flags"]
+    if row["delivery"]["accepted"] is None and row.get("review_outcome") in ("pass", "pass_with_fixes") \
+            and row.get("verify_pass") is True:
+        row["delivery"]["accepted"] = True
+    merged = dict(prev or {})
+    for k, v in row.items():
+        if v is not None or k not in merged:
+            merged[k] = v
+    return merged
+
+
+def cmd_finish(a):
+    reg = load_reg(a)
+    doc = read_input(a.file)
+    entries = doc if isinstance(doc, list) else [doc]
+    if not entries or not all(isinstance(e, dict) for e in entries):
+        die("finish 要一个判断对象或判断数组")
+    probs_in = []
+    for e in entries:
+        tid = e.get("task_id")
+        if tid not in reg["tasks"]:
+            probs_in.append("%s 不是登记过的任务" % tid)
+        extra = sorted(set(e) - JUDGEMENT)
+        if extra:
+            probs_in.append("%s 传了事实字段或不认识的字段 %s：这些由脚本从登记表、worker 目录、门禁和审核记录补，主会话只填判断类字段（%s）"
+                            % (tid, "、".join(extra), "、".join(sorted(JUDGEMENT - {"task_id", "gate", "review"}))))
+    if probs_in:
+        die("收尾没通过，什么都没写：\n  - " + "\n  - ".join(probs_in))
+    prev_rows, _ = recorded_rows(a)
+    fs = all_facts(reg, a.repo, a.integration)
+    rows, problems = [], []
+    for e in entries:
+        row = build_row(a, reg, e["task_id"], e, prev_rows.get(e["task_id"]), fs)
+        problems += metrics.check_task(row)
+        rows.append(row)
+    res = {"ok": not problems, "run_id": a.run, "written": [], "problems": problems}
+    if not problems:
+        p = jsonl_path(a)
+        os.makedirs(a.runs, exist_ok=True)
+        with open(p, "a", encoding="utf-8") as fh:
+            for row in rows:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        for row in rows:
+            reg["tasks"][row["task_id"]]["finished_at"] = row["finished_at"]
+        save_reg(a, reg)
+        res["written"] = [r["task_id"] for r in rows]
+        prev_rows.update({r["task_id"]: r for r in rows})
+    res["alerts"] = alerts(reg, prev_rows)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res["ok"] else 1
+
+
+# ---------- close ----------
+def cmd_close(a):
+    reg = load_reg(a)
+    doc = read_input(a.file)
+    if not isinstance(doc, dict):
+        die("close 要一个 run 判断对象")
+    extra = sorted(set(doc) - RUN_JUDGEMENT)
+    if extra:
+        die("传了事实字段或不认识的字段 %s：run_id、project、host、started_at、ended_at、wall_min、tasks、"
+            "plugin_version_at_start 由脚本填；主会话只填 %s" % ("、".join(extra), "、".join(sorted(RUN_JUDGEMENT))))
+    _rows, runs = recorded_rows(a)
+    run = {}
+    for r in runs:
+        run.update({k: v for k, v in r.items() if v is not None})
+    run.update({"type": "run", "run_id": a.run})
+    for k in ("project", "host"):
+        if reg.get(k):
+            run[k] = reg[k]
+    run.setdefault("started_at", reg.get("created_at"))
+    run["ended_at"] = now()
+    w = minutes(run.get("started_at"), run["ended_at"])
+    if w is not None:
+        run["wall_min"] = w
+    run["tasks"] = len(reg["tasks"])
+    run.update(doc)
+    with open(jsonl_path(a), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(run, ensure_ascii=False) + "\n")
+    files = metrics.collect_files([jsonl_path(a)])
+    res = metrics.check_run(files, a.run, task_ids=list(reg["order"]), project=reg.get("project"))
+    out = {"ok": res["ok"], "run_id": a.run, "problems": res["problems"], "warnings": res["warnings"],
+           "records": res.get("records")}
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0 if res["ok"] else 1
+
+
+# ---------- ready / status / show / ledger ----------
+def cmd_ready(a):
+    reg = load_reg(a)
+    fs = all_facts(reg, a.repo, a.integration)
+    req = sorted({i for f in fs.values() for i in f["remaining"]})
+    print(json.dumps({"ok": True, "integration": a.integration, "unlocked": unlocked(reg, fs), "requeue": req,
+                      "tasks": fs}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_status(a):
+    reg = load_reg(a)
+    fs = all_facts(reg, a.repo, a.integration)
+    rows, _ = recorded_rows(a)
+    counts = {}
+    for f in fs.values():
+        counts[f["state"]] = counts.get(f["state"], 0) + 1
+    print(json.dumps({"ok": True, "run_id": a.run, "states": counts, "unlocked": unlocked(reg, fs),
+                      "unfinished": [tid for tid in reg["order"] if tid not in rows],
+                      "alerts": alerts(reg, rows), "tasks": fs}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_show(a):
+    reg = load_reg(a)
+    if a.task:
+        if a.task not in reg["tasks"]:
+            die("没有登记的任务：%s" % a.task)
+        f = facts(reg["tasks"][a.task], reg.get("repo") or ".", a.integration)
+        print(json.dumps({"ok": True, "task": reg["tasks"][a.task], "facts": f}, ensure_ascii=False, indent=2))
+    else:
+        print(json.dumps(reg, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cell(v):
+    return str(v).replace("|", "\\|").replace("\n", " ") if v not in (None, "") else "-"
+
+
+def render_table(reg, fs, rows):
+    yn = lambda v: "✓" if v is True else ("✗" if v is False else "·")
+    L = ["| id | 标题 | 依赖 | 档位 | 模型/深度 | 位置 | 验证级别 | 状态 | 交付（退出/提交/声明/验收/集成） | worker id | 分支 | 尝试 | 预计/实际(分) |",
+         "|----|------|------|------|-----------|------|----------|------|------|------|------|------|------|"]
+    for tid in reg["order"]:
+        t, f, r = reg["tasks"][tid], fs[tid], rows.get(tid) or {}
+        committed = f["committed"]
+        com = "无改动" if committed == "none" else (yn(bool(committed)) if committed is not None else "·")
+        claim = {"DONE": "DONE", "PARTIAL": "PARTIAL"}.get(f["claimed"], "·")
+        if f["items"]:
+            claim += " %d/%d 项" % (sum(1 for s in f["items"].values() if s["done"]), len(f["items"]))
+        L.append("| %s |" % " | ".join(cell(x) for x in (
+            tid, t.get("title"), ",".join(t.get("deps") or []) or "-", t.get("tier"),
+            "%s/%s" % (t.get("model") or "-", t.get("effort") or "-"), t.get("channel"), t.get("verify_level"),
+            f["state"], "%s/%s/%s/%s/%s" % (yn(f["exited"]), com, claim, yn(f["accepted"]), yn(f["integrated"])),
+            t.get("worker_id"), t.get("branch"), t.get("attempts"),
+            "%s/%s" % (t.get("est_min") if t.get("est_min") is not None else "-",
+                       r.get("actual_min") if r.get("actual_min") is not None else "-"))))
+    return "\n".join(L)
+
+
+def cmd_ledger(a):
+    reg = load_reg(a)
+    fs = all_facts(reg, a.repo, a.integration)
+    rows, _ = recorded_rows(a)
+    table = render_table(reg, fs, rows)
+    if not a.write:
+        print(table)
+        return 0
+    try:
+        text = open(a.write, encoding="utf-8").read()
+    except OSError as e:
+        die("读不了台账 %s：%s" % (a.write, e))
+    i, j = text.find(MARK_BEGIN), text.find(MARK_END)
+    if i < 0 or j < i:
+        die("台账 %s 里没有 %s … %s 标记：任务表由记录渲染、写在这两行之间（SKILL.md 台账格式）；先把标记加在任务表的位置" % (
+            a.write, MARK_BEGIN, MARK_END))
+    new = text[:i + len(MARK_BEGIN)] + "\n" + table + "\n" + text[j:]
+    atomic_write(a.write, new)
+    print(json.dumps({"ok": True, "ledger": a.write, "tasks": len(reg["order"])}, ensure_ascii=False))
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="HQ 记录命令：登记、交付状态、收尾、收口、台账")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def common(s, repo=False, integration=False):
+        s.add_argument("--runs", default=".hq/runs", help="记录目录（默认 .hq/runs）")
+        s.add_argument("--run", required=True, help="run_id")
+        if repo:
+            s.add_argument("--repo", default=None, help="主仓库（默认登记时的仓库）")
+        if integration:
+            s.add_argument("--integration", default="hq/integration", help="集成分支（默认 hq/integration）")
+
+    s = sub.add_parser("register", help="派发时整批登记（或 --retry 一个任务）")
+    common(s, repo=True)
+    s.add_argument("--file")
+    s.add_argument("--retry")
+    s.add_argument("--tier")
+    s.add_argument("--model")
+    s.add_argument("--effort")
+    s.add_argument("--reason")
+    s = sub.add_parser("mark", help="记交付状态：退出、提交、声明、验收（可逐项）")
+    common(s, integration=True)
+    s.add_argument("--task", required=True)
+    s.add_argument("--dispatched", action="store_true")
+    s.add_argument("--exited", action="store_true")
+    s.add_argument("--claimed")
+    s.add_argument("--items")
+    s.add_argument("--remaining")
+    s.add_argument("--accepted", action="store_true")
+    s.add_argument("--rejected", action="store_true")
+    s.add_argument("--commit")
+    s.add_argument("--no-changes", action="store_true")
+    s.add_argument("--blocked")
+    for name, fn in (("ready", "列出可以派发的后继和要回流的项"), ("status", "交付状态与运行中告警（只读）")):
+        s = sub.add_parser(name, help=fn)
+        common(s, repo=True, integration=True)
+    s = sub.add_parser("finish", help="收尾：一批任务的判断类字段，脚本补事实、校验后写入")
+    common(s, repo=True, integration=True)
+    s.add_argument("--file", required=True)
+    s = sub.add_parser("close", help="收口：写 run 行并按登记表核对")
+    common(s)
+    s.add_argument("--file", required=True)
+    s = sub.add_parser("ledger", help="渲染台账任务表")
+    common(s, repo=True, integration=True)
+    s.add_argument("--write")
+    s = sub.add_parser("show", help="读回登记表（中断恢复）")
+    common(s, integration=True)
+    s.add_argument("--task")
+    a = ap.parse_args(argv)
+    return {"register": cmd_register, "mark": cmd_mark, "ready": cmd_ready, "status": cmd_status,
+            "finish": cmd_finish, "close": cmd_close, "ledger": cmd_ledger, "show": cmd_show}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -58,6 +58,8 @@
 
 ## 5. 已知限制与待核实项
 
+- **空历史派发**（审核用，见 `../review-protocol.md` 第 2 节）：`subagent` 不带 `sessionID` 时新建子会话，是否带主会话历史待核实；W 通道新进程总是空历史。
+
 1. **只读过文档、没有实机运行**，下列各项都可能与实际版本不符。
 2. 待核实：中止单个运行中子代理的方式（stop_worker）。
 3. 待核实：`opencode session export` 的 JSON 里 token 和成本字段名（worker_usage）。

@@ -88,6 +88,8 @@ experimental_bearer_token = "<YOUR_DEEPSEEK_API_KEY>"   # 官方示例明文写�
 
 ## 5. 已知限制与待核实项
 
+- **空历史派发**（审核用，见 `../review-protocol.md` 第 2 节）：按所在宿主（Claude Code 或 Codex）的说明；W 通道新进程总是空历史。
+
 - 思考深度在 DeepSeek 上的实际效果：待验证。
 - cost_usd 在 DeepSeek 后端下可能不准（Claude Code 按 Claude 价格计算）：以 DeepSeek 控制台账单为准，`flags` 记 `billing:deepseek`。
 - B 通道不可用或不走 DeepSeek：用 Claude 模型和 Claude 套餐额度，混用时账单要分开记。

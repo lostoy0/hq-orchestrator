@@ -120,6 +120,8 @@ assist:
 
 ## 5. 待核实
 
+- **空历史派发**（审核用，见 `../review-protocol.md` 第 2 节）：只作 W worker：每次都是新进程，总是空历史。
+
 - 路径一：用有 Kimi Code 订阅的账号实跑一次 Kimi 模型（`kimi-code/k3` 等），确认 `wire.jsonl` 的 `usage.record` 字段和用 DeepSeek 模型时一致。
 - 路径一：项目级 `<worktree>/.kimi-code/local.toml` 的 deny 规则能否在打印模式下实现只读（官方文档说法互相矛盾，未实测）；能的话可以支持 `--sandbox read-only`。
 - 路径二：Kimi Anthropic 兼容接口的确切地址、可用模型名、是否支持 `--effort` 和工具调用的全部格式；claude CLI 走第三方接口时 `result.usage` 是否完整。

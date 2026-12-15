@@ -56,6 +56,8 @@
 
 ## 5 已知限制与待核实项
 
+- **空历史派发**（审核用，见 `../review-protocol.md` 第 2 节）：可以：Agent 工具不带 fork 时子代理只拿到说明（2026-12-15 按工具说明核对）；fork 会继承本会话上下文，审核不要用。B 通道新会话也是空历史。
+
 - 云端会话里 Git 通道可能不允许删除远程分支（`unexpected disconnect` / `remote end hung up`），试一次就停，列进汇报交给用户。
 - B 子会话正常完成不一定通知主会话（主会话只在子会话的轮次失败或 worker 重启时收到 `<child-session-event>`），必须靠回报加 schedule_checkin 兜底。
 - **auto 模式下子会话主动汇报不可用（2026-11-25 实测，haiku 子会话，权限模式继承 auto）**：

@@ -8,7 +8,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 # HQ 一键蓝图（/hq-blueprint）
 
-一条命令把“想法”推进到“可以开工的计划”：`/hq-research → /hq-prd → /hq-design 与 /hq-arch（并行）→ /hq-plan`，可选再接 `/hq --backlog R1`。本技能只管**串联**：每个阶段怎么做，完全按那个阶段自己的技能执行。
+一条命令把“想法”推进到“可以开工的计划”：`/hq-research → /hq-prd → /hq-design 与 /hq-arch（并行）→ /hq-plan`，可选再接 `/hq --backlog <首版>`（首版是计划清单里第一个还有任务的版本，取 `stage-status.py` 输出的 `next_command`，不一定叫 R1）。本技能只管**串联**：每个阶段怎么做，完全按那个阶段自己的技能执行。
 
 ## 先读
 
@@ -19,9 +19,9 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 ## 参数
 
 - 命令后面的文字：产品描述，传给第一个要跑的阶段。项目里什么文档都没有、也没写描述时，问用户一句产品是什么（唯一必须等的输入）。
-- `--until <阶段>`：跑到哪个阶段为止，默认 `plan`。`build` 表示计划做完后接着执行第一个版本（`/hq --backlog R1`，合并和开 PR 按 PLAYBOOK 授权）。
+- `--until <阶段>`：跑到哪个阶段为止，默认 `plan`。`build` 表示计划做完后接着执行第一个版本（运行 `stage-status.py` 输出的 `next_command`，合并和开 PR 按 PLAYBOOK 授权）。
 - `--from <阶段>`：从这个阶段开始强制重跑（即使它已是最新），下游随之对齐。
-- `--skip <阶段,…>`：跳过的阶段，例如纯后端服务 `--skip design`，已有充分市场认识 `--skip research`。被跳过的阶段在蓝图索引里写明原因。
+- `--skip <阶段,…>`：跳过的阶段，例如纯后端服务 `--skip design`，已有充分市场认识 `--skip research`。被跳过的阶段在蓝图索引里写明原因；阶段已有产物时用 `stage-status.py --docs <docs_root> --approve-skip <阶段> --reason "--skip 参数：<原因>" --by "用户 <日期>"` 记成批准的例外。`--skip research` 要传到需求阶段：跑 `/hq-prd` 时带 `--no-research`（否则需求阶段会自己补一个竞品速览）。
 - `--no-pause`：需求阶段之后有待决定事项也不停（见第 3 节）。
 - `--ask`：传给每个阶段（各阶段在写作前先问自己的待决定事项）。
 - 各阶段参数原样转给对应阶段：`--n`、`--deep`、`--market` 给 research；`--from`（需求输入）、`--scope` 给 prd；`--platform`、`--explore`、`--brand`、`--figma` 给 design；`--stack` 给 arch；`--release`、`--horizon` 给 plan。和本技能同名的参数（`--from`）写成 `--prd-from <路径>`。
@@ -33,12 +33,14 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 | 状态 | 含义 | 本次怎么做 |
 |---|---|---|
-| `ok` | 产物齐全、检查没有错误、依据的上游版本是最新的 | 跳过（除非在 `--from` 之后） |
+| `ok` | 产物齐全、检查没有错误、依据的上游版本是最新的 | 有本阶段的证据（输出里 `skippable: true`）才跳过（除非在 `--from` 之后）；没有当前证据的列在 `recheck` 里，见下 |
 | `missing` | 没有产物 | 新建 |
 | `partial` | 产物不全 | 补全模式 |
 | `needs_work` | 检查有错误 | 补全模式 |
 | `stale` | 依据的上游已更新（记下的上游指纹变了；没记过时，版本号对不上或无法比较） | 补全模式，先对齐上游的变化 |
 | `unaudited` | 外来格式的已有文档，还没做接管评审，或评审后文件改过 | 只做该阶段的**接管评审**（`common.md` 第 10 节），不新建、不改写；计划阶段是**导入**（`/hq-plan` 第 6 节） |
+
+**跳过要有证据**：`ok` 只说明产物齐全、检查没错、版本号对得上，不说明内容被看过。能跳过的阶段要有对应当前内容和输入指纹的评审或走查记录（`--record-review`），或明确批准的例外（`--approve-skip`，带原因和批准人）；外来格式阶段的有效接管评审也算。证据和产物或上游的指纹对不上时，这个阶段出现在输出的 `recheck` 里：**只重查它**（派评审或走查，按阶段技能的评审团，结果用 `stage-status.py --docs <docs_root> --record-review <阶段> --report <评审记录> --blockers <未解决数>` 记下），有 blocker 才进补全模式；不重跑整个阶段，也不连带重查别的阶段。
 
 再按 `--until`、`--skip`、`--from` 定出本次要跑的阶段。**上游阶段一旦重跑，它下游所有已存在的阶段都要跟着对齐**（上游版本变了，下游会变成 `stale`）。
 
@@ -60,7 +62,7 @@ research → prd → design（g1 侦察、g2 页面与流程）→ design 其余
 ## 3. 关卡
 
 **阶段关卡**（每个阶段结束、下一个阶段开始前）：
-- 阶段产物定稿后运行 `stage-status.py --docs <docs_root> --record-inputs <阶段>` 记下上游指纹（`common.md` 第 2 节），再跑一次 `stage-status.py --docs <docs_root> --require-ok <阶段>`：退出码必须是 0（这个阶段是 `ok`），不是 0 时按输出里列出的错误修；评审没有未解决的 blocker。
+- 阶段产物定稿后运行 `stage-status.py --docs <docs_root> --record-inputs <阶段>` 记下上游指纹（`common.md` 第 2 节），评审收尾后用 `--record-review <阶段> --report <评审记录> --blockers <未解决数>` 记下证据（下次蓝图据此跳过），再跑一次 `stage-status.py --docs <docs_root> --require-ok <阶段>`：退出码必须是 0（这个阶段是 `ok`），不是 0 时按输出里列出的错误修；评审没有未解决的 blocker。
 - **接管评审不受关卡限制**：它们都是只读的，所有 `unaudited` 阶段可以在侦察后一起并行评审（计划导入同理），一次把全部问题交给用户。关卡拦的是写作：补缺口、新建阶段产物、下游对齐。
 - 接管的阶段评审出 blocker 时：没冻结的按 `common.md` 第 10 节在原文件里补，再评审；**已冻结的不能改**，停在这里，把提案交给用户决定（这属于改不回来的决定）。只有 major 和 minor 的，提案留给用户，链条继续。
 - 不满足时，在该阶段的轮次上限内补一轮修改；仍不满足就**停在这里**，汇报卡在哪、为什么，不在有问题的基础上继续往下做。
@@ -112,4 +114,4 @@ updated: YYYY-MM-DD
 - 阶段表（同蓝图索引）和总用时、总花费，各阶段分别多少；
 - 每个阶段一两句结论（产品定位、首版范围、设计方向、架构概要、版本计划）；
 - 待你决定的事项（附推荐）和主要假设；
-- 下一步：`/hq --backlog R1` 开始开发（`--until build` 时已执行，写执行结果）；开发完成准备上线时运行 `/hq-launch`。
+- 下一步：`stage-status.py` 输出的 `next_command`（计划清单里实际的首版，例如 `/hq --backlog docs/plan/backlog.json MVP-1`）开始开发（`--until build` 时已执行，写执行结果）；开发完成准备上线时运行 `/hq-launch`。

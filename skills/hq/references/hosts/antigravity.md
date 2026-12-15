@@ -115,6 +115,8 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 
 ## 5. 已知限制与待核实项
 
+- **空历史派发**（审核用，见 `../review-protocol.md` 第 2 节）：`invoke_subagent` 是否继承主会话历史待核实；本地有 `agy` 时 W 通道新进程总是空历史。
+
 1. **单容器物理上限与 20 生命周期上限（形态 A 云端）**：不能派生独立云端 VM，单会话最多创建 20 个子 Agent；大批量并行必须走 F 通道，且接近 20 上限前用 `/hq --handoff` 换新 HQ 接班。
 2. **A 通道模型规约**：默认必须 `Model="inherit"`，不可私自改档；即使在用户显式要求分档时，A 通道也不能逐任务指定思考深度（T3/T4 均为 `pro`）。
 3. **A 通道费用缺失**：`transcript.jsonl` 可准确读取子代理 token（`input_tokens + output_tokens`，不含 `cache_read_tokens`），但无费用字段（`cost_usd` 为 null）。`metrics.py --export-anon` 已保留 `flash_lite`/`flash`/`pro` 及 `channel: "F"`。

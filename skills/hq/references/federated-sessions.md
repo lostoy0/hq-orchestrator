@@ -168,7 +168,7 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 1. **对齐基线**：`git fetch origin && git pull --rebase origin <目标分支>`。
 2. **容器内并行开发**：按本容器规格拆 **4–6 路**独立 git worktree（建议放仓库外路径如 `/tmp/hq-wt-<子任务id>`，避免污染主工作区），每路严格遵守本会话获授的独占写界与公共收敛文件清单。
 3. **写界自检**：合并本会话各子任务前，核对 `git diff --no-renames --name-only <基线> HEAD`（改名、移动、删除的旧路径也算），确认 **100% 落在声明写界与已获授公共收敛文件内**，零触碰 HQ 独占文件与未授权公共文件。
-4. **独立只读安全/质量审查**：在本会话内另派 **1 个独立只读审查子 Agent**——**绝不传入实现者的自评摘要或结论，只给代码 diff 与验收标准**；发现问题就修并复审，直至 **`0 Critical / 0 High / 0 Medium`（`VERDICT: PASS`）**。
+4. **独立只读安全/质量审查**：在本会话内另派 **1 个独立只读审查子 Agent**——**绝不传入实现者的自评摘要或结论，只给代码 diff 与验收标准**；轮次、分诊和收口按 `review-protocol.md`：**Critical 和 High 清零**；首轮的 Medium 逐条分诊，影响验收、数据、权限、回滚的必须修，高风险任务里修复引入的也必须修，其余写明理由和负责人后可以收口（裁决 1）；默认 2 轮、高风险 3 轮，到上限仍有阻断就停下汇报，不自动通过。
 5. **全量本地 CI**：跑本批次所需的类型检查、单测、lint 与集成测试。若涉及 Docker 集成测试，强制用 `flock`（如 `flock /tmp/hq-docker-it.lock <测试命令>`）串行容器防 OOM；**严禁执行 `docker volume prune`**。
 6. **变基、写界终检、推送**：
    - 变基：`git fetch origin <目标分支> && git rebase origin/<目标分支>`，变基后重跑受影响的验证。
@@ -237,7 +237,7 @@ HQ 每次通过 `/hq --pack [N]`、`/hq --fed` 或收口自动接力输出外部
 未完成任务: none | <未完成任务ID与中断点>
 目标分支与提交: main @ <目标旧提交>..<候选提交>
 改动文件数与摘要: <git diff --stat <目标旧提交> <候选提交> 末尾行>
-独立只读审查: <审查结论原文，如 VERDICT: PASS (0 Critical / 0 High / 0 Medium)；没做就写“未独立审查”>
+独立只读审查: <审查结论原文，如 VERDICT: PASS (0 Critical / 0 High / 1 Medium 已分诊：延后→B-017 负责人 S2)；没做就写“未独立审查”>
 本地CI验证: <命令与结果摘要>
 清理状态: <worktree 与临时分支是否已清理>
 衍生/遗留风险: none | <写界外发现的问题、做的假设>
@@ -253,15 +253,16 @@ HQ 每次通过 `/hq --pack [N]`、`/hq --fed` 或收口自动接力输出外部
 
 **HQ 自动响应（对应 `/hq --sync`）**：
 1. `git fetch origin`（`push_policy: branch` 时另取 `hq/<id>` / `hq/wip-<id>` 分支）。**先审计、后合并**：审计通过之前不 `merge`、不 `pull` 候选分支——合并之后候选已经在目标里，再取分叉点就审不到这批改动了。
-2. 运行 `federated-locks.py audit` 做**零越界审计**。脚本用 `git diff --no-renames --name-only -z` 取文件：改名的新旧两端都审，中文文件名不转义。区间按推送方式取：
+2. 做**零越界审计**。HQ 侧用四个通道共用的归并前门禁 `merge-gate.py check --lock-file <锁表> --id <id> --repo . --base <派发基线或卡片的目标旧提交> --candidate <候选> [--target origin/<目标分支>] [--ignore-worktree]`（写界匹配、区间取法与下面的 `federated-locks.py audit` 是同一套，另列删测试和新增跳过标记供复核；输出的 `candidate` 留着，合入前用 `merge-gate.py same` 确认没变）；执行端自审和下面各条仍可直接用 `federated-locks.py audit`。脚本用 `git diff --no-renames --name-only -z` 取文件：改名的新旧两端都审，中文文件名不转义。区间按推送方式取：
    - **分支模式**（候选在 `hq/<id>`）：`federated-locks.py audit --file <锁表> --id <id> --repo . --target origin/<目标分支> --candidate origin/hq/<id>`，审“合并前的目标与候选的共同基点..候选”。先确认 `git rev-parse origin/hq/<id>` 就是卡片里的 `<候选提交>`；同机无远程时两个引用换成本地分支名。
    - **直推模式**（候选已经在目标分支上）：执行端在最终变基和提交之后、推送之前自审过 `<目标旧提交>..<候选提交>`，卡片报的就是这一对。HQ 先核对候选确实在目标上（`git merge-base --is-ancestor <候选提交> origin/<目标分支>`），再运行 `federated-locks.py audit --file <锁表> --id <id> --repo . --range <目标旧提交>..<候选提交> --ignore-worktree`（`--repo` 是 HQ 自己的检出，它没提交的台账、看板改动不属于候选）。卡片没给这一对提交、提交对不上，或区间里混进了别的会话的提交：不放行，请执行端改推 `hq/<id>`，按分支模式重交。`PARTIAL` 不许直推：卡片写 `PARTIAL` 却直推了目标分支，同样按越界处理。
    - **一个文件都没审到默认判失败**（`error: empty_change_set`，退出码 1）：多半是区间取错了，例如分支模式下拿 `<base_sha>..HEAD` 去审，而 HQ 的 HEAD 还停在基线上。确认是只读或无需改动的任务，才加 `--allow-empty`。
    - `--repo` 的 HEAD 就是候选提交时（在执行端自己的工作区里审），脚本另列暂存、未暂存、未跟踪项（输出的 `worktree`），其中越界的同样判失败。
    - 若存在 `hq_exclusive` 或 `outside_scope` 越界：暂停自动释锁，列出越界文件并决定回退/剥离或补审；
    - 零越界且审查/CI 证据齐全（`DONE`；审查或 CI 一栏是 `未提供`、“未独立审查”时不算齐全，HQ 先按 `SKILL.md` 第 8 步自己审核、验证）：运行 `federated-locks.py unlock --file <锁表> --id <id> --reason done`，更新台账、看板与 `.hq/runs/<run_id>.jsonl`（`channel: "F"`）；
-   - 若 `收口状态: PARTIAL` 且零越界：运行 `federated-locks.py unlock --file <锁表> --id <id> --reason partial`，将 `完成任务` 标 `DONE`，把 `未完成任务` 及其中断点回流 `READY` 队列以便重派；
-3. **自动接力（`federated.auto_relay: true` 时默认开启）**：**不等用户追问**，立即重算 DAG 新解锁任务（含 `PARTIAL` 回流任务），调 `federated-locks.py check-plan` 与 `render-cards`，直接输出下一批可顶替该空位的**成对启动包（启动提示词 + 单项/组合 `【HQ 开工报备】`）**；若 DAG 已全部排空或仅剩本机专属线，明确说明。
+   - 若 `收口状态: PARTIAL` 且零越界：运行 `federated-locks.py unlock --file <锁表> --id <id> --reason partial`。部分交付**逐项算**，卡片上的 `完成任务` 只是声明：用 `record.py mark --task <id> --claimed PARTIAL --items <完成任务> --remaining <未完成任务> --commit <候选>` 记下，逐项按第 8 步核对验证证据，核对通过的项 `record.py mark --task <id> --accepted --items <通过的项>`；合入后这些项才算完成。`未完成任务` 及其中断点回流 `READY` 队列以便重派；
+   - 进程退出、已提交、声明交付、已验收、已集成分开记（`SKILL.md` 第 8 步）：只有自身验收通过、且提交已集成的任务（或子项）才解锁后继，`record.py ready` 列出可派发的后继和要回流的项；
+3. **自动接力（`federated.auto_relay: true` 时默认开启）**：**不等用户追问**，合入后先跑 `record.py ready --integration <目标分支>`，按它的 `unlocked`（新解锁任务）和 `requeue`（`PARTIAL` 回流项）重排，调 `federated-locks.py check-plan` 与 `render-cards`，直接输出下一批可顶替该空位的**成对启动包（启动提示词 + 单项/组合 `【HQ 开工报备】`）**；若 DAG 已全部排空或仅剩本机专属线，明确说明。
 
 ---
 

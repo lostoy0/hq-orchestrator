@@ -859,7 +859,7 @@ Notes:
 
 ### Improvement loop: record → retro → change the plugin
 
-1. **Record**: when each task and each run ends, the main session appends a line to `.hq/runs/<run_id>.jsonl` (format in `metrics-schema.md`, including `host`; local runs also keep a copy in `~/.claude/hq/runs/`, which the Codex host uses too). Cost is measured mainly by `cost_usd`; `tokens` excludes cache reads.
+1. **Record**: tasks are registered once per batch at dispatch (`record.py register`); at the end `record.py finish` / `close` write complete lines to `.hq/runs/<run_id>.jsonl`. The main session fills in only judgement fields; times, attempts, scope violations, review rounds and delivery state come from the worker status, git, the merge gate and the review records (format in `metrics-schema.md`, including `host`; local runs also keep a copy in `~/.claude/hq/runs/`, which the Codex host uses too). Cost is measured mainly by `cost_usd`; `tokens` excludes cache reads.
 2. **Retro**: after roughly 5 runs or 20 tasks, the main session reminds you to run `/hq-retro`. It produces a metrics report with `metrics.py`, first checks earlier changes against their acceptance metrics in `CHANGELOG.md`, then has an independent sub-agent draft evidence-backed suggestions (a pattern must appear in at least 3 tasks or 2 runs). Project-specific lessons go straight into `.hq/PLAYBOOK.md`. Whether an earlier change met its target is decided, where possible, by `metrics.py --check-changelog` from the machine-checkable "验收判定" expressions in `CHANGELOG.md`, on data split by plugin version and with a quality guard; the report also groups results by version, verification level, rule flags (`flags`) and standing-mode recommendation acceptance.
 3. **Change the plugin**: suggestions about the plugin itself need your approval. The report ends with a prompt you copy into a session on the hq-orchestrator repository; it edits the files, runs the same tests as CI and adds a "pending verification" entry to the unreleased section of `CHANGELOG.md`, leaving the version alone (the maintainer bumps every version string at release time with `scripts/bump-version.sh`). The next retro verifies the change and reverts it if it missed its target.
 
@@ -885,6 +885,9 @@ In a terminal (`$D` is the hq skill's `scripts/` directory, found as shown at th
 | Check one batch's records (read-only; against the task ids the ledger says it should have) | `python3 "$D/metrics.py" .hq/runs --check-run <run_id> --task-ids t1,t2,t3` |
 | Record the starting plugin version when a batch begins | `python3 "$D/metrics.py" .hq/runs --start-run <run_id>` |
 | Fill in a missing version on the run line when you know it | `python3 "$D/metrics.py" .hq/runs --check-run <run_id> --fill-version <version>` |
+| Pre-merge gate (shared by all channels: range, adds/deletes/renames, uncommitted items, scope) | `python3 "$D/merge-gate.py" check --base <dispatch base> --candidate hq/<id> --target hq/integration --owns 'src/x/**'` |
+| Delivery state and running alerts of a batch | `python3 "$D/record.py" status --run <run_id>` |
+| Re-render the ledger's task table | `python3 "$D/record.py" ledger --run <run_id> --write .hq/LEDGER.md` |
 | JSON for other tools | `python3 "$D/metrics.py" .hq/runs --format json` |
 | Export anonymized data (with per-record rows) | `python3 "$D/metrics.py" .hq/runs --export-anon --raw` |
 | Save run records to the `hq/runs` branch and push | `bash "$D/runs-persist.sh" save branch` |

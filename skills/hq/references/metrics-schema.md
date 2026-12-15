@@ -24,7 +24,7 @@
 
 ## task 记录
 
-“填写者”都是主会话（总指挥）；子会话的交付报告是数据来源。
+写入用 `scripts/record.py`（第 1 波起）：派发时 `register` 整批登记，收尾时 `finish` 写完整记录。下表“何时填写”是字段的含义和时点；实际由谁填：判断类字段（`verify_pass`、`verify_evidence`、`issues`、`review_outcome`、`user_corrections`、`drift`/`drift_note`、`notes`、用量、`found_issues`、`followups`、`handoffs`、`derived_tasks`、`checkpoints`）由主会话给，其余由脚本从登记表、worker 目录、门禁输出（`merge-gate.py`）、审核记录（`review-protocol.md` 第 9 节）和 git 补，时间戳由脚本打。子会话的交付报告是数据来源。
 
 | 字段 | 类型 / 取值 | 含义 | 何时填写 |
 |---|---|---|---|
@@ -77,6 +77,8 @@
 | score | `{scope,ambiguity,context,risk,verify}`（可选，v0.12.0 起） | 难度评估 5 维打分（`calibration.md` “5 维打分”表），每项整数 0–2。用来检验哪一维打偏了；拿不到的维度写 null | 难度评估时 |
 | independent_review | `{ran,trigger,findings,major}`（可选，v0.12.0 起） | 独立审核：`ran` 布尔（本任务是否实际做了独立审核；触发了但没做写 false）；`trigger` 取 `high`（high 级）/`tier`（T3 及以上）/`lines`（改动超过约 300 行）/`assist_lines`（辅助执行者产出超过约 150 行）/`other`；`findings` 审核发现的问题数，`major` 其中 major 数（整数）。没触发独立审核的任务省略整个字段 | 审核时 |
 | review_wait_min | 数字（可选，v0.12.0 起） | 子会话交付到主会话开始审核的分钟数（不含在 `actual_min` 里）；用来判断巡检间隔是否偏长 | 开始审核时 |
+| dispatched_at / finished_at | ISO8601 字符串（可选，第 1 波起） | 派发时间、收尾时间，由 `record.py` 打（不是主会话手写） | 派发时 / 收尾时 |
+| delivery | `{exited, committed, claimed, accepted, integrated, items_done, items_remaining}`（可选，第 1 波起） | 交付状态分开记：`exited` 进程已退出（布尔）；`committed` 已提交的提交号，`"none"` 表示无改动，`false` 表示没提交上（W 代提交失败或被拦）；`claimed` 声明交付 `DONE`/`PARTIAL`；`accepted` 自身验收是否通过（布尔）；`integrated` 验收的提交是否已是集成分支的祖先（布尔）。部分交付逐项算：`items_done` 已验收且已集成的子项，`items_remaining` 没做完、要回流的子项。只有 `accepted` 且 `integrated` 才算完成、才解锁后继 | 由 `record.py` 写 |
 | notes | 字符串 | 备注。没有专门字段的问题原因写在这里，便于复盘检索（如 `worktree 未忽略`、`删远程分支失败`） | 任意 |
 
 示例：

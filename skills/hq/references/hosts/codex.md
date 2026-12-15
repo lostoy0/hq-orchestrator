@@ -52,6 +52,8 @@
 
 ## 5. 已知限制与待核实项
 
+- **空历史派发**（审核用，见 `../review-protocol.md` 第 2 节）：原生子代理是否继承主会话历史待核实；W 通道（`cli-worker.sh` 新进程）总是空历史，需要独立审核时走 W 或标“同上下文复核”。
+
 1. **已实机核实**（codex-cli 0.172.0，macOS 26.6.2，2026-11-25）：`codex exec` 的 `-m`、`-c model_reasoning_effort=low|medium`、`-s read-only|workspace-write`、`--json`、`-` 读 stdin 都被接受，经 cli-worker.sh 实跑通过；生效的 model、effort 可在 `~/.codex/sessions/**/rollout-*.jsonl` 的 `turn_context` 里看到。`-s danger-full-access` 只在 `--help` 里核对，未实跑。worktree 本身是 git 仓库，不需要 `--skip-git-repo-check`；`codex exec` 非交互运行，无需额外的自动批准参数。
 2. agent TOML 的字段名和放置目录**已实机核实**（codex-cli 0.177.3，2026-12-12）：`hq-t0`…`hq-t4` 放进 `~/.codex/agents/` 即可按 `agent_type` 派出，各子代理会话记录里的 `model`、`effort` 与文件一致（T0 gpt-6-luna/low … T4 gpt-6.3-astra/high），`developer_instructions` 生效（子代理按 STATUS/BRANCH/… 格式交付）。
 3. usage 字段已实机核实：`turn.completed.usage` 含 `input_tokens`、`cached_input_tokens`、`cache_write_input_tokens`、`output_tokens`、`reasoning_output_tokens`，`be_usage` 的口径（input − cached + output）不变；恢复会话（`exec resume`）时 usage 是累计值，cli-worker.sh 不处理 resume，用到时需自行做差。
