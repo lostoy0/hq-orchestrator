@@ -83,6 +83,9 @@ n=$(W list | wc -l); [ "$n" -ge 4 ] && ok "list shows workers" || bad "list" "$n
 [ "$(jget "$(W status --id nope)" state)" = unknown ] && ok "status unknown for missing id" || bad "status unknown" ""
 
 # 8 v0.4.2 新后端：opencode / cursor
+# opencode、cursor、kimi 的 workspace-write 实际没有沙箱：没有本项目的授权记录时 start 默认拒绝
+# （默认拒绝、授权范围和撤销在 test_cli_worker_boundary.sh 的 F6 里测）。这里先按项目授权，下面照旧测参数拼装和用量解析
+for c in opencode cursor kimi; do W allow-unsandboxed --cli $c >/dev/null 2>&1 || bad "allow-unsandboxed $c" "rc=$?"; done
 W start --id o1 --cli opencode --model prov/mod --effort medium --brief "$T/brief.md" >"$T/o1.out" 2>&1
 s=$(wait_state o1 done); [ "$s" = done ] && ok "opencode worker done" || bad "opencode done" "$s"
 grep -q -- 'run --model prov/mod#medium --format json --title hq/o1 --auto' .hq/workers/o1/out.jsonl && grep -q 'do the task' .hq/workers/o1/out.jsonl && ok "opencode args (#effort, --auto) and stdin brief" || bad "opencode args" "$(head -1 .hq/workers/o1/out.jsonl)"

@@ -392,7 +392,7 @@ S=$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skill
 - 读取全局配置要求项目里的 hq 是 v0.10.5 或更新。按项目装的（`.claude/skills/hq`）旧副本不认 `~/.hq/config.yaml`，先在项目里升级：`./install.sh --update --scope project --project-dir <项目路径>`。
 - codex 的推荐是按模型说明里的关键词推断的（模型目录里没有价格字段），保存后看一眼 `show` 的结果，不合适就用 `--assist-models` 改那一档。`--auto-models` 不会覆盖你填过的档位。
 - 配置里只写 `env_file` 的路径，密钥只放在那个文件里；脚本不会读出或打印它的内容。
-- Kimi 有两种接法：原生 Kimi Code CLI（`--cli kimi`，配置最少，但没有沙箱、不支持只读）；或经 `claude` CLI 接它的 Anthropic 兼容接口，`cli-worker.sh --env-file` 只把接口地址和密钥注入这个 worker 进程，值不写进日志。
+- Kimi 有两种接法：原生 Kimi Code CLI（`--cli kimi`，配置最少，但没有沙箱、不支持只读，每个项目第一次用要你同意并授权一次）；或经 `claude` CLI 接它的 Anthropic 兼容接口，`cli-worker.sh --env-file` 只把接口地址和密钥注入这个 worker 进程，值不写进日志。
 
 ### 各辅助模型的完整示例
 
@@ -648,7 +648,7 @@ python3 "$D/federated-locks.py" render-prompt --file .hq/federated-locks.json --
 ```bash
 W=$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skills" -path '*hq/scripts/cli-worker.sh' 2>/dev/null | head -1); echo "$W"
 bash "$W" start --id t2 --cli codex --model gpt-6.2-sol --effort medium --brief .hq/briefs/t2.md   # 在 hq/t2 分支上后台开工
-bash "$W" status --id t2        # 状态（JSON）：running / done / failed
+bash "$W" status --id t2        # 状态（JSON）：running / done / failed / commit_failed / commit_blocked
 bash "$W" usage --id t2         # 用量（JSON）：tokens、cost_usd
 bash "$W" stop --id t2          # 中止
 bash "$W" list                  # 所有 worker
@@ -664,16 +664,19 @@ bash "$W" list                  # 所有 worker
 | `--base <分支或提交>` | 从哪里开 worktree，默认当前的 `HEAD` | `--base hq/integration` |
 | `--sandbox <模式>` | `read-only`（只读调研或审核）、`workspace-write`（默认）、`danger-full-access` | `--sandbox read-only` |
 | `--allow-dangerous` | 用 `danger-full-access` 时必须同时给，否则退出码 2 | `--sandbox danger-full-access --allow-dangerous` |
-| `--env-file <文件>` | 只注入这个 worker 的 `KEY=VALUE` 文件（权限必须是 600），值不写进日志 | `--env-file ~/.hq/env/kimi.env` |
+| `--owns <路径或通配>` | 任务的归属文件，可重复；代提交只提交归属内的改动，归属外的留在 worktree 并列在 `status` 里 | `--owns src/auth --owns 'tests/**/test_auth*.py'` |
+| `--env-file <文件>` | 只注入这个 worker 的 CLI 进程的 `KEY=VALUE` 文件（权限必须是 600），按数据解析、不当脚本执行，值不写进日志 | `--env-file ~/.hq/env/kimi.env` |
 | `--label <名称>` | 辅助执行者的名字，记录时写成 `<名称>:<模型>` | `--label kimi` |
+| `commit --id <id> [--allow <路径>]…` | 代提交失败或被拦、处理掉原因后重试；`--allow` 点名放行核对过的文件 | `bash "$W" commit --id t2` |
+| `allow-unsandboxed --cli <cli> [--sandbox <档位>]` | 你同意后，按项目授权一个做不到所请求隔离的后端（opencode、cursor、kimi 的 `workspace-write`）；`revoke-unsandboxed` 撤销 | `bash "$W" allow-unsandboxed --cli kimi` |
 | `codex-rules [路径…]` | 输出 Codex 放行规则（Codex 当主宿主时用） | `bash "$W" codex-rules "$W" > ~/.codex/rules/hq.rules` |
 
-退出码：0 成功；1 运行出错；2 参数不对；3 被宿主沙箱挡住（建不了 worktree），输出里有放行办法。
+退出码：0 成功；1 运行出错；2 参数不对，或后端做不到所请求的隔离而本项目没有授权；3 被宿主沙箱挡住（建不了 worktree），输出里有放行办法。
 - **开启**：用和宿主不同厂商的 CLI 做 worker（跨厂商），需要在 `.hq/PLAYBOOK.md` 授权区写 `worker_clis`（如 `[codex, claude]`）。宿主自己的 CLI（如 Cursor 宿主用 `--cli cursor`）不需要授权，这也是 Cursor 宿主让档位生效的方式。
 - **沙箱**：默认 `workspace-write`。`danger-full-access` 会关闭全部防护，**必须同时传 `--allow-dangerous`**，否则拒绝并以退出码 2 退出。
-- **提交**：worker 不用自己提交。除 `read-only` 外，CLI 正常退出后由 cli-worker 在 worker 沙箱外把改动提交到 `hq/<id>`（禁用钩子和签名）。所以 codex、dsh、antigravity 保留各自的 OS 沙箱，不为了提交放宽：这些沙箱把 `.git` 设为只读是有意的，防止 worker 改钩子或配置。
+- **提交**：worker 不用自己提交。除 `read-only` 外，CLI 正常退出后由 cli-worker 在 worker 沙箱外把改动提交到 `hq/<id>`（显式指定 git 目录，禁用钩子、fsmonitor 和签名）。给了 `--owns` 就只提交归属内的文件；像密钥的新文件（`.env`、`*.pem`、`id_rsa` 等）、超过 10MB 的文件（`HQ_COMMIT_MAX_MB` 可调）、嵌套仓库会被拦下，整次不提交。结果单列在 `status` 的 `commit` 里；提交失败或被拦时状态是 `commit_failed` / `commit_blocked`，不算交付，改动留在 worktree，不要清理，处理后用 `commit` 重试。所以 codex、dsh、antigravity 保留各自的 OS 沙箱，不为了提交放宽：这些沙箱把 `.git` 设为只读是有意的，防止 worker 改钩子或配置。
 - **宿主沙箱**：cli-worker 自己必须在宿主沙箱外运行，因为建 worktree 要写 `.git`，worker 也要联网。在沙箱里调用时 `start` 以退出码 3 拒绝，并给出放行办法。Codex 当主宿主时装一次放行规则即可：`./install.sh --host codex --with-codex-rules`，见 `skills/hq/references/hosts/codex.md` 第 7 节。
-- **各 CLI**：命令和沙箱映射见 `skills/hq/references/runtimes.md` 的 W 节。opencode、cursor 两个后端只按文档和源码写成、用假 CLI 测过，**未实机运行**；opencode 和 cursor 没有“只限工作区”的沙箱，`workspace-write` 也会放开 shell。dsh 后端已实机运行，`workspace-write` 是真正的文件沙箱（不限网络）；桌面版不把 `dsh` 放进 PATH 时，后端自动找 app 自带的 CLI（也可用 `HQ_DSH_BIN` 指定）。antigravity 后端已实机运行，传 `--new-project` 隔离当前 worktree（退出/stop 后自动清理临时项目 JSON），`workspace-write` 用 `agy --sandbox`（能写文件，命令不能写 `.git`、不联网，由 cli-worker 代提交）。kimi 后端（Kimi Code CLI）已实机核实 CLI 行为：打印模式没有沙箱，按 auto 放行全部文件、命令和网络，不支持 `read-only`（退出码 2）。
+- **各 CLI**：命令和沙箱映射见 `skills/hq/references/runtimes.md` 的 W 节。opencode、cursor 两个后端只按文档和源码写成、用假 CLI 测过，**未实机运行**。opencode、cursor、kimi 没有“只限工作区”的沙箱，`workspace-write` 实际是全权限：每个项目第一次用时 `start` 以退出码 2 拒绝，并输出实际权限和授权命令；你同意后运行一次 `allow-unsandboxed`，授权记在本项目的 git 配置里（`git config --local hq-unsandboxed.<cli>.<档位>`，不随仓库提交、别的项目不继承），之后不再提示。授权后的 worker 结束时，`status` 的 `main_workspace` 报告主工作区在运行期间有没有被改动。dsh 后端已实机运行，`workspace-write` 是真正的文件沙箱（不限网络）；桌面版不把 `dsh` 放进 PATH 时，后端自动找 app 自带的 CLI（也可用 `HQ_DSH_BIN` 指定）。antigravity 后端已实机运行，传 `--new-project` 隔离当前 worktree（退出/stop 后自动清理临时项目 JSON），`workspace-write` 用 `agy --sandbox`（能写文件，命令不能写 `.git`、不联网，由 cli-worker 代提交）。kimi 后端（Kimi Code CLI）已实机核实 CLI 行为：打印模式没有沙箱，按 auto 放行全部文件、命令和网络，不支持 `read-only`（退出码 2）。
 - **用量**：`usage` 按统一口径算 tokens（input + output + cache_write，不含 cache_read）。
 
 ---
@@ -873,9 +876,13 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 | 只看某个插件版本之后的运行 | `python3 "$D/metrics.py" .hq/runs --since-version 0.24.0` |
 | 只看某个版本之前的运行（做前后对比） | `python3 "$D/metrics.py" .hq/runs --before-version 0.24.0` |
 | 按 CHANGELOG 的“验收判定”判定待验证的改动 | `python3 "$D/metrics.py" .hq/runs --check-changelog CHANGELOG.md` |
+| 检查一批的记录（只读；按台账里应有的任务编号核对） | `python3 "$D/metrics.py" .hq/runs --check-run <run_id> --task-ids t1,t2,t3` |
+| 一批开始时写下起始插件版本 | `python3 "$D/metrics.py" .hq/runs --start-run <run_id>` |
+| 确知版本时补写 run 行缺的版本 | `python3 "$D/metrics.py" .hq/runs --check-run <run_id> --fill-version <版本>` |
 | 输出 JSON 给别的工具 | `python3 "$D/metrics.py" .hq/runs --format json` |
 | 导出脱敏数据（加逐条记录） | `python3 "$D/metrics.py" .hq/runs --export-anon --raw` |
 | 把运行记录存进专用分支 `hq/runs` 并推送 | `bash "$D/runs-persist.sh" save branch` |
+| 不推送（如 `/hq --stop --no-push` 收口时）：只写进本地分支 `hq/runs`，远程零写入 | `bash "$D/runs-persist.sh" save branch --no-push` |
 | 推不上 `hq/runs` 时改为提交到当前分支 | `bash "$D/runs-persist.sh" save commit` |
 | 取回 `hq/runs` 上的记录（到 `.hq/runs-archive/`） | `bash "$D/runs-persist.sh" fetch` |
 
@@ -933,7 +940,7 @@ PLAYBOOK 的 `runs_persist`：
 - **资源保护**：每次派发前都检测资源，按 GREEN/YELLOW/RED 三级控制派发（读数读不到时报 UNKNOWN，按 YELLOW 最多再开 1 个）；给子会话限定构建并行度；RED 时停掉最新启动的重任务。
 - **质量把关**：三项质量门槛；验证按风险分 doc/code/high/e2e 四级，只有 high 级主会话才逐个复跑验收命令，全量测试只在检查点跑；高风险或大改动另派独立审核者。
 - **大批量任务按工作量分片**（`references/scale-out.md`，`scripts/scale.py`）：页面巡检、批量改文件这类同一种工作单元做很多遍的任务，按“单元数 × 单元耗时 + 启动开销”和单片目标时长（默认 40 分钟）算片数，不按模块数（例：600 页 × 1.5 分钟、并发上限 20 → 20 片、每片约 53 分钟，而不是 4 片各跑约 4 小时；上限不够时会请你提高）；共享工具先派前置会话改好，共享文件指定唯一归属。巡检时按 `HQ-PROGRESS` 进度行估剩余时间，掉队且剩余够多的再拆给新会话，快完成的不拆。
-- **分层校验、批量合入**：子会话只跑类型检查和关联测试（改了共享基础文件才跑全量）；每次巡检把已交付的分片一起合入、一起校验一次，失败时定位到具体分片只处理那一片；全量测试攒到一批合入完、累计 N 片、推主干前这类检查点再跑。完成判定看 `## 交付` 小节和验证结果，不再搜“交付”两个字。
+- **分层校验、批量合入**：子会话只跑类型检查和关联测试（改了共享基础文件才跑全量）；每次巡检把已交付、并核对过验证证据的分片一起合入、一起校验一次；失败时按改动路径给出排查顺序，先回退最可疑的分片，在保留的组合上重跑失败用例，通过了才保留；全量测试攒到一批合入完、累计 N 片、推主干前这类检查点再跑。完成判定看 `## 交付` 小节和验证结果，不再搜“交付”两个字；脚本只回答“已收到”“声明完成”，是否可归并由主会话核对证据后决定。
 - **监控先做最小版本**：分片巡检只读进度行和最新事件，掉队或单元耗时普遍估错时提出再拆或重新规划，空转时发一次提醒；批末有严重或反复的问题就建议你跑 `/hq-retro`。阈值监控、限频分析、自动校准等更重的机制等有了真实运行数据再做（触发条件见 `references/scale-out.md`“推迟的功能”）。
 - **可恢复**：所有状态写在台账里，上下文被压缩或会话重启后可以接着做。
 

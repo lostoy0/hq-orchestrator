@@ -60,7 +60,7 @@ run "$T/b" fetch --branch nope >/dev/null 2>&1; check "分支不存在时 fetch 
 # 6. 推送失败：本地 ref 已更新，退出码 3
 mk "$T/c"; ( cd "$T/c" && git remote set-url origin "$T/missing.git" )
 echo '{"type":"run","run_id":"r3"}' >"$T/c/.hq/runs/r3.jsonl"
-out=$(run "$T/c" save branch); rc=$?
+out=$(run "$T/c" save branch 2>/dev/null); rc=$?
 check "推送失败退出码 3" $rc 3
 case $out in PUSH_FAILED*) ok "推送失败输出 PUSH_FAILED";; *) bad "推送失败输出" "$out";; esac
 check "推送失败时本地分支已有记录" "$(cd "$T/c" && git show hq/runs:runs/r3.jsonl)" '{"type":"run","run_id":"r3"}'
@@ -77,6 +77,44 @@ out=$(run "$T/c" save commit); check "commit 模式重复为 NOCHANGE" "${out%% 
 run "$T/a" save nope >/dev/null 2>&1; check "非法模式退出码 2" $? 2
 run "$T/a" bogus >/dev/null 2>&1; check "非法命令退出码 2" $? 2
 ( cd "$T" && bash "$SCRIPT" fetch >/dev/null 2>&1 ); check "不在仓库里退出码 1" $? 1
+
+# 9. F12 禁推：--no-push 或 HQ_NO_PUSH 时远程零写入（ref 和对象都不变），记录只写本地分支，退出码 0
+snap() { ( cd "$T/remote.git" && git for-each-ref --format='%(refname) %(objectname)' && find objects -type f | sort ) | cksum; }
+mk "$T/d"
+echo '{"type":"run","run_id":"r4"}' >"$T/d/.hq/runs/r4.jsonl"
+before=$(snap)
+out=$(run "$T/d" save branch --no-push); rc=$?
+check "--no-push 退出码 0" $rc 0
+case $out in SAVED*pushed=no*) ok "--no-push 输出 SAVED pushed=no";; *) bad "--no-push 输出" "$out";; esac
+check "--no-push 远程没有任何写入" "$(snap)" "$before"
+check "--no-push 记录写进本地分支" "$(cd "$T/d" && git show hq/runs:runs/r4.jsonl 2>&1)" '{"type":"run","run_id":"r4"}'
+echo '{"type":"task","run_id":"r4","task_id":"t1"}' >>"$T/d/.hq/runs/r4.jsonl"
+out=$(cd "$T/d" && HQ_NO_PUSH=1 bash "$SCRIPT" save branch); rc=$?
+check "HQ_NO_PUSH=1 退出码 0" $rc 0
+case $out in SAVED*pushed=no*) ok "HQ_NO_PUSH=1 输出 pushed=no";; *) bad "HQ_NO_PUSH=1 输出" "$out";; esac
+check "HQ_NO_PUSH=1 远程没有任何写入" "$(snap)" "$before"
+check "HQ_NO_PUSH=1 本地分支是最新内容" "$(cd "$T/d" && git show hq/runs:runs/r4.jsonl | wc -l | tr -d ' ')" 2
+( cd "$T/d" && git remote remove origin )   # 没有远程时禁推也算成功，不报 PUSH_FAILED
+echo '{"type":"run","run_id":"r5"}' >"$T/d/.hq/runs/r5.jsonl"
+out=$(run "$T/d" save branch --no-push); check "无远程时 --no-push 退出码 0" $? 0
+case $out in SAVED*pushed=no*) ok "无远程时 --no-push 输出 pushed=no";; *) bad "无远程时 --no-push 输出" "$out";; esac
+out=$(run "$T/d" save commit --no-push); rc=$?
+check "save commit --no-push 退出码 0" $rc 0
+case $out in SAVED*mode=commit*pushed=no*) ok "save commit --no-push 只做本地提交";; *) bad "save commit --no-push" "$out";; esac
+mk "$T/e"; echo '{"type":"run","run_id":"r6"}' >"$T/e/.hq/runs/r6.jsonl"
+out=$(cd "$T/e" && HQ_NO_PUSH=0 bash "$SCRIPT" save branch); rc=$?
+check "HQ_NO_PUSH=0 照常推送" "$rc|$(git --git-dir="$T/remote.git" show hq/runs:runs/r6.jsonl 2>&1)" '0|{"type":"run","run_id":"r6"}'
+
+# 10. F12 推送失败：记录留在本地分支，保存方式不变；提示不得建议改 PLAYBOOK 或改用 commit 模式，要改先问用户
+mk "$T/f"; ( cd "$T/f" && git remote set-url origin "$T/missing.git" )
+echo '{"type":"run","run_id":"r7"}' >"$T/f/.hq/runs/r7.jsonl"
+out=$(run "$T/f" save branch 2>"$T/f.err"); rc=$?
+check "推送失败仍是退出码 3" $rc 3
+case $out in PUSH_FAILED*saved_local=yes*) ok "推送失败输出写明本地已保存";; *) bad "推送失败输出 saved_local" "$out";; esac
+err=$(cat "$T/f.err")
+case $err in *PLAYBOOK*先问用户*) ok "推送失败提示：不改 PLAYBOOK，要改先问用户";; *) bad "推送失败提示" "$err";; esac
+use=$(bash "$SCRIPT" 2>&1)
+case $use in *"改用 commit 模式"*) bad "用法说明不再建议推送失败就改用 commit 模式" "$use";; *--no-push*) ok "用法说明含 --no-push、不建议改用 commit 模式";; *) bad "用法说明缺 --no-push" "$use";; esac
 
 echo "passed=$pass failed=$fail"
 [ $fail -eq 0 ]

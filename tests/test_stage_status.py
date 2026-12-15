@@ -59,7 +59,9 @@ class Project:
         bl["requirements"] = [
             {"id": "F-001", "title": "login", "priority": "P0", "release": "R1"},
             {"id": "F-002", "title": "entry", "priority": "P1", "release": "R2"},
-        ]
+        ] + [{"id": "NFR-00%d" % i, "title": "nfr %d" % i, "priority": "P0", "release": "R1"} for i in (1, 2, 3)]
+        # the requirements doc's P0 non-functional requirements must be in the backlog and covered by a task
+        bl["tasks"][0]["requirements"] = ["F-001", "NFR-001", "NFR-002", "NFR-003"]
         write(os.path.join(d, "plan", "backlog.json"), json.dumps(bl, ensure_ascii=False))
         return self
 
@@ -88,6 +90,18 @@ class StageStatusTest(unittest.TestCase):
             self.assertEqual(todo, [], {k: v for k, v in st.items() if v["state"] != "ok"})
             prd = st["prd"]["artifacts"][0]
             self.assertEqual((prd["version"], prd["errors"]), (2, 0))
+
+    def test_plan_needs_work_when_backlog_drops_a_prd_p0(self):
+        # 需求文档的 P0（这里是 NFR-003）没进清单：计划阶段不能显示“已完成”
+        with Project() as p:
+            bl = json.loads(td.read(p.path("plan/backlog.json")))
+            bl["requirements"] = [q for q in bl["requirements"] if q["id"] != "NFR-003"]
+            bl["tasks"][0]["requirements"].remove("NFR-003")
+            write(p.path("plan/backlog.json"), json.dumps(bl, ensure_ascii=False))
+            st, todo = p.status()
+            self.assertEqual(todo, ["plan"])
+            self.assertEqual(st["plan"]["state"], "needs_work")
+            self.assertEqual(st["plan"]["artifacts"][1]["errors"], 1)
 
     def test_empty_project(self):
         with tempfile.TemporaryDirectory() as d:

@@ -7,6 +7,10 @@ The rules are documented in references/scale-out.md; this script is the executab
 the main session does not re-derive them by hand. Exit codes: 0 = ok / yes, 1 = a "no" answer
 (not delivered, no progress line), 2 = bad input.
 
+Two answers are deliberately not given, because text and paths cannot give them: `delivered` says a
+complete DONE report arrived, not that it may be merged (`mergeable` is "no" or "unverified"); and
+`locate` says where to look first after a failed group verification, not which shards are clean.
+
   scale.py shards      --units N --unit-min X --limit L [--reserve 0] [--overhead-min 8]
                        [--target-min 40] [--max-overhead-ratio 0.3] [--units-file F]
   scale.py straggler   [--target-min 40] [--overhead-min 8] [--free-slots K] [--now ISO] < shards.json
@@ -418,34 +422,101 @@ def cmd_straggler(a):
 
 
 # =====================================================================================
-# 8. delivery marker: a real "交付" section with a verification result, not the word anywhere
+# 8. delivery report: a real "交付" section or the done file, both judged by one rule
 # =====================================================================================
+#
+# The check gives three answers and keeps them apart:
+#   received  - a filled-in report is there, whatever its STATUS: go and read it
+#   delivered - the report claims DONE, shows a verification result and lists no blockers (exit code 0)
+#   mergeable - "no" or "unverified", never yes. Text cannot show that the verification really passed
+#               (`VERIFY: pytest 1 failed` reads like any other result, and guessing pass or fail from
+#               keywords is not done here), so whoever merges checks the evidence first.
 
 HEAD_RE = re.compile(r"^(#{1,6})\s*(?:\*\*|__)?\s*(交付|delivery)\s*(?:\*\*|__)?\s*[:：]?\s*$", re.I)
 ANY_HEAD_RE = re.compile(r"^(#{1,6})\s+\S")
 OTHER_FIELD_RE = re.compile(
     r"^\s*(?:[-*+]\s+)?(?:\*\*|__)?\s*(?:BRANCH|CHANGES|CHECKPOINTS|DERIVED|RISKS|QUESTIONS|SHARED_FIXES|PROGRESS|STATUS)"
     r"\s*(?:\*\*|__)?\s*[:：]")
-# a VERIFY continuation line is a list item or a command line, never prose
+# a continuation line of VERIFY / BLOCKERS is a list item or a command line, never prose
 CONT_RE = re.compile(r"^(?:[-*+•$`]|\d+[.)．])")
 FIELD_RE = re.compile(r"^(?:[-*+]\s+)?(?:\*\*|__)?\s*(STATUS|VERIFY|BLOCKERS)\s*(?:\*\*|__)?\s*[:：]\s*(?:\*\*|__)?\s*(.*)$", re.I)
-PLACEHOLDER = re.compile(
-    r"^(none|n/?a|na|null|nil|无|暂无|没有|待补|待补记|待补充|待定|待验证|未验证|未运行|未跑|没跑|稍后|稍后补|"
-    r"tbd|todo|pending|not run|not yet run|not yet|not verified|unverified|-+|—+|…+|\.{2,}|\?+|？+)?$", re.I)
+STATUS_WORD_RE = re.compile(r"DONE|PARTIAL|NEEDS_INPUT|FAILED")
+SLOT_RE = re.compile(r"<[^<>]*>")  # template slot like <命令及结果>
+BRACKETED_RE = re.compile(r"[（(]([^（）()]*)[）)]")
+TAIL_PUNCT = "。.,，;；!！ "
+
+# VERIFY, rule 1: a clause that is just one of these words (alone, or followed by a remark after a dash,
+# colon, comma or bracket) says there is no result: "none", "无（纯文档）", "none - docs only", "同上"
+BARE_RE = re.compile(
+    r"^(?:none|na|null|nil|无|暂无|没有|略|同上|见上|如上|同前|-+|—+|…+|\.{2,}|\?+|？+)(?:\s*[-—–:：,，、(（\[【/|].*)?$",
+    re.I | re.S)
+# VERIFY, rule 2: a clause that starts with one of these says the check is still to come, was skipped or
+# could not be done, whatever follows: "未运行测试", "稍后补充", "TODO: run pytest", "无法验证（环境缺依赖）"
+NOT_YET_RE = re.compile(
+    r"^(?:(?:n/a|not\s+applicable|not\s+(?:yet\s+)?(?:run|ran|verified|tested|executed|done|checked)|not\s+yet|"
+    r"un(?:verified|tested|checked)|tbd|todo|to\s+do|to\s+be|will|pending|later|skip(?:ped)?(?!\s*\d))(?![A-Za-z0-9])|"
+    r"待补|待定|待验证|待运行|待测|待跑|待核|待确认|稍后|回头|之后补|后续补|以后补|不适用|跳过(?!\s*\d)|"
+    r"(?:尚未|还没有?|还未|暂未|并未|没有?|未)\s*(?:运行|跑|验证|执行|核实|核对|检查|测试(?!失败|报错|出错|错误)|测(?!试))|"
+    r"无法\s*(?:验证|运行|跑|执行|核实|核对|检查|测))", re.I)
+# BLOCKERS: only an explicit "nothing" is none
+NONE_RE = re.compile(r"^(?:none|n/?a|null|nil|无|暂无|没有|-+|—+)?$", re.I)
+
+FENCED = "（代码块）"
+NOTE_UNVERIFIED = ("已收到完整的交付声明，不等于可归并：脚本不判断 VERIFY 里的结果是否通过，"
+                   "归并前由主会话核对验证证据（实际运行的命令和结果）与提交")
 
 
-def is_placeholder(v):
+def _uniq(xs):
+    seen = []
+    for x in xs:
+        if x not in seen:
+            seen.append(x)
+    return seen
+
+
+def _clean(v):
+    """A field value without HTML comments, markdown emphasis and back-ticks around it."""
+    return re.sub(r"<!--.*?-->", "", v, flags=re.S).strip().strip("*_` ").strip()
+
+
+def _item(line):
+    """A list line without its marker: "- x", "* x", "1. x" -> "x"."""
+    s = line.strip()
+    t = re.sub(r"^\d+[.)．](?:\s+|$)", "", s)
+    return t.strip() if t != s else s.lstrip("-*+• ").strip()
+
+
+def _says_nothing(clause):
+    c = _item(_clean(clause))
+    m = BRACKETED_RE.fullmatch(c)
+    if m:  # （待补记）, (TBD): judged by what is inside; a bracketed result like (pytest 12 passed) is a real value
+        c = m.group(1).strip()
+    c = c.rstrip(TAIL_PUNCT).strip()
+    return not c or bool(SLOT_RE.fullmatch(c) or BARE_RE.match(c) or NOT_YET_RE.match(c))
+
+
+def no_result(v):
+    """True when a VERIFY value shows no verification result: empty, a template slot, or every clause of it
+    (clauses end at ；/ ; or a line break) is a placeholder or says the check is still to come. A prefix
+    rule, not a word list: "未运行测试" and "稍后补充" are no result, "未运行 e2e；单元测试 12 passed" is one.
+    It does not look at whether the result is a pass."""
     if not isinstance(v, str):
         return True
-    s = re.sub(r"<!--.*?-->", "", v, flags=re.S).strip()
-    s = s.strip("*_` ").strip()
-    if re.fullmatch(r"<[^<>]*>", s):
-        return True  # template slot like <命令及结果>
+    s = _clean(v)
+    return bool(SLOT_RE.fullmatch(s)) or all(_says_nothing(c) for c in re.split(r"[；;\n]", s))
+
+
+def is_none(v):
+    """True when a BLOCKERS value explicitly says there is nothing: empty, none / 无 / n/a, a template slot.
+    Narrower than no_result() on purpose: "待定", "TBD" or "未验证" under BLOCKERS is an open question."""
+    s = _clean(v)
+    if SLOT_RE.fullmatch(s):
+        return True
+
     def bare(x):
-        return bool(PLACEHOLDER.match(x.strip().rstrip("。.,，;；!！ ").strip()))
-    # brackets are only dropped around fixed placeholder words: （待补记）, 待补记（稍后）;
-    # a bracketed result such as (pytest 12 passed) is a real value
-    m = re.fullmatch(r"[（(]([^（）()]*)[）)]", s)
+        return bool(NONE_RE.match(x.strip().rstrip(TAIL_PUNCT).strip()))
+    # brackets are only dropped around the none words: （无）, none（均已验证）
+    m = BRACKETED_RE.fullmatch(s)
     if m:
         return bare(m.group(1))
     m = re.fullmatch(r"(.*?)\s*[（(][^（）()]*[）)]", s)
@@ -454,88 +525,163 @@ def is_placeholder(v):
     return bare(s)
 
 
+def _status_word(v):
+    """A STATUS value for comparison: no emphasis, upper case, one closing full stop dropped."""
+    return re.sub(r"\s*[.。]$", "", _clean(v)).upper()
+
+
+def _filled_status(v):
+    """A STATUS somebody filled in (any state): not empty, not a placeholder, not the template's choice list."""
+    s = _clean(v)
+    return bool(s) and "|" not in s and not no_result(s) and len(set(STATUS_WORD_RE.findall(s.upper()))) < 2
+
+
 def _outside_fences(lines):
-    fence = None
+    """Stripped lines; None for fence lines and everything inside a code block. A fence closes only on a
+    line of the same character, at least as long as the opening one and with nothing after it (CommonMark),
+    so a ```` block can show a ``` example without ending early."""
+    fence = None  # (character, length) of the open fence
     for line in lines:
         t = line.strip()
-        m = re.match(r"^(`{3,}|~{3,})", t)
-        if m:
-            if fence is None:
-                fence = m.group(1)[0]
-            elif t.startswith(fence * 3):
-                fence = None
-            yield None
+        m = re.match(r"^(`{3,}|~{3,})(.*)$", t)
+        if m and fence is None:
+            fence = (m.group(1)[0], len(m.group(1)))
+        elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1] and not m.group(2).strip():
+            fence = None
+        elif not fence:
+            yield t
             continue
-        yield None if fence else t
+        yield None
 
 
-def check_delivery(text):
-    """The last '## 交付' section (outside code blocks) must say STATUS: DONE and have a real VERIFY."""
-    lines = list(_outside_fences(text.splitlines()))
-    heads = [(i, len(m.group(1))) for i, l in enumerate(lines) if l is not None for m in [HEAD_RE.match(l)] if m]
-    if not heads:
-        return {"delivered": False, "reason": "no_delivery_section"}
-    i, level = heads[-1]
-    status = verify = blockers = None
-    in_verify = False  # VERIFY's result may continue on the following lines (a list of commands and output)
-    for l in lines[i + 1:]:
+def _section_fields(lines, indents, level):
+    """Every STATUS / VERIFY / BLOCKERS of one section, in order of appearance.
+    STATUS: its value. VERIFY: the value on its line or, when that is empty, the list / command lines right
+    below it (a placeholder on the line is not rescued by what follows). BLOCKERS: the value on its line
+    plus the list / command lines right below it; when the line itself is empty, prose and code blocks
+    below it too. Anything hanging under BLOCKERS may be a blocker, so all of it is kept - except that
+    when the report is a bullet list ("- BLOCKERS: none"), the bullets after it at the same depth are the
+    next fields; only deeper ones belong to it."""
+    out = {"STATUS": [], "VERIFY": [], "BLOCKERS": []}
+    key = items = None  # the VERIFY / BLOCKERS that is still collecting lines
+    empty = False       # its own line had no value
+    floor = -1          # a list line continues a value only when indented deeper than this
+    for l, indent in zip(lines, indents):
         if l is None:
+            if key == "BLOCKERS" and empty and FENCED not in items:
+                items.append(FENCED)
             continue
         h = ANY_HEAD_RE.match(l)
         if h and len(h.group(1)) <= level:
             break
-        if h:
-            in_verify = False
-        m = FIELD_RE.match(l)
-        if not m and OTHER_FIELD_RE.match(l):
-            in_verify = False  # CHANGES: / CHECKPOINTS: / RISKS: ... end the VERIFY block
+        m = None if h else FIELD_RE.match(l)
+        if m:
+            key, val = m.group(1).upper(), m.group(2).strip().strip("*_ ").strip()
+            if key == "STATUS":
+                out["STATUS"].append(val)
+                key = None
+            else:
+                items, empty = ([val] if val else []), not val
+                floor = indent if re.match(r"[-*+]\s", l) else -1
+                out[key].append(items)
             continue
-        if not m:
-            if in_verify:
-                if CONT_RE.match(l):
-                    if not is_placeholder(l.lstrip("-*+• ").strip()):
-                        verify = (verify + " " if verify else "") + l
-                else:
-                    in_verify = False  # blank line, prose or a sub-heading ends the VERIFY block
-            continue
-        in_verify = False
-        key, val = m.group(1).upper(), m.group(2).strip().strip("*_ ").strip()
-        if key == "STATUS" and status is None:
-            status = val
-        elif key == "BLOCKERS" and blockers is None:
-            blockers = val
-        elif key == "VERIFY" and verify is None:
-            verify = val
-            in_verify = not val  # only an empty same-line value collects the lines below
-    word = re.match(r"([A-Za-z_]+)", status or "")
-    if not word or word.group(1).upper() != "DONE" or "|" in status:
-        return {"delivered": False, "reason": "section_status_not_done", "status": status}
-    if verify is None or is_placeholder(verify):
-        return {"delivered": False, "reason": "section_without_verify", "status": status}
-    if blockers is not None and not is_placeholder(blockers):
-        # a capability gap means the result must not flow downstream (references/blockers.md section 4)
-        return {"delivered": False, "reason": "section_with_blockers", "status": status, "blockers": blockers}
-    return {"delivered": True, "reason": "section", "status": status, "verify": verify}
+        listed = bool(CONT_RE.match(l))
+        if h or key is None or OTHER_FIELD_RE.match(l):
+            key = None  # a sub-heading or another delivery field (CHANGES:, RISKS: ...) ends the value
+        elif key == "VERIFY" and empty and listed:
+            items.append(l)
+        elif key == "BLOCKERS" and l and (empty or (listed and indent > floor)):
+            items.append(_item(l))
+        else:
+            key = None  # a blank line or prose ends the value
+    return out
+
+
+def _nothing(reason):
+    return {"delivered": False, "received": False, "mergeable": "no", "reason": reason}
+
+
+def _judge(kind, statuses, verifies, blockers, verify_out=None):
+    """The one rule for the text section and the done file (kind: "section" | "done_file").
+    statuses: every STATUS value found; verifies: one list of result lines per VERIFY found; blockers: every
+    line found under BLOCKERS. Delivered needs all of: no field repeated with a different value, STATUS
+    exactly DONE, a VERIFY result, no blocker."""
+    real = [" ".join(x for x in items if not no_result(x)) for items in verifies]
+    found = [b for b in blockers if not is_none(b)]
+    conflicts = {}
+    if len(_uniq(_status_word(s) for s in statuses)) > 1:
+        conflicts["STATUS"] = list(statuses)
+    if len(_uniq(" ".join(t.split()) for t in real)) > 1:
+        conflicts["VERIFY"] = [" ".join(items) for items in verifies]
+    if conflicts:
+        why = "conflicting_fields"
+    elif not statuses or _status_word(statuses[0]) != "DONE":
+        why = "status_not_done"
+    elif not real or not real[0]:
+        why = "without_verify"
+    elif found:
+        why = "with_blockers"  # a capability gap must not flow downstream (references/blockers.md section 4)
+    else:
+        why = None
+    res = {"delivered": why is None, "received": any(_filled_status(s) for s in statuses),
+           "mergeable": "no" if why else "unverified", "reason": "%s_%s" % (kind, why) if why else kind,
+           "status": _clean(statuses[0]) if statuses else None}
+    shown = (real[0] if real else "") or " ".join(x for items in verifies for x in items)
+    if shown:
+        res["verify"] = verify_out if why is None and verify_out is not None else shown
+    res["blockers"] = found
+    if conflicts:
+        res["conflicts"] = conflicts
+    if why is None:
+        res["note"] = NOTE_UNVERIFIED
+    return res
+
+
+def check_delivery(text):
+    """Judge the last '## 交付' section outside code blocks (see _judge)."""
+    raw = text.splitlines()
+    lines = list(_outside_fences(raw))
+    heads = [(i, len(m.group(1))) for i, l in enumerate(lines) if l is not None for m in [HEAD_RE.match(l)] if m]
+    if not heads:
+        return _nothing("no_delivery_section")
+    i, level = heads[-1]
+    f = _section_fields(lines[i + 1:], [len(x) - len(x.lstrip()) for x in raw[i + 1:]], level)
+    return _judge("section", f["STATUS"], f["VERIFY"], [b for items in f["BLOCKERS"] for b in items])
+
+
+def _done_verify(v):
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, list) and v and all(isinstance(x, str) and not no_result(x) for x in v):
+        return list(v)
+    return []  # true, numbers, objects, a list with a placeholder in it: no verification result
+
+
+def _done_blockers(v):
+    """A done file's blockers as lines of text. Whatever is not an explicit "none" counts: true, a number
+    or an object is a blocker as well (kept as JSON text so the reader can see it)."""
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, list):
+        return [b for x in v for b in _done_blockers(x)]
+    return [json.dumps(v, ensure_ascii=False)] if v else []
 
 
 def check_done_file(path):
+    """Judge the done file {"status", "verify", "blockers"} by the same rule as the text (see _judge).
+    Keys are matched without regard to case (STATUS / Blockers, as the text spells them)."""
     try:
         with open(path, encoding="utf-8") as fh:
             d = json.load(fh)
     except (OSError, ValueError):
-        return {"delivered": False, "reason": "done_file_unreadable"}
-    if not isinstance(d, dict) or not isinstance(d.get("status"), str) or d["status"].strip().upper() != "DONE":
-        return {"delivered": False, "reason": "done_file_status_not_done"}
-    v = d.get("verify")
-    if isinstance(v, str):
-        ok = not is_placeholder(v)
-    elif isinstance(v, list):
-        ok = bool(v) and all(isinstance(x, str) and not is_placeholder(x) for x in v)
-    else:
-        ok = False  # true, numbers, objects: no verification result
-    if not ok:
-        return {"delivered": False, "reason": "done_file_without_verify"}
-    return {"delivered": True, "reason": "done_file", "status": "DONE", "verify": v}
+        return _nothing("done_file_unreadable")
+    f = {"status": [], "verify": [], "blockers": []}
+    for k, v in (d.items() if isinstance(d, dict) else ()):
+        if isinstance(k, str) and k.strip().lower() in f:
+            f[k.strip().lower()].append(v)
+    return _judge("done_file", [s if isinstance(s, str) else "" for s in f["status"]],
+                  [_done_verify(v) for v in f["verify"]], [b for v in f["blockers"] for b in _done_blockers(v)],
+                  f["verify"][0] if len(f["verify"]) == 1 else None)
 
 
 def cmd_delivered(a):
@@ -841,39 +987,46 @@ def _score(changed, failure):
     return ov
 
 
+LOCATE_NOTE = ("路径只决定排查顺序，不是结论：回退 revert_and_retest 后，在保留组 kept 上重跑 retest"
+               "（为空时重跑整组校验）；通过才保留这一组，仍失败就对保留组再定位。没有重跑通过的分片不要照常合入")
+
+
 def locate(group, failures):
-    """Map failing files/tests to the shard(s) whose changes most plausibly caused them:
-    exact file > test file of a changed file in the same or mirrored directory > deepest shared
-    directory. Ties below a test-pair match are unresolved and bisected among the tied shards."""
-    blame, unresolved = {}, []
-    ids = [str(g.get("id")) for g in group]
+    """In which order to investigate a failed group verification. A failing path points at the shard whose
+    changes most plausibly caused it (exact file > test file of a changed file in the same or mirrored
+    directory > deepest shared directory), but where a failure shows and what caused it can be in different
+    modules. So a hit is where to look first (`check_first`), never a verdict: no shard is reported clean,
+    and `next` names the shards to revert and the failures the kept group has to re-run before any of it
+    stays merged. Ties below a test-pair match, failures no path explains and an empty failure list
+    (every shard is a suspect) are bisected."""
+    hits, unresolved = {}, []
+    ids = _uniq(str(g.get("id")) for g in group)
     for fpath in failures:
         best, score = [], 0
-        for gid, g in zip(ids, group):
+        for g in group:
             s = max([_score(c, fpath) for c in _list(g.get("files"))] or [0])
             if s > score + EPS:
-                best, score = [gid], s
+                best, score = [str(g.get("id"))], s
             elif abs(s - score) <= EPS and s > 0:
-                best.append(gid)
+                best.append(str(g.get("id")))
         if score <= EPS or (len(best) > 1 and score < 800):
             unresolved.append({"failure": fpath, "candidates": best})
         else:
             for b in best:
-                blame.setdefault(b, []).append(fpath)
-    culprits = sorted(blame)
-    res = {"culprits": culprits, "evidence": blame,
-           "clean": [i for i in ids if i not in culprits], "unresolved": unresolved}
-    if unresolved:
-        tied = []
-        for u in unresolved:
-            tied += [c for c in u["candidates"] if c not in culprits and c not in tied]
-        if any(not u["candidates"] for u in unresolved):
-            tied = list(ids)  # nothing points anywhere: every shard is a suspect
-        pool = tied or [i for i in ids if i not in culprits] or list(ids)
-        res["next"] = {"action": "bisect", "suspects": pool, "revert_and_retest": pool[: (len(pool) + 1) // 2]}
-    else:
-        res["next"] = {"action": "fix_or_revert_culprits", "merge_others": res["clean"]}
-    return res
+                hits.setdefault(b, []).append(fpath)
+    check_first = [i for i in ids if i in hits]
+    tied = _uniq(c for u in unresolved for c in u["candidates"] if c not in hits)
+    order = check_first + tied + [i for i in ids if i not in hits and i not in tied]
+    if check_first:
+        action, revert = "revert_and_retest", check_first
+    else:  # bisect: inside the tied candidates when every failure has some, else over the whole group
+        pool = tied if tied and all(u["candidates"] for u in unresolved) else order
+        action, revert = "bisect", pool[: (len(pool) + 1) // 2]
+    return {"check_first": check_first, "evidence": hits, "unresolved": unresolved,
+            "next": {"action": action, "suspects": order, "revert_and_retest": list(revert),
+                     "kept": [i for i in ids if i not in revert], "retest": list(failures),
+                     "retest_scope": "failures" if failures else "group_check"},
+            "note": LOCATE_NOTE}
 
 
 def cmd_locate(a):
@@ -944,7 +1097,7 @@ def main(argv=None):
     p.add_argument("--file")
     p.set_defaults(fn=cmd_progress)
 
-    p = sub.add_parser("delivered", help="is there a real 交付 section with a verification result")
+    p = sub.add_parser("delivered", help="has a 交付 report arrived and does it claim DONE (never says mergeable)")
     p.add_argument("--done-file")
     p.set_defaults(fn=cmd_delivered)
 
@@ -958,7 +1111,7 @@ def main(argv=None):
     p.add_argument("--wait-max-min", type=NONNEG_F, default=10.0)
     p.set_defaults(fn=cmd_merge_group)
 
-    p = sub.add_parser("locate", help="which shard broke the group verification")
+    p = sub.add_parser("locate", help="where to look first after a failed group verification, and what to re-run")
     p.set_defaults(fn=cmd_locate)
 
     a = ap.parse_args(argv)

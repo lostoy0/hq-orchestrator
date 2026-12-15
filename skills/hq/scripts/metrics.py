@@ -5,11 +5,13 @@ Usage: metrics.py <file|dir...> [--format md|json] [--last N] [--project NAME]
                   [--since-version V] [--before-version V]
        metrics.py <file|dir...> --check-changelog CHANGELOG.md [--format md|json]
        metrics.py <file|dir...> --export-anon [--raw] [--last N] [--project NAME]
-       metrics.py <file|dir...> --check-run RUN_ID [--format md|json]
+       metrics.py <file|dir...> --check-run RUN_ID [--task-ids IDS|@FILE] [--fill-version V] [--format md|json]
+       metrics.py <dir> --start-run RUN_ID [--format md|json]
 --check-run validates one run's records (enum values, keys of nested objects, the run line and its task
-count, severity_max vs independent_review.major) and exits 1 when anything is wrong; it is the only mode
-that writes: a missing plugin_version / plugin_version_at_start on the run line is filled in with the
-installed plugin version.
+count, partial / conflicting lines, severity_max vs independent_review.major) and exits 1 when anything is
+wrong. It is read-only. Only two explicit options write: --start-run, called when a batch starts, records
+started_at and the installed plugin version as plugin_version_at_start; --fill-version V (with --check-run)
+writes V into a run line whose version fields are missing, atomically. Nothing fills a version on its own.
 --export-anon prints an anonymized JSON for sharing: records are first reduced to a
 whitelist of enum/number/boolean fields (all free text, project and goal dropped, run ids
 hashed, timestamps cut to dates), then summarized; --raw also includes those records.
@@ -23,6 +25,7 @@ import os
 import re
 import statistics
 import sys
+import tempfile
 from datetime import datetime, timezone
 
 MIN_N = 3
@@ -69,20 +72,139 @@ def collect_files(paths):
     return files
 
 
-def load(files):
-    """Return (runs, corrupt). runs: ordered dict run_id -> {'run': dict|None, 'tasks': [..]}
+def _canon(v):
+    return json.dumps(v, sort_keys=True, ensure_ascii=False)
 
-    The same run is often read from two places (.hq/runs and ~/.claude/hq/runs), so records are
-    de-duplicated: a task with the same (run_id, task_id), or a merge with the same
-    (run_id, batch_id, group_seq), replaces the earlier record; a merge without group_seq is dropped when
-    an identical record (same content) was already read. Tasks without task_id are all kept.
+
+def _empty(v):
+    """No information: null, "", [] or {} (False and 0 are observations)."""
+    return v is None or (isinstance(v, (str, list, dict)) and not v)
+
+
+def _keeps(new, old):
+    """True when `new` still has every value `old` has (nested objects included). This is what makes a later
+    line a complete revision; a line that leaves out or blanks a field the record already had is partial."""
+    for k, v in old.items():
+        if _empty(v):
+            continue
+        nv = new.get(k)
+        if _empty(nv) or (isinstance(v, dict) and not (isinstance(nv, dict) and _keeps(nv, v))):
+            return False
+    return True
+
+
+def _lost(new, old, pre=""):
+    """Dotted names of the fields `old` has and `new` leaves out or blanks."""
+    out = []
+    for k, v in old.items():
+        if _empty(v):
+            continue
+        nv = new.get(k)
+        if _empty(nv) or (isinstance(v, dict) and not isinstance(nv, dict)):
+            out.append(pre + k)
+        elif isinstance(v, dict):
+            out += _lost(nv, v, pre + k + ".")
+    return out
+
+
+def _adds_only(big, small):
+    """True when `big` carries every value of `small` unchanged (an empty value counts as absent): it only adds
+    fields, so taking it loses nothing and contradicts nothing, whatever order the two were read in. A list may
+    grow at the end and its items may gain fields the same way (followups whose fixed_in was filled in later)."""
+    if isinstance(big, dict) and isinstance(small, dict):
+        return all(_empty(v) or (k in big and _adds_only(big[k], v)) for k, v in small.items())
+    if isinstance(big, list) and isinstance(small, list):
+        return len(big) >= len(small) and all(_adds_only(b, s) for b, s in zip(big, small))
+    return _canon(big) == _canon(small)
+
+
+def _blanks(new, old):
+    """True when `new` spells out an empty value for a field `old` has a value for (clearing it by appending)."""
+    for k, v in new.items():
+        ov = old.get(k)
+        if _empty(ov):
+            continue
+        if _empty(v) or (isinstance(v, dict) and isinstance(ov, dict) and _blanks(v, ov)):
+            return True
+    return False
+
+
+def _differing(a, b):
+    return sorted(k for k in set(a) | set(b) if k not in a or k not in b or _canon(a[k]) != _canon(b[k]))
+
+
+def _settle(versions):
+    """Reconcile every line read for one record (one task of one run, one run line, one merge group).
+    versions: [(file, line_no, rec)] in read order. Returns (kept, quarantined): kept is one of the lines as
+    written (lines are never stitched together); quarantined lists the lines left out of the statistics.
+
+    Within a file the append order is the time order: a later line that keeps every value of the current one
+    is a complete revision and replaces it; a later line that drops values the record had is `partial` and is
+    quarantined. Across files there is no order: an identical copy counts once, a copy that only adds fields
+    wins, a copy whose own history already contains the other file's version wins (it moved on from it) and
+    a version another file already replaced is stale. Anything else is a `conflict`: the version read first
+    stays (the retro command lists the project's own records first), unless only the other one is complete.
+    """
+    if len(versions) == 1:  # the usual case: written once, read once
+        return versions[0] + (None,), []
+    by_file = {}
+    for f, ln, rec in versions:
+        by_file.setdefault(f, []).append((ln, rec, _canon(rec)))
+    kept, gone, out = None, set(), []
+    for f, seq in by_file.items():
+        cur, hist = seq[0], set()
+        for x in seq[1:]:
+            if x[2] == cur[2]:
+                continue
+            if _keeps(x[1], cur[1]):
+                hist.add(cur[2])
+                cur = x
+            elif _adds_only(cur[1], x[1]) and not _blanks(x[1], cur[1]):
+                continue  # repeats values the record already has: nothing to replace, nothing lost
+            else:
+                out.append({"kind": "partial", "file": f, "line": x[0], "kept_file": f, "kept_line": cur[0],
+                            "fields": _lost(x[1], cur[1])})
+        new = (f,) + cur
+        if kept is None:
+            kept = new
+        elif new[3] == kept[3] or new[3] in gone or _adds_only(kept[2], new[2]):
+            pass
+        elif kept[3] in hist or _adds_only(new[2], kept[2]):
+            gone.add(kept[3])
+            kept = new
+        else:
+            if _keeps(new[2], kept[2]) and not _keeps(kept[2], new[2]):
+                kept, new = new, kept  # a partial line never outranks the complete record
+            out.append({"kind": "conflict", "file": new[0], "line": new[1], "kept_file": kept[0], "kept_line": kept[1],
+                        "fields": _differing(kept[2], new[2])})
+        gone |= hist
+    return kept, out
+
+
+def load(files):
+    """Return (runs, corrupt). runs: ordered dict run key -> {'run': dict|None, 'tasks': [..], 'merges': [..],
+    'rid': run_id, 'quarantine': [..]}.
+
+    The same run is often read from several places (.hq/runs, .hq/runs-archive, ~/.claude/hq/runs), so every
+    record is reconciled over all the lines read for it (see _settle): a task by (run, task_id), a merge by
+    (run, batch_id, group_seq), the run line by run. Identical copies count once and a complete revision
+    appended to the same file replaces the earlier line, but a partial line, a second run line that drops what
+    the first had, or a differing copy from another file no longer replaces anything: it goes to the run's
+    'quarantine' list (kind partial / conflict, with file and line) and is reported. A merge without group_seq
+    is dropped when an identical record was already read; tasks without task_id are all kept.
+
+    Runs are told apart by project as well as run_id: when copies of two projects share a run_id they become
+    two runs keyed "<project>/<run_id>" (flagged 'collision'); otherwise the key is the run_id. The project is
+    taken per copy (one run_id in one file): its run line's `project`, else the first task's that has one, so a
+    mistyped project on a single task line does not split a run.
     Records of type "monitor" (older versions) and other types are ignored.
     """
-    runs, corrupt, seen, same = {}, 0, {}, set()
+    corrupt, raw = 0, []
+    run_proj, task_proj = {}, {}
     for f in files:
         stem = os.path.splitext(os.path.basename(f))[0]
         with open(f, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
+            for ln, line in enumerate(fh, 1):
                 if not line.strip():
                     continue
                 try:
@@ -98,30 +220,53 @@ def load(files):
                     continue
                 rid = rec.get("run_id")
                 rid = rid if isinstance(rid, str) and rid else stem
-                r = runs.setdefault(rid, {"run": None, "tasks": [], "merges": []})
-                if t == "run":
-                    r["run"] = rec
-                    continue
-                lst = r["tasks"] if t == "task" else r["merges"]
-                if t == "task":
-                    tid = rec.get("task_id")
-                    key = ("task", rid, tid) if isinstance(tid, str) and tid else None
-                else:  # v0.11.0: group merges
-                    gs, bid = num(rec.get("group_seq")), rec.get("batch_id")
-                    key = ("merge", rid, bid if isinstance(bid, str) else None, gs) if gs is not None else None
-                if key is None and t == "task":
-                    lst.append(rec)
-                elif key is None:
-                    ck = (t, rid, json.dumps(rec, sort_keys=True, ensure_ascii=False))
-                    if ck in same:
-                        continue
-                    same.add(ck)
-                    lst.append(rec)
-                elif key in seen:
-                    lst[seen[key]] = rec
-                else:
-                    seen[key] = len(lst)
-                    lst.append(rec)
+                p = rec.get("project")
+                if isinstance(p, str) and p and t != "merge":
+                    (run_proj if t == "run" else task_proj).setdefault((f, rid), p)
+                raw.append((f, ln, t, rid, rec))
+    copy_proj = lambda f, rid: run_proj.get((f, rid)) or task_proj.get((f, rid))
+    projects = {}  # run_id -> known projects of its copies, in read order
+    for f, rid in list(run_proj) + list(task_proj):
+        p = copy_proj(f, rid)
+        if p not in projects.setdefault(rid, []):
+            projects[rid].append(p)
+    runs, slots, order = {}, {}, {}
+    for f, ln, t, rid, rec in raw:
+        p, clash = copy_proj(f, rid), len(projects.get(rid, ())) > 1
+        key = "%s/%s" % (p, rid) if clash and p else rid
+        if key not in runs:
+            runs[key] = {"run": None, "tasks": [], "merges": [], "rid": rid, "quarantine": []}
+            if clash:
+                runs[key].update(collision=True, project=p)
+            slots[key], order[key] = {}, []
+        if t == "run":
+            slot = ("run",)
+        elif t == "task":
+            tid = rec.get("task_id")
+            slot = ("task", tid) if isinstance(tid, str) and tid else None
+        else:  # v0.11.0: group merges
+            gs, bid = num(rec.get("group_seq")), rec.get("batch_id")
+            # without group_seq: identical records count once (the content is the key)
+            slot = ("merge", bid if isinstance(bid, str) else None, gs) if gs is not None else ("merge=", _canon(rec))
+        if slot is None:
+            order[key].append((t, rec))
+            continue
+        if slot not in slots[key]:
+            slots[key][slot] = []
+            order[key].append(slot)
+        slots[key][slot].append((f, ln, rec))
+    for key, r in runs.items():
+        for item in order[key]:
+            if item[0] == "task" and isinstance(item[1], dict):  # a task without task_id
+                r["tasks"].append(item[1])
+                continue
+            kept, bad = _settle(slots[key][item])
+            kind = "merge" if item[0] == "merge=" else item[0]
+            if kind == "run":
+                r["run"] = kept[2]
+            else:
+                r["tasks" if kind == "task" else "merges"].append(kept[2])
+            r["quarantine"] += [dict(q, type=kind, task_id=item[1] if kind == "task" else None) for q in bad]
     return runs, corrupt
 
 
@@ -333,7 +478,7 @@ def quality(tasks, runs, extra=None, unattributed=0):
         "unreviewed_n": sum(1 for t in tasks if not reviewed(t)),
         "verified_unreviewed_n": sum(1 for t in tasks if verified_unreviewed(t)),
         # coverage of the key fields the quality columns are computed from (verify rate, issues, rework rate)
-        "key_coverage": {k: cov_frac(tasks, (k,)) for k in QUALITY_FIELDS},
+        "key_coverage": key_coverage(tasks),
     }
 
 
@@ -386,6 +531,12 @@ QUALITY_FIELDS = ("verify_evidence", "issues", "review_outcome")
 def cov_frac(ts, fields):
     """Share of tasks that have a usable value for every one of `fields`; None when there are no tasks."""
     return rate(sum(1 for t in ts if all(VALID[k](t) for k in fields)), len(ts))
+
+
+def key_coverage(ts):
+    """Coverage of the fields the quality rates are computed from (the md tables write 数据不足 below 50%,
+    and a 验收判定 on such a rate cannot be judged 达到)."""
+    return {k: cov_frac(ts, (k,)) for k in QUALITY_FIELDS}
 
 
 def coverage(tasks):
@@ -473,11 +624,41 @@ def cost_by_kind(tasks):
 SPEEDUP_TOL = 1.1  # allowed slack over max_concurrency (rounding of minutes)
 
 
+def record_check(run, ts, ids=None):
+    """Recorded task lines against what the run should have, in both directions.
+    ids: an independent list of task ids (ledger / dispatch plan) -> compared by task_id (basis "ids");
+    otherwise the run line's `tasks` count (basis "count", a self-declared number); neither -> basis None and
+    every line is `unknown` (it cannot be told whether lines are missing). missing / extra are counts (None when
+    unknown); missing_ids / extra_ids are only known on basis "ids"."""
+    n = len(ts)
+    if ids is not None:
+        want = list(dict.fromkeys(ids))
+        have = [t["task_id"] for t in ts if isinstance(t.get("task_id"), str) and t["task_id"]]
+        hs, ws = set(have), set(want)
+        miss, extra = [i for i in want if i not in hs], [i for i in have if i not in ws]
+        return {"basis": "ids", "declared": len(want), "recorded": n, "missing": len(miss), "extra": len(extra),
+                "unknown": n - len(have), "missing_ids": miss, "extra_ids": extra}
+    d = num((run or {}).get("tasks"))
+    if d is None:
+        return {"basis": None, "declared": None, "recorded": n, "missing": None, "extra": None, "unknown": n,
+                "missing_ids": None, "extra_ids": None}
+    return {"basis": "count", "declared": d, "recorded": n, "missing": max(0, d - n), "extra": max(0, n - d),
+            "unknown": 0, "missing_ids": None, "extra_ids": None}
+
+
+def record_issue_text(e):
+    """'缺 2 条、隔离 1 条' for an efficiency row with record_issues."""
+    return "、".join(x for x in ("缺 %s 条" % f(e["missing_records"], "d") if e.get("missing_records") else "",
+                                 "多 %s 条" % f(e["extra_records"], "d") if e.get("extra_records") else "",
+                                 "隔离 %d 条" % e["quarantined_records"] if e.get("quarantined_records") else "") if x)
+
+
 def efficiency(rid, r):
     run, ts = r["run"] or {}, r["tasks"]
     wall, crit = num(run.get("wall_min")), num(run.get("critical_path_min"))
     acts = [num(t.get("actual_min")) for t in ts if num(t.get("actual_min")) is not None]
-    declared = num(run.get("tasks"))
+    rc = record_check(run, ts)
+    quarantined = len(r.get("quarantine") or [])
     conc = num(run.get("max_concurrency"))
     speedup = sum(acts) / wall if acts and wall else None
     # Impossible combinations mean actual_min was measured differently (e.g. including review/merge waits)
@@ -489,9 +670,16 @@ def efficiency(rid, r):
     waits = [t["review_wait_min"] for t in ts if VALID["review_wait_min"](t)]
     return {
         "run_id": rid, "tasks": len(ts),
-        "actual_cov": rate(len(acts), len(ts)),
+        # lines the run declared but nobody recorded count as "no actual_min" (they used to be left out,
+        # so a run with 2 of 6 lines missing still showed 100%)
+        "actual_cov": rate(len(acts), max(len(ts), rc["declared"] or 0)),
         "wait_n": len(waits), "wait_median": med(waits), "wait_max": max(waits) if waits else None,
-        "missing_records": max(0, declared - len(ts)) if declared is not None else None,
+        "declared_tasks": rc["declared"], "record_basis": rc["basis"],
+        "missing_records": rc["missing"], "extra_records": rc["extra"], "unknown_records": rc["unknown"],
+        "quarantined_records": quarantined,
+        # broken records: the ratios below are computed from what was recorded and must not be used to calibrate
+        "record_issues": (["missing_records"] if rc["missing"] else []) + (["extra_records"] if rc["extra"] else [])
+                         + (["quarantined_records"] if quarantined else []),
         "wall_over_critical": wall / crit if wall is not None and crit else None,
         "speedup": speedup,
         # best speedup the task graph allowed: total work / critical path
@@ -717,7 +905,16 @@ def signals(tiers, models, overall_ratio, effs, plan=None, scale=None, cov=None)
     if om is not None and on >= 3 and om > 1.5:
         add("overall", "actual/est 用时比中位数 %.2f (>1.5)，估时偏乐观" % om, on,
             deps=[("est_min+actual_min", jt.get("est_min+actual_min"))])
+    bad = set()
     for e in effs:
+        if e.get("record_issues"):
+            # a fact about the records, not an estimate: stated once per run, and the run's speedup / shard
+            # ratios produce no calibration signal until the records are corrected
+            bad.add(e["run_id"])
+            add("run %s" % e["run_id"], "记录异常（已记录 %d 条%s：%s）：该 run 的加速比、耗时覆盖率、分片比率不用于校准，先改正记录"
+                % (e["tasks"], "，应有 %s 条" % f(e["declared_tasks"], "d") if e.get("declared_tasks") is not None else "",
+                   record_issue_text(e)), e["tasks"], conf="strong")
+            continue
         if e["tasks"] < 3:
             continue
         if e["inconsistent"]:
@@ -729,7 +926,7 @@ def signals(tiers, models, overall_ratio, effs, plan=None, scale=None, cov=None)
                 and e["speedup_ceiling"] is not None and e["speedup_ceiling"] >= 1.3):
             add("run %s" % e["run_id"], "并行加速比 %.2f (<1.3)，而任务图允许的上限为 %.2f"
                 % (e["speedup"], e["speedup_ceiling"]), e["tasks"], deps=[("actual_min", e.get("actual_cov"))])
-    scale_signals(scale or [], add)
+    scale_signals([x for x in scale or [] if x["run_id"] not in bad], add)
     return s
 
 
@@ -797,6 +994,7 @@ def by_version(runs, extra=None, skip=frozenset()):
                      "rework_rate": q["rework_rate"], "drift_rate": q["drift_rate"], "verify_rate": q["verify_rate"],
                      "verify_partial": q["verify_partial"],
                      "escaped_per_task": rate(sum(integ(t, extra) + issue(t, "user") for t in ts), len(ts)),
+                     "key_coverage": q["key_coverage"],
                      "ratio_median": med(rr), "ratio_n": len(rr), "avg_cost_usd": mean(cost), "cost_n": len(cost)})
     return rows
 
@@ -861,6 +1059,7 @@ def by_flag(tasks):
         rows.append({"key": k, "n": n, "insufficient": n < MIN_N, **fp_stats(ts),
                      "cov_first_pass": cov_frac(ts, ("attempts", "review_outcome")),
                      "cov_review": cov_frac(ts, ("review_outcome",)),
+                     "key_coverage": key_coverage(ts),
                      "rework_rate": rate(sum(1 for t in ts if is_rework(t)), n),
                      "escalation_rate": rate(sum(1 for t in ts if isinstance(t.get("tier_changes"), list) and t["tier_changes"]), n),
                      "avg_cost_usd": mean(cost)})
@@ -880,6 +1079,7 @@ def by_verify_level(tasks, extra=None):
         rows.append({"key": k, "n": n, "insufficient": n < MIN_N,
                      "verify_rate": rate(sum(1 for t in ts if t.get("verify_evidence") and t.get("verify_pass") is True), n),
                      "cov_issues": cov_frac(ts, ("issues",)),
+                     "key_coverage": key_coverage(ts),
                      "verify_partial": sum(1 for t in ts if t.get("verify_pass") == "partial"),
                      "escaped_integration": rate(sum(integ(t, extra) for t in ts), n),
                      "escaped_user": rate(sum(issue(t, "user") for t in ts), n),
@@ -953,16 +1153,26 @@ AGG = {"median": med, "mean": mean, "max": lambda xs: max(xs) if xs else None,
        "min": lambda xs: min(xs) if xs else None, "sum": lambda xs: sum(xs) if xs else None}
 SEG_RE = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?:\[(?P<sel>[^\]]+)\])?$")
 # sample size of a selected value: the count that value was computed from, else the row's own size
-N_FIELD = {"ratio_median": "ratio_n", "avg_cost_usd": "cost_n", "avg_tokens": "tokens_n", "cost_per_est_min": "cost_n",
+N_FIELD = {"missing_task_records": "checked_task_records", "extra_task_records": "checked_task_records",
+           "ratio_median": "ratio_n", "avg_cost_usd": "cost_n", "avg_tokens": "tokens_n", "cost_per_est_min": "cost_n",
            "low_norm_ratio_median": "low_norm_ratio_n", "low_first_pass_rate": "low_reviewed_n",
            "first_pass_rate": "reviewed_n", "rate": "tasks", "review_rounds_coverage": "reviewed_n",
            "unit_est_error_median": "unit_est_n", "unit_est_bias_median": "unit_est_n",
            "wait_median": "wait_n", "wait_max": "wait_n", "acceptance_rate": "offered"}
 N_KEYS = ("n", "tasks", "shards", "offered")
+# a rate read by a 验收判定 -> the key field it is computed from. A missing field counts as "no problem", so
+# when that field covers < 50% of the object the rate was read from (its key_coverage, the same rule that makes
+# the md tables write 数据不足) the criterion cannot be judged 达到.
+EXPR_DEPS = {"verify_rate": "verify_evidence", "rework_rate": "review_outcome", "major_issues": "issues",
+             "avg_issues_review": "issues", "avg_issues_integration": "issues", "avg_issues_user": "issues",
+             "escaped_integration": "issues", "escaped_user": "issues", "escaped_per_task": "issues",
+             "escaped_major": "issues"}
+BLOCK_LIST_MAX = 5  # runs spelled out in a criterion's note
 
 
 def _walk(node, segs):
-    """Returns (values, n). A [*] segment fans out; [key=val] picks the element whose key (or run_id) matches."""
+    """Returns (values, n, parents). A [*] segment fans out; [key=val] picks the element whose key (or run_id)
+    matches; parents are the objects the values were read from."""
     cur = [(node, None)]
     leaf = None
     for seg in segs:
@@ -991,7 +1201,7 @@ def _walk(node, segs):
         p = parents[0]
         keys = ((N_FIELD[leaf],) if leaf in N_FIELD else ()) + N_KEYS
         n = next((p[k] for k in keys if num(p.get(k)) is not None), None)
-    return vals, n
+    return vals, n, parents
 
 
 def split_path(path):
@@ -1019,8 +1229,9 @@ def eval_expr(expr, rep):
     am = re.match(r"^(\w+)\((.+)\)$", path)
     if am and am.group(1) in AGG:
         agg, path = am.group(1), am.group(2)
+    segs = split_path(path)
     try:
-        vals, n = _walk(rep, split_path(path))
+        vals, n, parents = _walk(rep, segs)
     except ValueError as e:
         return {"expr": expr, "verdict": "无法解析", "error": str(e)}
     if agg:
@@ -1034,7 +1245,24 @@ def eval_expr(expr, rep):
     res = {"expr": expr, "value": value, "n": n, "need_n": need}
     if value is None or n is None or n < need:
         return dict(res, verdict="样本不足")
-    return dict(res, verdict="达到" if OPS[op](value, want) else "未达到")
+    if not OPS[op](value, want):
+        return dict(res, verdict="未达到")
+    # 达到 needs evidence that can carry it; 未达到 above is never softened
+    notes = []
+    dep = EXPR_DEPS.get(SEG_RE.match(segs[-1]).group("name"))
+    low = [p["key_coverage"][dep] for p in parents if dep and isinstance(p.get("key_coverage"), dict)
+           and num(p["key_coverage"].get(dep)) is not None and p["key_coverage"][dep] < SPARSE_BELOW]
+    if low:
+        res.update(data="sparse", data_field=dep, data_coverage=min(low))
+        notes.append("数据不足：%s 覆盖 %.0f%%（< 50%%），没记录的任务被当成没有问题" % (dep, min(low) * 100))
+    bad = [e for e in rep.get("efficiency") or [] if isinstance(e, dict) and e.get("record_issues")]
+    if bad:
+        res["record_issues"] = [e["run_id"] for e in bad]
+        listed = "；".join("%s %s" % (e["run_id"], record_issue_text(e)) for e in bad[:BLOCK_LIST_MAX])
+        notes.append("记录异常：%s%s，改正记录前不判“达到”" % (listed, " 等共 %d 个 run" % len(bad) if len(bad) > BLOCK_LIST_MAX else ""))
+    if notes:
+        return dict(res, verdict="样本不足", note="；".join(notes))
+    return dict(res, verdict="达到")
 
 
 STATUS_RE = re.compile(r"^(待验证|已验证|已撤回)(?:$|[（(\s，；,;:：])")
@@ -1173,8 +1401,9 @@ def render_check(res):
     if not res:
         return "\n".join(L + ["没有带“验收判定”的待验证条目。"]) + "\n"
     L += table(["条目", "版本", "判定", "依据"], [[r["title"], r["version"] or "未发布", r["verdict"],
-                "；".join("%s → %s (值 %s, n=%s, since %s)" % (c["expr"], c["verdict"], f(c.get("value")),
-                          c.get("n") if c.get("n") is not None else "-", c.get("since") or "-") for c in r["criteria"])
+                "；".join("%s → %s (值 %s, n=%s, since %s%s)" % (c["expr"], c["verdict"], f(c.get("value")),
+                          c.get("n") if c.get("n") is not None else "-", c.get("since") or "-",
+                          "；" + c["note"] if c.get("note") else "") for c in r["criteria"])
                 + ("；质量变差：" + r["quality_guard"] if r["quality_guard"] else "")] for r in res])
     return "\n".join(L) + "\n"
 
@@ -1375,6 +1604,12 @@ def build(runs, corrupt):
                    else "main/%s" % s_(t, "tier"), skip)
     rs = [ratio(t) for t in tasks if id(t) not in skip and ratio(t) is not None]
     miss = [e["missing_records"] for e in effs if e["missing_records"] is not None]
+    more = [e["extra_records"] for e in effs if e["extra_records"] is not None]
+    quarantine = [dict(q, run_id=i) for i in ids for q in runs[i].get("quarantine") or []]
+    clash = {}
+    for i in ids:
+        if runs[i].get("collision"):
+            clash.setdefault(runs[i].get("rid", i), []).append(runs[i].get("project"))
     plan = plan_accuracy(tasks)
     sc = [x for x in (scale_out(i, runs[i]) for i in ids) if x]
     flags, levels, rec = by_flag(tasks), by_verify_level(tasks, extra), recommendations(runs)
@@ -1392,10 +1627,26 @@ def build(runs, corrupt):
     sig = [s for s in sig if not s.get("suppressed")]
     return {
         "overview": {"runs": len(ids), "tasks": len(tasks), "corrupt_lines": corrupt,
+                     # recorded task lines vs what each run declared, both directions; `unknown` are the lines
+                     # of runs that declared nothing (no run line, or no `tasks`); `checked` is how many lines the
+                     # comparison covered (per run the larger of recorded and declared), the sample size of the two
                      "missing_task_records": sum(miss) if miss else None,
+                     "extra_task_records": sum(more) if more else None,
+                     "unknown_task_records": sum(e["unknown_records"] for e in effs),
+                     "checked_task_records": sum(max(e["tasks"], e["declared_tasks"]) for e in effs if e["record_basis"]),
+                     "runs_with_record_issues": [e["run_id"] for e in effs if e["record_issues"]],
+                     # partial / conflicting lines left out of the statistics (listed under `quarantine`)
+                     "quarantined_records": len(quarantine),
                      # runs with task records but no run record (the batch was not closed with a run line)
                      "runs_without_run_record": [i for i in ids if runs[i]["run"] is None and runs[i]["tasks"]],
+                     # no parseable version in effect: left out of every by-version comparison
+                     "runs_without_version": [i for i in ids if (runs[i]["run"] is not None or runs[i]["tasks"])
+                                              and vtuple(run_version(runs[i])) is None],
+                     # one run_id used by several projects (kept apart as "<project>/<run_id>")
+                     "run_id_collisions": [{"run_id": k, "projects": sorted(x for x in v if x)}
+                                           for k, v in clash.items() if len(v) > 1],
                      "time_from": min(stamps)[1] if stamps else None, "time_to": max(stamps)[1] if stamps else None},
+        "quarantine": quarantine,
         "quality": {"overall": quality(tasks, rr, extra, sum(unattr.values())),
                     "per_run": [dict(quality(runs[i]["tasks"], [runs[i]["run"] or {}], extra, unattr[i]), run_id=i)
                                 for i in ids]},
@@ -1455,13 +1706,50 @@ def note(g):
 def render_md(rep):
     o = rep["overview"]
     L = ["# HQ 指标报告 (schema v1)", "", "## 1. 总览", ""]
-    L += table(["run 数", "task 数", "损坏行数", "缺记录任务数", "时间范围"],
+    L += table(["run 数", "task 数", "损坏行数", "缺记录任务数", "多记录任务数", "未核对任务数", "时间范围"],
                [[o["runs"], o["tasks"], o["corrupt_lines"], f(o["missing_task_records"], "d"),
+                 f(o.get("extra_task_records"), "d"), f(o.get("unknown_task_records"), "d"),
                  "%s ~ %s" % (o["time_from"] or "-", o["time_to"] or "-")]])
+    L += [""] if any(o.get(k) for k in ("runs_without_run_record", "runs_with_record_issues", "quarantined_records",
+                                         "runs_without_version", "run_id_collisions", "unknown_task_records")) else []
     orphan = o.get("runs_without_run_record") or []
     if orphan:
-        L += ["", "- 有 task 行但没有 run 行的 run（%d 个）：%s。这些批次收尾时没写 run 行，wall_min、integration_pass 等 run 级指标缺失。"
+        L += ["- 有 task 行但没有 run 行的 run（%d 个）：%s。这些批次收尾时没写 run 行，wall_min、integration_pass 等 run 级指标缺失。"
               % (len(orphan), ", ".join(orphan))]
+    if o.get("unknown_task_records"):
+        L += ["- 未核对任务数：%s 条 task 行所在的 run 没写应有多少任务（缺 run 行，或 run 行里没有 tasks），看不出有没有缺行或多行。"
+              % f(o["unknown_task_records"], "d")]
+    bad = [e for e in rep["efficiency"] if e.get("record_issues")]
+    if bad:
+        L += ["- 记录异常的 run（%d 个）：%s。它们的耗时覆盖率、加速比等比率只按已记录的行算，不用于校准；CHANGELOG 验收判定"
+              "在数据含这些 run 时不判“达到”。先改正记录（缺的行补上，不要把 run 行的 tasks 改成实有行数）。"
+              % (len(bad), "；".join("%s（已记录 %d 条%s，%s）" % (
+                  e["run_id"], e["tasks"], "，应有 %s 条" % f(e["declared_tasks"], "d") if e.get("declared_tasks") is not None else "",
+                  record_issue_text(e)) for e in bad))]
+    qs = rep.get("quarantine") or []
+    if qs:
+        L += ["- 隔离的记录 %d 条（残缺行 %d 条、冲突 %d 条），没有计入统计，也没有拼进原记录："
+              % (len(qs), sum(1 for q in qs if q["kind"] == "partial"), sum(1 for q in qs if q["kind"] == "conflict"))]
+        for q in qs:
+            who = "%s/%s" % (q["run_id"], q["task_id"]) if q["type"] == "task" else "%s 的 %s 行" % (q["run_id"], q["type"])
+            fl = q.get("fields") or []
+            fs = "、".join(fl[:6]) + (" 等 %d 个" % len(fl) if len(fl) > 6 else "")
+            if not q.get("file"):  # anonymized export: kind and type only
+                L += ["  - [%s] %s" % (who, "残缺行" if q["kind"] == "partial" else "冲突")]
+            elif q["kind"] == "partial":
+                L += ["  - [%s] 残缺行：%s 第 %d 行缺原记录（第 %d 行）已有的字段 %s；要更新就写一条带全部字段的完整记录，或直接改原来那一行"
+                      % (who, q["file"], q["line"], q["kept_line"], fs or "-")]
+            else:
+                L += ["  - [%s] 冲突：%s 第 %d 行与 %s 第 %d 行不一致（%s），保留的是后者；确认哪条是对的，改掉另一处"
+                      % (who, q["file"], q["line"], q["kept_file"], q["kept_line"], fs or "-")]
+    nover = o.get("runs_without_version") or []
+    if nover:
+        L += ["- 版本未知的 run（%d 个）：%s。run 行里没有能解析的 plugin_version_at_start / plugin_version，"
+              "不参与按版本的比较（--since-version、--before-version、CHANGELOG 验收判定都不含它们）。"
+              % (len(nover), ", ".join(nover))]
+    for c in o.get("run_id_collisions") or []:
+        L += ["- run_id 重名：%s 同时出现在项目 %s 的记录里，已按项目分开统计，报告里写作 <项目>/<run_id>。"
+              % (c["run_id"], "、".join(c["projects"]) or "-")]
     cv = rep.get("coverage")
     if cv:
         keys = cv.get("key_fields") or []
@@ -1559,12 +1847,18 @@ def render_md(rep):
                     for d, rows in rep["by_score"].items() for r in rows])
     L += ["", "## 4. 效率", ""]
     has_wait = any(e.get("wait_n") for e in rep["efficiency"])
-    L += table(["run", "任务数", "wall/关键路径", "并行加速比", "加速比上限", "max_concurrency", "throttle_events"]
-               + (["审核等待中位数(分)", "审核等待最大(分)"] if has_wait else []) + ["备注"],
-               [[e["run_id"], e["tasks"], f(e["wall_over_critical"]), f(e["speedup"]), f(e["speedup_ceiling"]),
+    def erow(e):
+        off = bool(e.get("record_issues"))
+        # a ratio computed from broken records is shown marked, never as an ordinary number
+        mark = lambda v: f(v) + ("（记录异常）" if off and v is not None else "")
+        n = "%d（应有 %s）" % (e["tasks"], f(e["declared_tasks"], "d")) if e.get("missing_records") or e.get("extra_records") else e["tasks"]
+        note = ["数据矛盾：" + ", ".join(e["inconsistent"]) if e["inconsistent"] else "",
+                "记录异常：%s，比率不用于校准" % record_issue_text(e) if off else ""]
+        return ([e["run_id"], n, f(e["wall_over_critical"]), mark(e["speedup"]), mark(e["speedup_ceiling"]),
                  f(e["max_concurrency"], "d"), f(e["throttle_events"], "d")]
-                + ([f(e["wait_median"], "d"), f(e["wait_max"], "d")] if has_wait else [])
-                + ["数据矛盾：" + ", ".join(e["inconsistent"]) if e["inconsistent"] else ""] for e in rep["efficiency"]])
+                + ([f(e["wait_median"], "d"), f(e["wait_max"], "d")] if has_wait else []) + ["；".join(x for x in note if x)])
+    L += table(["run", "任务数", "wall/关键路径", "并行加速比", "加速比上限", "max_concurrency", "throttle_events"]
+               + (["审核等待中位数(分)", "审核等待最大(分)"] if has_wait else []) + ["备注"], [erow(e) for e in rep["efficiency"]])
     if rep.get("scale_out"):
         L += ["", "## 4b. 分片、分层校验与合入（v0.11.0 起的字段；旧数据没有就不出）", ""]
         L += table(["run", "片数", "并行效率", "掉队比", "并发利用率", "单元耗时误差", "再拆", "关联/全量(片内)",
@@ -1815,7 +2109,11 @@ def anonymize(runs):
                 idmap.setdefault(t["task_id"], "t%d" % (i + 1))
         out[h] = {"run": anon_run(r["run"], h, idmap) if r["run"] else None,
                   "tasks": [anon_task(t, h, i + 1, idmap) for i, t in enumerate(r["tasks"])],
-                  "merges": [anon_merge(m, h) for m in r.get("merges") or []]}
+                  "merges": [anon_merge(m, h) for m in r.get("merges") or []],
+                  # how many lines were quarantined and why; files, lines, field names and task ids stay home
+                  "quarantine": [{"kind": q["kind"], "type": q["type"], "task_id": None}
+                                 for q in r.get("quarantine") or [] if q.get("kind") in ("partial", "conflict")
+                                 and q.get("type") in ("task", "run", "merge")]}
     return out
 
 
@@ -1834,7 +2132,7 @@ def export_anon(runs, corrupt, raw):
     return o
 
 
-# ---------- v0.24.6: --check-run: validate one run's records, fill in the plugin version ----------
+# ---------- --check-run: validate one run's records (read-only); --fill-version / --start-run write versions ----------
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NESTED_KEYS = {
     "issues": {"review", "integration", "user", "severity_max"},
@@ -1866,41 +2164,168 @@ def installed_version():
     return None, None
 
 
-def fill_run_version(files, rid):
-    """Write the installed version into run lines of `rid` whose plugin_version(_at_start) is missing or does not
-    parse as X.Y.Z. Returns (filled {key: version}, source, error)."""
-    ver, src = installed_version()
-    filled = {}
+def _atomic_rewrite(path, data, seen):
+    """Replace `path` with `data` (bytes) through a temp file in the same directory and os.replace, so a crash or
+    a failed write never leaves a truncated file. `seen` is the os.stat() taken when the file was read: when the
+    file changed since (another session appended a line), nothing is replaced. Returns an error text or None."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix="." + os.path.basename(path) + ".",
+                               suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, seen.st_mode & 0o7777)
+        now = os.stat(path)
+        if (now.st_ino, now.st_size, now.st_mtime_ns) != (seen.st_ino, seen.st_size, seen.st_mtime_ns):
+            raise OSError("文件在读取之后被改动（可能有会话正在追加记录）")
+        os.replace(tmp, path)
+    except BaseException as e:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        if isinstance(e, OSError):
+            return str(e)
+        raise
+    return None
+
+
+def fill_run_version(files, rid, version):
+    """--fill-version V: write V into the run line of `rid` where plugin_version / plugin_version_at_start is
+    missing or does not parse as X.Y.Z. Explicit and per run: the caller states the version the run was executed
+    under (the script never takes the installed version for a run that is not just starting). It never overwrites
+    a recorded version, never copies one field into the other, and refuses a V that contradicts what the line
+    records (a start version later than plugin_version, a produced version earlier than the start version).
+    Only the run line is re-serialized; every other line is written back byte for byte, atomically.
+    Returns (filled {key: version}, notes [why something was not filled], error)."""
+    ver, vt = vnorm(version), vtuple(version)
+    filled, notes = {}, []
     for path in files:
         stem = os.path.splitext(os.path.basename(path))[0]
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            lines = fh.readlines()
-        changed = False
+        try:
+            seen = os.stat(path)
+            with open(path, "rb") as fh:
+                lines = fh.read().splitlines(keepends=True)
+        except OSError as e:
+            return filled, notes, "读不了 %s：%s" % (path, e)
+        hits = []
         for i, line in enumerate(lines):
             try:
-                rec = json.loads(line)
-            except ValueError:
+                rec = json.loads(line.decode("utf-8"))
+            except ValueError:  # not JSON, or not UTF-8: left as it is
                 continue
             if not isinstance(rec, dict) or rec.get("type") != "run":
                 continue
             r = rec.get("run_id")
-            if (r if isinstance(r, str) and r else stem) != rid:
-                continue
-            miss = [k for k in RUN_VERSION_KEYS if vtuple(rec.get(k)) is None]
-            if not miss:
-                continue
-            if not ver:
-                return {}, None, "run 行缺 %s，且找不到已安装版本（%s/.hq-install.json 或 .claude-plugin/plugin.json）" % (
-                    "、".join(miss), SKILL_DIR)
-            for k in miss:
-                rec[k] = ver
-                filled[k] = ver
-            lines[i] = json.dumps(rec, ensure_ascii=False) + "\n"
-            changed = True
-        if changed:
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.writelines(lines)
-    return filled, src, None
+            if (r if isinstance(r, str) and r else stem) == rid:
+                hits.append((i, rec))
+        if not hits:
+            continue
+        if len(hits) > 1:
+            notes.append("%s 里 run %s 有 %d 条 run 行：先合成一条完整的 run 行再补版本，没有写入" % (path, rid, len(hits)))
+            continue
+        i, rec = hits[0]
+        a, p = vtuple(rec.get("plugin_version_at_start")), vtuple(rec.get("plugin_version"))
+        todo = {}
+        if a is None and p is None:
+            todo = {"plugin_version_at_start": ver, "plugin_version": ver}
+        elif a is None:
+            if vt > p:
+                notes.append("run 行已记 plugin_version=%s，早于要补的起始版本 %s：来源不确定，不补 plugin_version_at_start"
+                             "（报告仍按 plugin_version 归组）" % (vnorm(rec["plugin_version"]), ver))
+            else:
+                todo = {"plugin_version_at_start": ver}
+        elif p is None:
+            if vt < a:
+                notes.append("run 行已记 plugin_version_at_start=%s，晚于要补的 %s：来源不确定，不补 plugin_version"
+                             % (vnorm(rec["plugin_version_at_start"]), ver))
+            else:
+                todo = {"plugin_version": ver}
+        if not todo:
+            continue
+        rec.update(todo)
+        eol = b"\r\n" if lines[i].endswith(b"\r\n") else b"\n" if lines[i].endswith(b"\n") else b""
+        lines[i] = json.dumps(rec, ensure_ascii=False).encode("utf-8") + eol
+        err = _atomic_rewrite(path, b"".join(lines), seen)
+        if err:
+            return filled, notes, "没有写入 %s：%s；原文件未改动，重跑一次" % (path, err)
+        filled.update(todo)
+    return filled, notes, None
+
+
+RUN_ID_BAD = re.compile(r"[/\\\x00-\x1f]")
+
+
+def valid_run_id(rid):
+    """A run id names its file (<run_id>.jsonl): no path separators or control characters, not "." / ".."."""
+    return bool(rid) and rid not in (".", "..") and not RUN_ID_BAD.search(rid)
+
+
+def start_run(directory, rid):
+    """--start-run RUN_ID: called when a batch starts, before any record of it exists. Appends the run's start
+    line (started_at = now, plugin_version_at_start = the installed version) to <directory>/<rid>.jsonl. This is
+    the only moment the installed version is known to be the version the run starts under, so it is the only
+    place the script takes it. Refuses a run that already has records."""
+    ver, src = installed_version()
+    path = os.path.join(directory, rid + ".jsonl")
+    res = {"run_id": rid, "ok": False, "file": path, "written": None, "version_source": src, "problems": []}
+    if not ver:
+        res["problems"].append("找不到已安装版本（%s/.hq-install.json 或 .claude-plugin/plugin.json），没有写入" % SKILL_DIR)
+        return res
+    try:
+        os.makedirs(directory, exist_ok=True)
+        runs, _ = load(collect_files([directory]))
+        if any(r.get("rid", k) == rid for k, r in runs.items()) or (os.path.exists(path) and os.path.getsize(path) > 0):
+            res["problems"].append("run %s 已有记录：起始版本只在一批开始、还没有任何记录时写，现在写就成了猜；没有写入"
+                                   "（确实知道它在哪个版本下运行，用 --check-run %s --fill-version <版本>）" % (rid, rid))
+            return res
+        rec = {"type": "run", "run_id": rid, "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+               "plugin_version_at_start": ver}
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError as e:
+        res["problems"].append("没有写入 %s：%s" % (path, e))
+        return res
+    return dict(res, ok=True, written=rec)
+
+
+def render_start_run(res):
+    L = ["# run %s 开始记录" % res["run_id"], ""]
+    if res["written"]:
+        w = res["written"]
+        L += ["- 已写入 %s：started_at=%s、plugin_version_at_start=%s（已安装版本，来源 %s）"
+              % (res["file"], w["started_at"], w["plugin_version_at_start"], res["version_source"]),
+              "- 收尾时把其余字段补进这一行，或追加一条带上这两个字段的完整 run 行；plugin_version（运行产出的版本）收尾时填"]
+    L += ["- " + x for x in res["problems"]]
+    L += ["", "结论：%s" % ("已记录" if res["ok"] else "未写入")]
+    return "\n".join(L) + "\n"
+
+
+def parse_task_ids(v):
+    """--task-ids: 'a,b,c', or '@FILE' (ids separated by commas / whitespace / newlines, '#' starts a comment;
+    a JSON array of strings also works). Raises ValueError when nothing usable is given."""
+    text = v
+    if v.startswith("@"):
+        try:
+            with open(v[1:], encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError as e:
+            raise ValueError("cannot read %s: %s" % (v[1:], e))
+        if text.lstrip().startswith("["):
+            try:
+                arr = json.loads(text)
+            except ValueError as e:
+                raise ValueError("%s is not a JSON array: %s" % (v[1:], e))
+            ids = [x.strip() for x in arr if isinstance(x, str) and x.strip()] if isinstance(arr, list) else []
+            if not ids or len(ids) != len(arr):
+                raise ValueError("%s: expected a JSON array of non-empty strings" % v[1:])
+            return ids
+        text = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+    ids = [x for x in re.split(r"[,\s]+", text) if x]
+    if not ids:
+        raise ValueError("no task ids given")
+    return ids
 
 
 def _enum_problem(where, key, v, allowed):
@@ -1985,9 +2410,44 @@ def check_run_record(run, n_tasks):
     tn = num(run.get("tasks"))
     if tn is None or tn != n_tasks:
         out.append("%s tasks=%s，实际 task 行 %d 条" % (where, json.dumps(run.get("tasks"), ensure_ascii=False), n_tasks))
-    out += ["%s %s=%s 解析不出版本号" % (where, k, json.dumps(run.get(k), ensure_ascii=False))
-            for k in RUN_VERSION_KEYS if vtuple(run.get(k)) is None]
     return out
+
+
+def version_findings(run):
+    """(problems, warnings) about the run line's version fields. Nothing is filled in here. The version in effect
+    is unknown only when neither field parses: a problem, because the run cannot be placed in any by-version
+    comparison. One parseable field places the run (run_version) and only produces a reminder."""
+    a, p = (vtuple(run.get(k)) for k in RUN_VERSION_KEYS)
+    show = lambda k: json.dumps(run.get(k), ensure_ascii=False)
+    if a is None and p is None:
+        ver, src = installed_version()
+        inst = ("当前已安装版本是 %s（来源 %s），只有本批确实在它下面运行才填它" % (ver, src) if ver else
+                "找不到已安装版本：%s/.hq-install.json 或 .claude-plugin/plugin.json" % SKILL_DIR)
+        return ["[run] 版本未知：plugin_version_at_start=%s、plugin_version=%s 都解析不出版本号。--check-run 只校验、不改文件；"
+                "确认本批是在哪个版本下运行的，再用 --check-run <run_id> --fill-version <版本> 写入（%s）；"
+                "确认不了就保持缺失，报告会把它单列为版本未知" % (show(RUN_VERSION_KEYS[0]), show(RUN_VERSION_KEYS[1]), inst)], []
+    if a is None:
+        return [], ["run 行的 plugin_version_at_start=%s 解析不出版本号，报告按 plugin_version=%s 归组；起始版本在一批开始时用 "
+                    "--start-run 记录，事后不由脚本补猜" % (show(RUN_VERSION_KEYS[0]), vnorm(run["plugin_version"]))]
+    if p is None:
+        return [], ["run 行的 plugin_version=%s 解析不出版本号：运行产出的版本收尾时填，没升插件就与 plugin_version_at_start 相同"
+                    % show(RUN_VERSION_KEYS[1])]
+    return [], []
+
+
+def quarantine_text(q):
+    """One quarantined line as a --check-run problem."""
+    fl = q.get("fields") or []
+    fs = ("、".join(fl[:6]) + (" 等 %d 个" % len(fl) if len(fl) > 6 else "")) or "-"
+    if q["kind"] == "conflict":
+        who = "[task %s] 两处记录" % q["task_id"] if q["type"] == "task" else "[%s] 两处的 %s 行" % (q["type"], q["type"])
+        return ("%s不一致：%s 第 %d 行与 %s 第 %d 行（字段 %s），保留的是后者，前者已隔离、没有计入统计；确认哪条是对的，改掉另一处"
+                % (who, q["file"], q["line"], q["kept_file"], q["kept_line"], fs))
+    if q["type"] == "task":
+        return ("[task %s] %s 第 %d 行是残缺行：缺原记录（第 %d 行）已有的字段 %s，已隔离、没有计入统计也没有拼进原记录；"
+                "要更新就写一条带全部字段的完整记录，或直接改原来那一行" % (q["task_id"], q["file"], q["line"], q["kept_line"], fs))
+    return ("[%s] %s 第 %d 行是残缺的 %s 行：缺前一条（第 %d 行）已有的字段 %s，已隔离；同一条记录只留一行完整的，把两行合成一行"
+            % (q["type"], q["file"], q["line"], q["type"], q["kept_line"], fs))
 
 
 def corrupt_in(files, rid):
@@ -2013,38 +2473,68 @@ def corrupt_in(files, rid):
     return bad
 
 
-def check_run(files, rid):
-    filled, src, err = fill_run_version(files, rid)
+def check_run(files, rid, fill_version=None, task_ids=None, project=None):
+    """Validate the records of one run. Read-only: no file is written unless fill_version is given (the explicit
+    --fill-version). task_ids: an independent list of the task ids the run should have (--task-ids); without it
+    only the self-declared count on the run line can be compared. project: picks the run when the run_id is
+    used by several projects."""
+    filled, notes, err = fill_run_version(files, rid, fill_version) if fill_version else ({}, [], None)
     runs, _ = load(files)
-    r = runs.get(rid)
-    problems = [err] if err else []
-    if r is None or (r["run"] is None and not r["tasks"]):
+    cands = [r for k, r in runs.items() if r.get("rid", k) == rid and (r["run"] is not None or r["tasks"])]
+    if project is not None:
+        cands = [r for r in cands if run_project(r) == project]
+    problems, warnings = ([err] if err else []), list(notes)
+    res = {"run_id": rid, "ok": False, "tasks": 0, "filled": filled, "version_source": "--fill-version" if filled else None,
+           "problems": problems, "warnings": warnings, "records": None, "quarantined": 0}
+    if not cands:
         problems.append("没有找到 run %s 的记录" % rid)
-        return {"run_id": rid, "ok": False, "tasks": 0, "filled": filled, "version_source": src,
-                "problems": problems, "warnings": []}
+        return res
+    if len(cands) > 1:
+        problems.append("run_id %s 在多个项目的记录里重名（%s）：加 --project <项目名> 指定要检查哪一个"
+                        % (rid, "、".join(run_project(r) or "项目未知" for r in cands)))
+        return res
+    r = cands[0]
     bad = corrupt_in(files, rid)
     if bad:
         problems.append("损坏行 %d 条（不是合法 JSON 或不是对象）" % bad)
+    problems += [quarantine_text(q) for q in r.get("quarantine") or []]
     if r["run"] is None:
         problems.append("[run] 缺 run 行（每批收尾必须追加一行 type:\"run\"）")
     else:
-        problems += [x for x in check_run_record(r["run"], len(r["tasks"])) if not (err and "解析不出版本号" in x)]
+        problems += check_run_record(r["run"], len(r["tasks"]))
+        vp, vw = version_findings(r["run"])
+        problems += vp
+        warnings += vw
+    rc = record_check(r["run"], r["tasks"], task_ids)
+    if task_ids is None:
+        if rc["basis"] == "count":
+            warnings.append("没有提供任务清单（--task-ids），只按条数核对：run 行的 tasks 是自报数，把它改成实有行数也能对上")
+    else:
+        if rc["missing_ids"]:
+            problems.append("[run] 任务清单里有 %d 条没有 task 记录：%s" % (rc["missing"], "、".join(rc["missing_ids"])))
+        if rc["extra_ids"]:
+            problems.append("[run] 有 %d 条 task 记录不在任务清单里：%s" % (rc["extra"], "、".join(rc["extra_ids"])))
+        if rc["unknown"]:
+            problems.append("[run] %d 条 task 行没有 task_id，无法与任务清单核对" % rc["unknown"])
     for t in r["tasks"]:
         problems += check_task(t)
     cov = coverage(r["tasks"])["fields"]
-    warnings = ["关键字段 %s 覆盖率 %s（< 50%%，报告会写“数据不足”）" % (k, f(cov[k]["rate"], "p"))
-                for k in KEY_FIELDS if cov[k]["sparse"]]
-    return {"run_id": rid, "ok": not problems, "tasks": len(r["tasks"]), "filled": filled, "version_source": src,
-            "problems": problems, "warnings": warnings}
+    warnings += ["关键字段 %s 覆盖率 %s（< 50%%，报告会写“数据不足”）" % (k, f(cov[k]["rate"], "p"))
+                 for k in KEY_FIELDS if cov[k]["sparse"]]
+    return dict(res, ok=not problems, tasks=len(r["tasks"]), records=rc, quarantined=len(r.get("quarantine") or []))
 
 
 def render_check_run(res):
     L = ["# run %s 记录检查" % res["run_id"], ""]
     if res["filled"]:
-        L.append("- 已写入 %s（来源 %s）" % ("、".join("%s=%s" % kv for kv in sorted(res["filled"].items())),
-                                        res["version_source"]))
+        L.append("- 已写入 %s（--fill-version 显式指定）" % "、".join("%s=%s" % kv for kv in sorted(res["filled"].items())))
     L.append("- task 行 %d 条；问题 %d 条" % (res["tasks"], len(res["problems"])))
     L += ["  - " + x for x in res["problems"]]
+    rc = res.get("records")
+    if rc:
+        basis = {"ids": "按任务清单", "count": "按 run 行的 tasks（自报数）"}.get(rc["basis"], "run 行没写 tasks，无从核对")
+        L.append("- 记录核对（%s）：应有 %s 条，已记录 %d 条，缺 %s、多 %s、无法核对 %d"
+                 % (basis, f(rc["declared"], "d"), rc["recorded"], f(rc["missing"], "d"), f(rc["extra"], "d"), rc["unknown"]))
     L += ["- 提醒：" + x for x in res["warnings"]]
     L += ["", "结论：%s" % ("通过" if res["ok"] else "不通过（改正上面的问题后重跑）")]
     return "\n".join(L) + "\n"
@@ -2063,17 +2553,46 @@ def main(argv=None):
     ap.add_argument("--before-version", metavar="V", help="only runs whose version in effect < V")
     ap.add_argument("--check-changelog", metavar="CHANGELOG", help="evaluate `验收判定` lines of 待验证 entries")
     ap.add_argument("--check-run", metavar="RUN_ID",
-                    help="validate one run's records (exit 1 on problems) and fill in its plugin_version")
+                    help="validate one run's records (exit 1 on problems); read-only unless --fill-version is given")
+    ap.add_argument("--task-ids", metavar="IDS",
+                    help="with --check-run: the task ids the run should have, from the ledger or dispatch plan "
+                         "(comma separated, or @FILE), compared with the recorded lines by id")
+    ap.add_argument("--fill-version", metavar="V",
+                    help="with --check-run: write V into the run line's missing plugin_version / "
+                         "plugin_version_at_start (explicit, atomic; never overwrites a recorded version)")
+    ap.add_argument("--start-run", metavar="RUN_ID",
+                    help="when a batch starts: record started_at and the installed plugin version as "
+                         "plugin_version_at_start in <dir>/<RUN_ID>.jsonl (refused once the run has records)")
     a = ap.parse_args(argv)
     if a.raw and not a.export_anon:
         ap.error("--raw requires --export-anon")
-    for opt, v in (("--since-version", a.since_version), ("--before-version", a.before_version)):
+    for opt, v in (("--since-version", a.since_version), ("--before-version", a.before_version),
+                   ("--fill-version", a.fill_version)):
         if v is not None and vtuple(v) is None:
             ap.error("%s: cannot parse version %r (expected X.Y.Z)" % (opt, v))
+    for opt, v in (("--fill-version", a.fill_version), ("--task-ids", a.task_ids)):
+        if v is not None and not a.check_run:
+            ap.error("%s requires --check-run" % opt)
     if not a.paths:
         ap.error("paths are required")
+    if a.start_run is not None:
+        if a.check_run or a.check_changelog or a.export_anon:
+            ap.error("--start-run cannot be combined with --check-run / --check-changelog / --export-anon")
+        if len(a.paths) != 1 or os.path.isfile(a.paths[0]):
+            ap.error("--start-run takes exactly one directory (the runs directory, e.g. .hq/runs)")
+        if not valid_run_id(a.start_run):
+            ap.error("--start-run: run id %r cannot be used as a file name" % a.start_run)
+        res = start_run(a.paths[0], a.start_run)
+        sys.stdout.write(json.dumps(res, ensure_ascii=False, indent=2) + "\n" if a.format == "json" else render_start_run(res))
+        return 0 if res["ok"] else 1
     if a.check_run:
-        res = check_run(collect_files(a.paths), a.check_run)
+        ids = None
+        if a.task_ids is not None:
+            try:
+                ids = parse_task_ids(a.task_ids)
+            except ValueError as e:
+                ap.error("--task-ids: %s" % e)
+        res = check_run(collect_files(a.paths), a.check_run, a.fill_version, ids, a.project)
         sys.stdout.write(json.dumps(res, ensure_ascii=False, indent=2) + "\n" if a.format == "json" else render_check_run(res))
         return 0 if res["ok"] else 1
     runs, corrupt = load(collect_files(a.paths))

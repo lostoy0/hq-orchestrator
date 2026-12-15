@@ -5,7 +5,9 @@
   doc-check.py research <report.md>    competitor research written by /hq-research
   doc-check.py arch <architecture.md> [--detailed <detailed-design.md>] [--prd <prd.md>]
                                        architecture written by /hq-arch (ADRs read from adr/ next to it)
-  doc-check.py launch <checklist.md>   launch readiness checklist written by /hq-launch
+  doc-check.py launch <checklist.md> [--backlog <backlog.json>] [--prd <prd.md>]
+                                       launch readiness checklist written by /hq-launch; with --backlog / --prd the
+                                       rows about planned tasks and P0 requirements are checked against them
 
 Exit codes: 0 no errors (warnings allowed), 1 errors found, 2 bad arguments / unreadable file.
 Formats: skills/hq-prd/template.md, skills/hq-research/template.md, skills/hq-arch/template-*.md, skills/hq-launch/template-checklist.md
@@ -380,14 +382,14 @@ def flow_stats(block):
     return nodes, edges, labeled
 
 
-def prd_requirements(text):
-    """{id: priority} for F-/NFR- headings of a /hq-prd document."""
+def prd_requirements(text, live_only=False):
+    """{id: priority} for F-/NFR- headings of a /hq-prd document; live_only leaves out headings marked 已废弃."""
     _, body, _ = split_frontmatter(text.replace("\r\n", "\n"))
     body = COMMENT_RE.sub("", body)
     out = {}
     for lv, t, st, end in headings(body):
         m = re.match(r"^((?:F|NFR)-\d{3,})\b", t)
-        if lv == 3 and m:
+        if lv == 3 and m and not (live_only and re.search(r"已废弃|已作废|deprecated", t, re.I)):
             out[m.group(1)] = (fields(body[st:end]).get("优先级") or [""])[0]
     return out
 
@@ -548,17 +550,96 @@ LAUNCH_RESULTS = ("通过", "不通过", "不适用", "待人工确认")
 LAUNCH_VERDICTS = ["可以上线", "有条件上线", "暂不上线"]  # optimistic -> pessimistic
 SEVERITIES = ("blocker", "major", "minor")
 LAUNCH_SECTIONS = ["结论", "阻塞问题", "需要你确认", "检查结果", "起草的材料", "假设与待确认"]
+# 否决项（skills/hq-launch/SKILL.md 第 3 节）：结论不跟着填表人自报的严重程度和结果走。
+# 编号 -> (否决理由, 适用条件)；适用条件 None = 总是适用，"paid" = 本版本收费（元数据 paid: yes）时适用。
+# “不通过”一律按 blocker 算，“待人工确认”按 blocker 算（最多有条件上线），适用时不能写“不适用”。
+LAUNCH_VETO = {"L-02": ("P0 需求没做完", None), "L-42": ("收费流程不通", "paid")}
+# 法律文本只有草稿、未经专业人士审核时记“待人工确认 + blocker”（同一节）：这几项的“待人工确认”按 blocker 算
+LAUNCH_LEGAL = {"L-18": None, "L-19": None, "L-43": "paid"}
+# 证据里出现这些说法、结果却不是“不通过”的行，列进 recheck_first 让抽查先看
+CONTRA_RE = re.compile(r"未实现|未接入|未完成|未上线|未开启|未配置|未做|没做|没实现|没接入|没完成|没开启|待补|待实现|待接入|TODO", re.I)
 
 
-def check_launch(text):
+def _lnum(lid):
+    return int(lid[2:])
+
+
+def _brief(pairs, n=5):
+    return "、".join("%s %s" % x for x in pairs[:n]) + ("…" if len(pairs) > n else "")
+
+
+def launch_backlog_facts(backlog, release, prd_p0=()):
+    """What a hq-backlog/1 document says about the release under check:
+    tasks (not dropped) of the release, the unfinished ones, the ones on hold, and every P0 requirement that is
+    not finished: not scheduled at all, or scheduled in this release or an earlier one without `implemented`
+    evidence and with no task, or with a task of this or an earlier release that is not done.
+    prd_p0: ids the requirements doc marks P0 (they count as P0 whatever the backlog says; the ones missing from
+    the backlog are returned as untracked). Returns {"error": message} when the backlog cannot be used."""
+    if not isinstance(backlog, dict) or not all(isinstance(backlog.get(k), list) for k in ("requirements", "releases", "tasks")):
+        return {"error": "清单不是 hq-backlog/1 的格式（要有 requirements、releases、tasks）"}
+    order = {}
+    for i, r in enumerate(backlog["releases"]):
+        if isinstance(r, dict) and isinstance(r.get("id"), str):
+            order.setdefault(r["id"], i)
+    if release not in order:
+        return {"error": "元数据 release %s 不在清单的版本里（%s）" % (release, "、".join(order) or "清单没有版本")}
+    cur = order[release]
+    rel_of = lambda x: order.get(x.get("release"), 1 << 30) if isinstance(x.get("release"), str) else 1 << 30
+    tasks = [t for t in backlog["tasks"] if isinstance(t, dict) and isinstance(t.get("id"), str) and t.get("status") != "dropped"]
+    mine = [t for t in tasks if t.get("release") == release]
+    reqs = {}
+    for q in backlog["requirements"]:
+        if isinstance(q, dict) and isinstance(q.get("id"), str):
+            reqs.setdefault(q["id"], q)
+    p0_open = []
+    for qid, q in reqs.items():
+        if not (q.get("priority") == "P0" or qid in prd_p0):
+            continue
+        if isinstance(q.get("implemented"), str) and q["implemented"].strip():
+            continue  # already implemented; backlog-check.py judges the evidence
+        if q.get("release") is None:  # a P0 nobody scheduled is not done, whichever release is being launched
+            p0_open.append((qid, "没有排版本"))
+            continue
+        if rel_of(q) > cur:  # scheduled for a later release: outside the scope of this launch
+            continue
+        cover = [t for t in tasks if isinstance(t.get("requirements"), list) and qid in t["requirements"] and rel_of(t) <= cur]
+        pending = [(t["id"], t.get("status")) for t in cover if t.get("status") != "done"]
+        if not cover:
+            p0_open.append((qid, "没有任务"))
+        elif pending:
+            p0_open.append((qid, _brief(pending)))
+    return {"tasks": len(mine), "open": [(t["id"], t.get("status")) for t in mine if t.get("status") not in ("done", "hold")],
+            "held": [t["id"] for t in mine if t.get("status") == "hold"], "p0_open": p0_open,
+            "untracked": sorted(x for x in prd_p0 if x not in reqs),
+            "later": {qid for qid, q in reqs.items() if rel_of(q) > cur}}
+
+
+def prd_payment(prd_text):
+    """(是否包含, [需求编号]) from the 支付与退款 row of the requirements doc's 上线必需项核对; (None, []) without the row."""
+    _, body, _ = split_frontmatter(prd_text)
+    body = COMMENT_RE.sub("", body)
+    for r in table_rows(section(body, headings(body), "上线必需项") or ""):
+        if r and r[0] == "支付与退款":
+            return (r[1] if len(r) > 1 else "").startswith("包含"), re.findall(r"\b(?:F|NFR)-\d{3,}\b", " ".join(r[1:]))
+    return None, []
+
+
+def check_launch(text, backlog=None, prd=None):
     errs, warns = [], []
     E = lambda w, m: errs.append("%s: %s" % (w, m))
     W = lambda w, m: warns.append("%s: %s" % (w, m))
     meta, body, has_fm = split_frontmatter(text)
     body = COMMENT_RE.sub("", body)
     check_common(meta, has_fm, "launch", E, W)
-    if not meta.get("release"):
+    release = meta.get("release")
+    if not release:
         E("元数据", "缺 release（检查的是哪个版本）")
+    # scope decided by the recon step (c1): it says which veto items apply to this release
+    paid = meta.get("paid")
+    if paid not in ("yes", "no"):
+        E("元数据", "paid 必须是 yes 或 no（本版本是否收费，取 c1 侦察的结论；它决定收费流程这类否决项是否适用）")
+        paid = None  # not declared: the paid veto items are treated as applicable
+    applies = lambda cond: cond is None or paid != "no"
     hs = headings(body)
     for k in LAUNCH_SECTIONS:
         if section(body, hs, k) is None:
@@ -574,24 +655,88 @@ def check_launch(text):
         if "L-%02d" % i not in rows:
             E("检查结果", "缺少标准项 L-%02d（不要删行，不适用就写“不适用”和原因）" % i)
     counts = {k: 0 for k in LAUNCH_RESULTS}
-    blockers, majors, confirm = [], [], []
-    for lid, (_, item, res, sev, ev, nxt) in sorted(rows.items(), key=lambda kv: int(kv[0][2:])):
+    blockers, majors, confirm, recheck = set(), set(), [], set()
+    for lid, (_, item, res, sev, ev, nxt) in sorted(rows.items(), key=lambda kv: _lnum(kv[0])):
         if res not in LAUNCH_RESULTS:
             E(lid, "结果必须是 %s 之一" % "/".join(LAUNCH_RESULTS)); continue
         counts[res] += 1
+        veto = LAUNCH_VETO.get(lid)
+        veto = veto if veto and applies(veto[1]) else None
+        if (lid in LAUNCH_VETO and res in ("不适用", "待人工确认")) or (res == "不通过" and sev == "minor") \
+                or (res != "不通过" and CONTRA_RE.search(ev)):
+            recheck.add(lid)
         if res in ("通过", "不适用") and blank(ev):
             E(lid, "“%s”要在证据栏写%s" % (res, "怎么确认的" if res == "通过" else "原因"))
+        if res == "不适用" and veto:
+            E(lid, "否决项（%s）在本版本适用，不能写“不适用”；没做完写“不通过”，没核实写“待人工确认”" % veto[0])
+            majors.add(lid)  # a veto item nobody verified: at most 有条件上线
         if res in ("不通过", "待人工确认"):
-            if sev not in SEVERITIES:
+            floor = "否决项（%s）" % veto[0] if veto else \
+                "法律文本" if res == "待人工确认" and lid in LAUNCH_LEGAL and applies(LAUNCH_LEGAL[lid]) else None
+            if floor:
+                if sev != "blocker":
+                    E(lid, "%s“%s”的严重程度只能是 blocker，%s；不能靠降低严重程度放行" % (
+                        floor, res, "现在是 %s" % sev if sev else "现在没写"))
+                sev = "blocker"
+            elif sev not in SEVERITIES:
                 E(lid, "“%s”要写严重程度（blocker/major/minor）" % res)
             if blank(nxt):
                 E(lid, "“%s”要写下一步" % res)
             if res == "不通过" and sev == "blocker":
-                blockers.append(lid)
+                blockers.add(lid)
             elif (res == "不通过" and sev == "major") or (res == "待人工确认" and sev == "blocker"):
-                majors.append(lid)
+                majors.add(lid)
             if res == "待人工确认":
                 confirm.append(lid)
+
+    # cross-checks against the requirements doc and the backlog; what was not checked is said, not implied
+    prd_p0, prd_checked, backlog_checked = set(), False, False
+    if prd is None:
+        W("对照", "没有给 --prd，P0 范围和是否收费没有对照需求文档")
+    else:
+        pr = prd_requirements(prd, live_only=True)
+        if pr:
+            prd_checked, prd_p0 = True, {k for k, v in pr.items() if v == "P0"}
+        else:
+            W("对照", "需求文档里没有识别出 hq 格式的需求（三级标题“### F-001 名称”），P0 范围没有对照")
+    facts = None
+    if backlog is None:
+        W("对照", "没有给 --backlog，L-01、L-02 没有对照计划清单；项目没有清单时在“假设与待确认”写明")
+    elif release:
+        facts = launch_backlog_facts(backlog, release, prd_p0)
+        if "error" in facts:
+            E("对照", facts["error"])
+            facts = None
+        else:
+            backlog_checked = True
+    claim = lambda lid: rows[lid][2] if lid in rows else None
+    if facts:
+        c1, c2 = claim("L-01"), claim("L-02")
+        if facts["open"] and c1 in ("通过", "不适用"):
+            E("L-01", "写的是“%s”，但清单里 %s 还有 %d 个任务没完成（%s）" % (c1, release, len(facts["open"]), _brief(facts["open"])))
+        elif facts["tasks"] and c1 == "不适用":
+            E("L-01", "写的是“不适用”，但清单里 %s 有 %d 个任务" % (release, facts["tasks"]))
+        if facts["held"]:
+            W("L-01", "清单里 %s 有 %d 个暂缓（hold）的任务（%s），确认它们不在这次上线的范围内" % (
+                release, len(facts["held"]), "、".join(facts["held"][:5])))
+        if facts["p0_open"]:  # the backlog says a P0 is not finished: that is a failed veto item whatever the row says
+            if c2 in LAUNCH_RESULTS and c2 != "不通过":
+                E("L-02", "写的是“%s”，但清单里 %s 及以前的 P0 需求没做完：%s" % (
+                    c2, release, "；".join("%s（%s）" % x for x in facts["p0_open"][:5]) + ("…" if len(facts["p0_open"]) > 5 else "")))
+            blockers.add("L-02")
+        if facts["untracked"]:  # P0 in the requirements doc that the backlog does not track: nothing shows it is done
+            if c2 in ("通过", "不适用"):
+                E("L-02", "写的是“%s”，但需求文档里的 P0 需求不在清单里：%s；补进清单（已有实现的写 implemented 证据）后再判断" % (
+                    c2, "、".join(facts["untracked"])))
+            majors.add("L-02")
+    if prd is not None and paid == "no":
+        included, ids = prd_payment(prd)
+        if included and not (facts and ids and all(x in facts["later"] for x in ids)):
+            E("元数据", "paid: no，但需求文档“上线必需项核对”里“支付与退款”是“包含”（%s）%s；这一版确实不收费时，"
+              "把对应需求排到后面的版本并带上 --backlog，或把需求文档这一行改成“不做：原因”" % (
+                  "、".join(ids) or "没写需求编号", "" if facts else "，又没有清单能确认对应需求不在本版本"))
+
+    blockers, majors = sorted(blockers, key=_lnum), sorted(majors - blockers, key=_lnum)
     expect = "暂不上线" if blockers else "有条件上线" if majors else "可以上线"
     m = re.search(r"结论[：:]\s*(\S+)", section(body, hs, "结论") or "")
     got = m.group(1) if m else None
@@ -606,7 +751,9 @@ def check_launch(text):
             E(name, "没有列出 %s" % "、".join(miss))
     if counts["通过"] and counts["通过"] == len(rows):
         W("检查结果", "全部是“通过”，确认没有不适用或需要人工确认的项")
-    summary = dict(counts, verdict=got, expected_verdict=expect, blockers=blockers, to_confirm=len(confirm))
+    summary = dict(counts, verdict=got, expected_verdict=expect, blockers=blockers, to_confirm=len(confirm),
+                   paid=paid, backlog_checked=backlog_checked, prd_checked=prd_checked,
+                   recheck_first=sorted(recheck, key=_lnum))
     return errs, warns, summary
 
 
@@ -617,12 +764,14 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Mechanical checks for /hq-prd, /hq-research, /hq-arch and /hq-launch documents (read-only)")
     ap.add_argument("kind", choices=["prd", "research", "arch", "launch"])
     ap.add_argument("file")
-    ap.add_argument("--prd", metavar="FILE", help="arch: requirements doc to check the mapping against")
+    ap.add_argument("--prd", metavar="FILE", help="arch: requirements doc to check the mapping against; "
+                    "launch: requirements doc to check the P0 requirements and the paid scope against")
+    ap.add_argument("--backlog", metavar="FILE", help="launch: backlog.json to check L-01 / L-02 against")
     ap.add_argument("--detailed", metavar="FILE", help="arch: detailed design doc to check alongside")
     ap.add_argument("--format", choices=["md", "json"], default="md")
     a = ap.parse_args(argv)
     texts = {}
-    for k, p in (("file", a.file), ("prd", a.prd), ("detailed", a.detailed)):
+    for k, p in (("file", a.file), ("prd", a.prd), ("detailed", a.detailed), ("backlog", a.backlog)):
         if p is None:
             continue
         try:
@@ -631,10 +780,21 @@ def main(argv=None):
         except OSError as e:
             print("错误: 读不了 %s: %s" % (p, e), file=sys.stderr)
             return 2
+    backlog = None
+    if "backlog" in texts:
+        try:
+            backlog = json.loads(texts["backlog"])
+        except ValueError as e:
+            print("错误: %s 不是 JSON: %s" % (a.backlog, e), file=sys.stderr)
+            return 2
+        if backlog is None:  # a file holding `null` was still given: report its format, do not treat it as absent
+            backlog = {}
     if a.kind == "arch":
         errs, warns, summary = check_arch(texts["file"], a.file, texts.get("detailed"), texts.get("prd"))
+    elif a.kind == "launch":
+        errs, warns, summary = check_launch(texts["file"], backlog, texts.get("prd"))
     else:
-        errs, warns, summary = {"prd": check_prd, "research": check_research, "launch": check_launch}[a.kind](texts["file"])
+        errs, warns, summary = {"prd": check_prd, "research": check_research}[a.kind](texts["file"])
     if a.format == "json":
         print(json.dumps({"errors": errs, "warnings": warns, "summary": summary}, ensure_ascii=False, indent=2))
     else:

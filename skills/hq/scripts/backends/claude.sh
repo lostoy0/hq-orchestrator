@@ -9,8 +9,16 @@ be_argv() {
   esac
   STDIN_SRC=brief
 }
+# 实际隔离能力（cli-worker 启动前核对）：claude 靠权限模式限制，不是 OS 沙箱
+be_isolation() {
+  case $SANDBOX in
+    read-only) echo "read-only --permission-mode plan：不改文件（CLI 权限模式，不是 OS 沙箱）";;
+    workspace-write) echo "workspace-write --permission-mode acceptEdits：只自动批准工作区内的文件编辑，其余要批准的操作在无界面模式下被拒（CLI 权限模式，不是 OS 沙箱；用户设置里放行的命令不受限）";;
+    *) echo "danger-full-access --dangerously-skip-permissions：关闭全部权限检查";;
+  esac
+}
 be_usage() {
-  python3 - "$1" <<'PY'
+  python3 -I - "$1" <<'PY'
 import sys,json
 def n(x): return x if isinstance(x,(int,float)) and not isinstance(x,bool) else None
 tokens=None; cost=None; source=None

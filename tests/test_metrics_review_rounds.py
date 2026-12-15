@@ -123,12 +123,20 @@ class ReviewRoundsTest(Base):
 
 
 class CheckRunTest(Base):
-    def test_clean_run_passes_and_fills_plugin_version(self):
+    def test_clean_run_passes_and_version_is_written_only_on_request(self):
+        # was test_clean_run_passes_and_fills_plugin_version: --check-run used to write the installed version by
+        # itself, which re-labelled old runs as the current version (cross review 2026-12-15, C1)
         r = run(tasks=2)
         del r["plugin_version_at_start"]
         r["plugin_version"] = "unknown"
         p = self.write([task(1, review_rounds=1, severity_by_round="L1"), task(2), r], "r.jsonl")
-        out = self.cli(self.tmp, "--check-run", "r").stdout
+        with open(p, "rb") as fh:
+            before = fh.read()
+        out = self.cli(self.tmp, "--check-run", "r", rc=1).stdout  # read-only: reported, not filled
+        self.assertIn("版本未知", out)
+        with open(p, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+        out = self.cli(self.tmp, "--check-run", "r", "--fill-version", PLUGIN_VERSION).stdout
         self.assertIn("结论：通过", out)
         self.assertIn("plugin_version=%s" % PLUGIN_VERSION, out)
         with open(p, encoding="utf-8") as fh:
@@ -170,10 +178,15 @@ class CheckRunTest(Base):
         self.write([task(1), r], "r.jsonl")
         out = self.cli(os.path.join(self.tmp, "r.jsonl"), "--check-run", "r", script=os.path.join(bare, "metrics.py"), rc=1).stdout
         self.assertIn("找不到已安装版本", out)
-        # an install.sh copy carries .hq-install.json next to SKILL.md
+        # an install.sh copy carries .hq-install.json next to SKILL.md: the check names that version but, being
+        # read-only, still does not write it (it used to); writing takes the explicit --fill-version
         with open(os.path.join(self.tmp, "bare", "skills", "hq", ".hq-install.json"), "w", encoding="utf-8") as fh:
             json.dump({"name": "hq", "version": "0.30.1"}, fh)
-        out = self.cli(os.path.join(self.tmp, "r.jsonl"), "--check-run", "r", script=os.path.join(bare, "metrics.py")).stdout
+        out = self.cli(os.path.join(self.tmp, "r.jsonl"), "--check-run", "r", script=os.path.join(bare, "metrics.py"), rc=1).stdout
+        self.assertIn("当前已安装版本是 0.30.1", out)
+        self.assertNotIn("已写入", out)
+        out = self.cli(os.path.join(self.tmp, "r.jsonl"), "--check-run", "r", "--fill-version", "0.30.1",
+                       script=os.path.join(bare, "metrics.py")).stdout
         self.assertIn("plugin_version=0.30.1", out)
 
 

@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
 # 把 .hq/runs/*.jsonl（运行记录）保存进项目仓库，让云端容器回收后数据不丢；复盘时再取回来。
 # 用法:
-#   runs-persist.sh save branch [--dir .hq/runs] [--branch hq/runs] [--remote origin]
+#   runs-persist.sh save branch [--dir .hq/runs] [--branch hq/runs] [--remote origin] [--no-push]
 #       写进专用分支（默认 hq/runs，文件放在 runs/ 下，只追加、不合并），并推送。不碰工作区和当前分支。
-#   runs-persist.sh save commit [--dir .hq/runs]
+#   runs-persist.sh save commit [--dir .hq/runs] [--no-push]
 #       提交到当前分支（git add -f，只提交运行记录文件），不推送，跟本批改动一起推。
 #   runs-persist.sh fetch [--dir .hq/runs-archive] [--branch hq/runs] [--remote origin]
 #       把专用分支上的记录取到本地目录，供 metrics.py / hq-retro 读取。
+# 禁推：带 --no-push，或环境变量 HQ_NO_PUSH 非空且不是 0/false/no。save 只写本地（branch 模式只更新本地
+#   分支），不向远程写任何东西，输出 pushed=no，退出码 0。用户说了不推送（如 /hq --stop --no-push）时必须禁推。
 # 输出一行结果（SAVED / NOCHANGE / PUSH_FAILED / FETCHED），退出码:
-#   0 成功或无变化; 1 不在 git 仓库等错误; 2 参数非法; 3 推送失败（本地 ref 已更新，可改用 commit 模式）;
+#   0 成功或无变化; 1 不在 git 仓库等错误; 2 参数非法;
+#   3 推送失败：记录已写进本地分支（saved_local=yes），可稍后重试；保存方式不变，
+#     不要因此改 PLAYBOOK 的 runs_persist，要改先问用户;
 #   4 没有可保存的记录 / 远程和本地都没有该分支。
 # 只依赖 bash、coreutils、git。
 set -u
 
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,/^# 只依赖/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 die() { echo "runs-persist: $*" >&2; exit 1; }
 
 [ $# -ge 1 ] || usage
@@ -26,8 +30,10 @@ if [ "$CMD" = save ]; then
 elif [ "$CMD" != fetch ]; then
   usage
 fi
-DIR=""; BRANCH=hq/runs; REMOTE=origin
+DIR=""; BRANCH=hq/runs; REMOTE=origin; NO_PUSH=0
+case ${HQ_NO_PUSH:-} in ""|0|false|no) ;; *) NO_PUSH=1;; esac
 while [ $# -gt 0 ]; do
+  if [ "$1" = --no-push ] && [ "$CMD" = save ]; then NO_PUSH=1; shift; continue; fi
   [ $# -ge 2 ] || usage
   case $1 in
     --dir) DIR=$2;; --branch) BRANCH=$2;; --remote) REMOTE=$2;;
@@ -99,7 +105,10 @@ save_branch() {
       echo "NOCHANGE branch=$BRANCH"; return 0
     fi
     git update-ref "refs/heads/$BRANCH" "$commit"
-    if ! has_remote; then echo "PUSH_FAILED branch=$BRANCH commit=$commit reason=no-remote:$REMOTE"; exit 3; fi
+    if [ "$NO_PUSH" = 1 ]; then   # 禁推：只更新本地分支，远程零写入
+      echo "SAVED branch=$BRANCH commit=$commit files=$(list_files | wc -l | tr -d ' ') pushed=no reason=no-push"; return 0
+    fi
+    if ! has_remote; then push_failed "no-remote:$REMOTE"; fi
     if git push -q "$REMOTE" "refs/heads/$BRANCH:refs/heads/$BRANCH" 2>/dev/null; then
       git update-ref "$RREF" "$commit"
       echo "SAVED branch=$BRANCH commit=$commit files=$(list_files | wc -l | tr -d ' ') pushed=yes"; return 0
@@ -109,7 +118,13 @@ save_branch() {
     fetch_remote || break
     [ "$(git rev-parse "$RREF")" = "$before" ] && break
   done
-  echo "PUSH_FAILED branch=$BRANCH commit=$commit reason=push-rejected"
+  push_failed push-rejected
+}
+
+# 推送失败：记录已在本地分支上；保存方式由用户决定，脚本和调用方都不自动改
+push_failed() {
+  echo "PUSH_FAILED branch=$BRANCH commit=$commit reason=$1 saved_local=yes"
+  echo "runs-persist: 推送失败，运行记录已保存在本地分支 ${BRANCH}（${commit}），可稍后重试 save branch；保存方式不变，不要因此改 PLAYBOOK 的 runs_persist，要改或本批改用 save commit 先问用户" >&2
   exit 3
 }
 
@@ -120,7 +135,7 @@ save_commit() {
   if git diff --cached --quiet -- "${files[@]}"; then echo "NOCHANGE mode=commit"; return 0; fi
   ensure_identity
   git commit -q -m "hq runs: 保存 ${#files[@]} 个运行记录文件" --only -- "${files[@]}" || die "git commit 失败"
-  echo "SAVED mode=commit commit=$(git rev-parse HEAD) files=${#files[@]} pushed=no"
+  echo "SAVED mode=commit commit=$(git rev-parse HEAD) files=${#files[@]} pushed=no$([ "$NO_PUSH" = 1 ] && echo ' reason=no-push')"
 }
 
 if [ "$CMD" = save ]; then

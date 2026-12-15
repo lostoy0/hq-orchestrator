@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 import re
@@ -533,10 +534,13 @@ class ArchCheckTest(unittest.TestCase):
 LAUNCH_TPL = os.path.join(ROOT, "skills", "hq-launch", "template-checklist.md")
 
 
-def launch_doc(results=None, verdict="可以上线", blockers="", confirm=""):
-    """Fill the template: every row 通过 with evidence unless results overrides (id -> (结果, 严重程度, 证据, 下一步))."""
+def launch_doc(results=None, verdict="可以上线", blockers="", confirm="", paid="yes", release="R1"):
+    """Fill the template: every row 通过 with evidence unless results overrides (id -> (结果, 严重程度, 证据, 下一步)).
+    paid / release set the scope in the front matter (paid=None drops the line)."""
     results = results or {}
     t = read(LAUNCH_TPL).replace("updated: YYYY-MM-DD", "updated: 2026-11-26")
+    t = re.sub(r"(?m)^paid:[^\n]*\n", "paid: %s\n" % paid if paid is not None else "", t)
+    t = re.sub(r"(?m)^release:[^\n]*\n", "release: %s\n" % release, t)
     t = t.replace("结论：暂不上线", "结论：" + verdict)
     t = t.replace("## 2. 阻塞问题\n", "## 2. 阻塞问题\n" + blockers + "\n").replace("## 3. 需要你确认\n", "## 3. 需要你确认\n" + confirm + "\n")
     out = []
@@ -549,9 +553,41 @@ def launch_doc(results=None, verdict="可以上线", blockers="", confirm=""):
     return "\n".join(out) + "\n"
 
 
+# 上线检查对照用的计划清单：R1 有两个任务实现 P0 需求 F-001，R2 一个任务实现 F-002
+LAUNCH_BACKLOG = {
+    "schema": "hq-backlog/1", "project": "demo", "updated": "2026-11-26", "based_on": {},
+    "requirements": [{"id": "F-001", "title": "login", "priority": "P0", "release": "R1"},
+                     {"id": "F-002", "title": "entry", "priority": "P1", "release": "R2"}],
+    "releases": [{"id": "R1", "name": "MVP", "goal": "g", "exit_criteria": ["x"]},
+                 {"id": "R2", "name": "v1.1", "goal": "g", "exit_criteria": ["x"]}],
+    "tasks": [{"id": "B-001", "release": "R1", "requirements": ["F-001"], "status": "todo"},
+              {"id": "B-002", "release": "R1", "requirements": ["F-001"], "status": "todo"},
+              {"id": "B-003", "release": "R2", "requirements": ["F-002"], "status": "todo"}],
+}
+
+
+def veto_rows(res, sev):
+    """CX-01 的两项事实：P0 支付功能没做完（L-02）、支付没接入（L-42），只换结果和严重程度的填法。"""
+    return {"L-02": (res, sev, "P0 支付功能未实现", "补接支付"), "L-42": (res, sev, "本版支付未接入", "补接支付")}
+
+
 class LaunchCheckTest(unittest.TestCase):
-    def run_launch(self, text):
-        return run("launch", text)
+    def run_launch(self, text, backlog=None, prd=None):
+        """backlog: dict (written as JSON) or str (written as is); prd: text."""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "checklist.md")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            args = [sys.executable, SCRIPT, "launch", p, "--format", "json"]
+            for flag, name, content in (("--backlog", "backlog.json", backlog), ("--prd", "prd.md", prd)):
+                if content is None:
+                    continue
+                q = os.path.join(d, name)
+                with open(q, "w", encoding="utf-8") as fh:
+                    fh.write(content if isinstance(content, str) else json.dumps(content, ensure_ascii=False))
+                args += [flag, q]
+            r = subprocess.run(args, capture_output=True, text=True)
+            return r.returncode, json.loads(r.stdout) if r.stdout.strip().startswith("{") else None
 
     def test_template_has_46_standard_items(self):
         ids = re.findall(r"^\| (L-\d{2}) \|", read(LAUNCH_TPL), re.M)
@@ -599,6 +635,218 @@ class LaunchCheckTest(unittest.TestCase):
         e = "\n".join(self.run_launch(t)[1]["errors"])
         self.assertIn("缺少标准项 L-46", e)
         self.assertIn("要写“结论：", e)
+
+    # ---- E3：否决项不跟着自报的严重程度和结果走（CX-01） ----
+
+    def test_veto_failure_cannot_be_downgraded(self):
+        # P0 没做完（L-02）、支付没接入（L-42）“不通过”却标 minor：原来 0 错误、结论“可以上线”
+        rc, out = self.run_launch(launch_doc(veto_rows("不通过", "minor")))
+        self.assertEqual(rc, 1, out)
+        self.assertEqual((out["summary"]["expected_verdict"], out["summary"]["blockers"]), ("暂不上线", ["L-02", "L-42"]))
+        e = "\n".join(out["errors"])
+        self.assertIn("L-02: 否决项（P0 需求没做完）“不通过”的严重程度只能是 blocker，现在是 minor", e)
+        self.assertIn("L-42: 否决项（收费流程不通）“不通过”的严重程度只能是 blocker，现在是 minor", e)
+        self.assertIn("结论: 写的是“可以上线”，但按规则最多是“暂不上线”（L-02、L-42）", e)
+        self.assertIn("阻塞问题: 没有列出 L-02、L-42", e)
+        # 不写严重程度也按 blocker 算
+        rc, out = self.run_launch(launch_doc(veto_rows("不通过", "")))
+        self.assertEqual((rc, out["summary"]["expected_verdict"]), (1, "暂不上线"))
+        # 如实写 blocker、列进阻塞问题、结论“暂不上线”才没有错误
+        rc, out = self.run_launch(launch_doc(veto_rows("不通过", "blocker"), verdict="暂不上线", blockers="- L-02、L-42 支付缺失"))
+        self.assertEqual(rc, 0, out)
+
+    def test_veto_item_pending_is_at_most_conditional(self):
+        # 同样的事实改填“待人工确认 + major”：原来 0 错误、“可以上线”
+        rc, out = self.run_launch(launch_doc(veto_rows("待人工确认", "major"), confirm="- L-02 L-42"))
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(out["summary"]["expected_verdict"], "有条件上线")
+        e = "\n".join(out["errors"])
+        self.assertIn("L-42: 否决项（收费流程不通）“待人工确认”的严重程度只能是 blocker，现在是 major", e)
+        self.assertIn("结论: 写的是“可以上线”，但按规则最多是“有条件上线”", e)
+        rc, out = self.run_launch(launch_doc(veto_rows("待人工确认", "blocker"), verdict="有条件上线", confirm="- L-02 L-42"))
+        self.assertEqual(rc, 0, out)
+
+    def test_applicable_veto_item_cannot_be_not_applicable(self):
+        # 同样的事实改填“不适用”：原来 0 错误、“可以上线”
+        rc, out = self.run_launch(launch_doc(veto_rows("不适用", "")))
+        self.assertEqual(rc, 1, out)
+        e = "\n".join(out["errors"])
+        self.assertIn("L-02: 否决项（P0 需求没做完）在本版本适用，不能写“不适用”", e)
+        self.assertIn("L-42: 否决项（收费流程不通）在本版本适用，不能写“不适用”", e)
+        self.assertEqual(out["summary"]["expected_verdict"], "有条件上线")  # 没核实的否决项，最多有条件
+        rc, out = self.run_launch(launch_doc(veto_rows("不适用", ""), verdict="有条件上线"))
+        self.assertEqual(rc, 1, out)  # 行本身的错误还在，改结论绕不过去
+
+    def test_free_release_may_skip_payment_veto(self):
+        # 免费有据可免：元数据 paid: no，L-42 写“不适用”和依据
+        r = {"L-42": ("不适用", "", "本版不收费：需求文档第 6 节写明首版免费", "")}
+        rc, out = self.run_launch(launch_doc(r, paid="no"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((out["summary"]["expected_verdict"], out["summary"]["paid"]), ("可以上线", "no"))
+        # 不收费时 L-42 写了“不通过”，按它自己写的严重程度算，不强制 blocker
+        r = {"L-42": ("不通过", "minor", "定价页有错别字", "改掉")}
+        rc, out = self.run_launch(launch_doc(r, paid="no"))
+        self.assertEqual((rc, out["summary"]["expected_verdict"]), (0, "可以上线"))
+        # P0 没做完这一项不管收不收费都适用
+        rc, out = self.run_launch(launch_doc({"L-02": ("不适用", "", "没有 P0", "")}, paid="no"))
+        self.assertEqual(rc, 1, out)
+
+    def test_paid_scope_must_be_declared(self):
+        for bad in (None, "maybe"):
+            rc, out = self.run_launch(launch_doc(paid=bad))
+            self.assertEqual(rc, 1, out)
+            self.assertIn("元数据: paid 必须是 yes 或 no", "\n".join(out["errors"]))
+        # 没声明范围时按收费处理：L-42 不能靠“不适用”跳过
+        rc, out = self.run_launch(launch_doc({"L-42": ("不适用", "", "不收费", "")}, paid=None))
+        self.assertIn("L-42: 否决项（收费流程不通）在本版本适用，不能写“不适用”", "\n".join(out["errors"]))
+
+    def test_template_declares_scope(self):
+        meta, _, ok = dc.split_frontmatter(read(LAUNCH_TPL))
+        self.assertTrue(ok)
+        self.assertEqual((meta.get("paid"), meta.get("release")), ("yes", "R1"))  # 默认按收费（保守）
+
+    def test_legal_text_pending_counts_as_blocker(self):
+        # 第 3 节：法律文本只有草稿时记“待人工确认 + blocker”；原来标成 major 就能“可以上线”
+        r = {"L-18": ("待人工确认", "major", "隐私政策只有草稿，未经律师审核", "找律师审核")}
+        rc, out = self.run_launch(launch_doc(r, confirm="- L-18 隐私政策"))
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(out["summary"]["expected_verdict"], "有条件上线")
+        self.assertIn("L-18: 法律文本“待人工确认”的严重程度只能是 blocker，现在是 major", "\n".join(out["errors"]))
+        r["L-18"] = ("待人工确认", "blocker") + r["L-18"][2:]
+        rc, out = self.run_launch(launch_doc(r, verdict="有条件上线", confirm="- L-18 隐私政策"))
+        self.assertEqual(rc, 0, out)
+        # 付费条款（L-43）只在收费时算
+        r = {"L-43": ("待人工确认", "minor", "退款政策只有草稿", "找律师审核"), "L-42": ("不适用", "", "本版不收费", "")}
+        rc, out = self.run_launch(launch_doc(r, paid="no", confirm="- L-43 退款政策"))
+        self.assertEqual((rc, out["summary"]["expected_verdict"]), (0, "可以上线"))
+        rc, out = self.run_launch(launch_doc({"L-43": r["L-43"]}, paid="yes", confirm="- L-43 退款政策"))
+        self.assertEqual((rc, out["summary"]["expected_verdict"]), (1, "有条件上线"))
+
+    # ---- E3：对照计划清单和需求文档（D-14） ----
+
+    def test_backlog_cross_check(self):
+        # L-01、L-02 写“通过”，清单里本版本的任务全是 todo：原来查不出，也没有 --backlog 参数
+        bl = copy.deepcopy(LAUNCH_BACKLOG)
+        rc, out = self.run_launch(launch_doc(), backlog=bl)
+        self.assertEqual(rc, 1, out)
+        e = "\n".join(out["errors"])
+        self.assertIn("L-01: 写的是“通过”，但清单里 R1 还有 2 个任务没完成（B-001 todo、B-002 todo）", e)
+        self.assertIn("L-02: 写的是“通过”，但清单里 R1 及以前的 P0 需求没做完：F-001（B-001 todo、B-002 todo）", e)
+        self.assertEqual((out["summary"]["expected_verdict"], out["summary"]["blockers"]), ("暂不上线", ["L-02"]))
+        # 改填“待人工确认”也绕不过清单里的事实
+        r = {"L-01": ("待人工确认", "major", "没核对", "核对清单"), "L-02": ("待人工确认", "blocker", "没核对", "核对清单")}
+        rc, out = self.run_launch(launch_doc(r, verdict="有条件上线", confirm="- L-01 L-02"), backlog=bl)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("L-02: 写的是“待人工确认”，但清单里 R1 及以前的 P0 需求没做完", "\n".join(out["errors"]))
+        self.assertEqual(out["summary"]["expected_verdict"], "暂不上线")
+        # 本版本的任务都 done 之后通过；后面版本（R2）的任务不算
+        for t in bl["tasks"][:2]:
+            t["status"] = "done"
+        rc, out = self.run_launch(launch_doc(), backlog=bl)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(out["summary"]["backlog_checked"])
+        # 检查 R2 时，R2 的任务没完成（只挡 L-01；F-002 是 P1，不挡 L-02）
+        rc, out = self.run_launch(launch_doc(release="R2"), backlog=bl)
+        e = "\n".join(out["errors"])
+        self.assertIn("L-01: 写的是“通过”，但清单里 R2 还有 1 个任务没完成（B-003 todo）", e)
+        self.assertNotIn("L-02", e)
+
+    def test_backlog_cross_check_p0_cases(self):
+        done = copy.deepcopy(LAUNCH_BACKLOG)
+        for t in done["tasks"][:2]:
+            t["status"] = "done"
+        # P0 没有任何任务，也没有已实现的证据
+        bl = copy.deepcopy(done)
+        bl["requirements"].append({"id": "NFR-001", "title": "fast", "priority": "P0", "release": "R1"})
+        rc, out = self.run_launch(launch_doc(), backlog=bl)
+        self.assertIn("L-02: 写的是“通过”，但清单里 R1 及以前的 P0 需求没做完：NFR-001（没有任务）", "\n".join(out["errors"]))
+        # 有已实现的证据就不要求任务
+        bl["requirements"][-1]["implemented"] = "tests/perf/first_paint.spec.ts，v1.0 已上线"
+        rc, out = self.run_launch(launch_doc(), backlog=bl)
+        self.assertEqual(rc, 0, out)
+        # 暂缓（hold）的任务：实现 P0 的算没做完；取消（dropped）的不算
+        bl = copy.deepcopy(done)
+        bl["tasks"].append({"id": "B-004", "release": "R1", "requirements": ["F-001"], "status": "hold", "hold_reason": "等客户"})
+        bl["tasks"].append({"id": "B-005", "release": "R1", "requirements": ["F-001"], "status": "dropped"})
+        rc, out = self.run_launch(launch_doc(), backlog=bl)
+        e = "\n".join(out["errors"])
+        self.assertIn("L-02: 写的是“通过”，但清单里 R1 及以前的 P0 需求没做完：F-001（B-004 hold）", e)
+        self.assertNotIn("B-005", e)
+        # 需求文档里是 P0、清单里却写成 P2 且不排版本（release: null）：同样算没做完
+        bl = copy.deepcopy(done)
+        bl["requirements"] += [{"id": "NFR-00%d" % i, "title": "nfr", "priority": "P2", "release": None} for i in (1, 2, 3)]
+        rc, out = self.run_launch(launch_doc(), backlog=bl, prd=PRD)
+        self.assertIn("L-02: 写的是“通过”，但清单里 R1 及以前的 P0 需求没做完：NFR-001（没有排版本）", "\n".join(out["errors"]))
+        self.assertEqual(out["summary"]["blockers"], ["L-02"])
+        # L-01 写“不适用”，可清单里本版本明明有任务
+        rc, out = self.run_launch(launch_doc({"L-01": ("不适用", "", "没有计划清单", "")}), backlog=done)
+        self.assertIn("L-01: 写的是“不适用”，但清单里 R1 有 2 个任务", "\n".join(out["errors"]))
+        # 元数据里的版本不在清单里：对照不了，要说出来
+        rc, out = self.run_launch(launch_doc(release="R9"), backlog=done)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("对照: 元数据 release R9 不在清单的版本里（R1、R2）", "\n".join(out["errors"]))
+
+    def test_cross_check_not_run_is_stated(self):
+        # 没给清单和需求文档：不能显示成对过了
+        rc, out = self.run_launch(launch_doc())
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(out["summary"]["backlog_checked"])
+        self.assertFalse(out["summary"]["prd_checked"])
+        self.assertTrue(any("没有给 --backlog" in w for w in out["warnings"]), out["warnings"])
+        self.assertTrue(any("没有给 --prd" in w for w in out["warnings"]), out["warnings"])
+        # 清单读不了、不是 JSON：参数错误
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.md")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(launch_doc())
+            r = subprocess.run([sys.executable, SCRIPT, "launch", p, "--backlog", os.path.join(d, "nope.json")], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 2)
+        rc, out = self.run_launch(launch_doc(), backlog="{not json")
+        self.assertEqual(rc, 2)
+
+    def test_prd_cross_check(self):
+        done = copy.deepcopy(LAUNCH_BACKLOG)
+        for t in done["tasks"][:2]:
+            t["status"] = "done"
+        # 需求文档里的 P0（NFR-001..003）不在清单里：L-02 的“通过”没有依据
+        rc, out = self.run_launch(launch_doc(), backlog=done, prd=PRD)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("L-02: 写的是“通过”，但需求文档里的 P0 需求不在清单里：NFR-001、NFR-002、NFR-003", "\n".join(out["errors"]))
+        full = copy.deepcopy(done)
+        full["requirements"] += [{"id": "NFR-00%d" % i, "title": "nfr", "priority": "P0", "release": "R1"} for i in (1, 2, 3)]
+        full["tasks"][0]["requirements"] = ["F-001", "NFR-001", "NFR-002", "NFR-003"]
+        rc, out = self.run_launch(launch_doc(), backlog=full, prd=PRD)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(out["summary"]["prd_checked"])
+        # 需求文档里标了“已废弃”的 P0 不再要求进清单
+        dead = PRD.replace("### NFR-001 首屏速度", "### NFR-001 首屏速度（已废弃）").replace("### NFR-002 数据安全", "### NFR-002 数据安全（已废弃）")
+        rc, out = self.run_launch(launch_doc(), backlog=done, prd=dead)
+        self.assertIn("但需求文档里的 P0 需求不在清单里：NFR-003；", "\n".join(out["errors"]))
+        # paid: no 要和需求文档对得上：需求文档“支付与退款”写了包含、对应需求又在本版本范围内
+        paid_prd = PRD.replace("| 支付与退款 | 不做：首版不需要 |  |", "| 支付与退款 | 包含 | F-001 |")
+        self.assertNotEqual(paid_prd, PRD)
+        free = {"L-42": ("不适用", "", "本版不收费", "")}
+        rc, out = self.run_launch(launch_doc(free, paid="no"), backlog=full, prd=paid_prd)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("元数据: paid: no，但需求文档“上线必需项核对”里“支付与退款”是“包含”（F-001）", "\n".join(out["errors"]))
+        # 支付对应的需求排在后面的版本：这一版确实不收费
+        later = paid_prd.replace("| 支付与退款 | 包含 | F-001 |", "| 支付与退款 | 包含 | F-002 |")
+        rc, out = self.run_launch(launch_doc(free, paid="no"), backlog=full, prd=later)
+        self.assertEqual(rc, 0, out)
+        # 没有清单可查版本时，对不上就拦
+        rc, out = self.run_launch(launch_doc(free, paid="no"), prd=later)
+        self.assertEqual(rc, 1, out)
+
+    def test_recheck_first_lists_contradictions(self):
+        # c9 抽查先看这些：否决项写了“不适用”或“待人工确认”、“不通过”却标 minor、证据和结果对不上
+        r = {"L-42": ("不适用", "", "本版不收费", ""), "L-09": ("不通过", "minor", "首屏 3.4 秒", "压缩图片"),
+             "L-29": ("通过", "", "备份未开启，下个版本补", ""), "L-23": ("不适用", "", "网站，不上应用商店", ""),
+             "L-02": ("待人工确认", "blocker", "没有需求文档", "请确认 P0 都已实现"),
+             "L-30": ("待人工确认", "major", "告警未配置", "配置告警"), "L-31": ("待人工确认", "major", "证书在客户账号下", "请客户截图")}
+        rc, out = self.run_launch(launch_doc(r, verdict="有条件上线", paid="no", confirm="- L-02、L-30、L-31"))
+        self.assertEqual(rc, 0, out)
+        # L-30 的证据说的是没做（不是没法核实），也先看；L-31 是正常的待确认，L-23 是正常的不适用，都不列
+        self.assertEqual(out["summary"]["recheck_first"], ["L-02", "L-09", "L-29", "L-30", "L-42"])
 
 
 if __name__ == "__main__":

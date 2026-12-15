@@ -23,8 +23,12 @@ be_argv() {
   argv+=(-p "$(cat "$BRIEF")")
   STDIN_SRC=null
 }
+# 实际隔离能力（cli-worker 启动前核对）：kimi 打印模式没有沙箱，任何档位实际都是全权限（read-only 另由 be_argv 直接拒绝）
+be_isolation() {
+  echo "danger-full-access kimi 没有沙箱：打印模式按 auto 放行全部文件和命令，能读写工作区以外的文件、提交 git、执行任意命令并联网"
+}
 be_usage() {
-  python3 - "$1" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" <<'PY'
+  python3 -I - "$1" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" <<'PY'
 import sys,json,glob,os
 def n(x): return x if isinstance(x,(int,float)) and not isinstance(x,bool) else None
 sid=None

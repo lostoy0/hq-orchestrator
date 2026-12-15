@@ -10,8 +10,16 @@
 - 所有字段都可能缺失或为 `null`，读取方必须容错；写入方拿不到值时写 `null`（不要编造）。
 - 损坏的行（不是合法 JSON，或不是对象）由读取方跳过并计数。
 - 一个 run 对应一个文件：多条 `task` 记录 + 一条 `run` 记录。`task` 通过 `run_id` 关联所属 run。
-- 一个任务只记一条 `task`（重试、升档都累加在同一条里）。同一 `run_id`+`task_id` 出现多次时（比如同一次运行既在 `.hq/runs/` 又在 `~/.claude/hq/runs/`），读取方只算一条，后读到的覆盖先读到的。
-- `merge` 记录同样去重：同一 `run_id`+`batch_id`+`group_seq`（`batch_id` 可省略）只算一条，后读到的覆盖先读到的；没有 `group_seq` 的 merge 记录，内容完全相同的只算一条。没有 `task_id` 的 task 记录不去重。
+- 一个任务只记一条 `task`（重试、升档都累加在同一条里），每条都是**完整记录**。要更新一条记录：直接改原来那一行，或在同一个文件里追加一条带全部字段的完整记录；不要追加只含变化字段的行。
+- **同一条记录读到多次时**（同一 `run_id`+`task_id`；同一次运行常常既在 `.hq/runs/` 又在 `.hq/runs-archive/`、`~/.claude/hq/runs/`），读取方只算一条，按下面的规则定用哪一条，**不把几行的字段拼成一条**：
+  - 内容完全相同：算一条。
+  - 同一个文件里，后一行保留了前一行所有有值的字段（嵌套对象里的也算；`null`、空串、空列表不算有值，`false` 和 0 算）：是完整修订，用后一行。
+  - 同一个文件里，后一行丢了或清空了前一行已有的值：是**残缺行**，隔离，仍用前一行。（只是把已有的值重复了一部分、没有任何新内容的行直接忽略，不算残缺行。）
+  - 不同文件之间没有先后：一份只比另一份多内容（共有的字段值都相同；`null` 填上了值、列表在末尾追加、列表项多了字段都算，比如回填了 `fixed_in` 的 `followups`）时用内容多的那份；一份文件自己的历史里已经有另一份的那一版（它是在那一版之后追加的修订）时用它；其余情况（同一个字段两边的值不一样）是**冲突**，保留先读到的那份（`/hq-retro` 的命令把项目自己的 `.hq/runs` 排在最前），另一份隔离。冲突双方只有一份是完整记录时，保留完整的那份。冲突说明有一份副本过期了：确认哪份对，把另一处改成一样（或删掉过期的副本）。
+  - 被隔离的行不计入任何统计，在报告总览、JSON `quarantine` 和 `--check-run` 里逐条列出（文件、行号、涉及的字段）；所在的 run 按“记录异常”处理（见“汇总口径”）。
+- `run` 记录按同样的规则处理：一个 run 只有一条有效的 run 行。开始时写了一行、收尾又追加一行而后一行没带上前一行的字段，后一行就是残缺行。
+- `merge` 记录也一样：同一 `run_id`+`batch_id`+`group_seq`（`batch_id` 可省略）只算一条；没有 `group_seq` 的 merge 记录，内容完全相同的只算一条。没有 `task_id` 的 task 记录不去重。
+- **不同项目的同名 run 分开算**：一个文件里某个 run 的项目取它 run 行的 `project`，没有时取第一条带 `project` 的 task 行的。同一个 `run_id` 出现在两个不同项目的文件里时算两个 run，报告里写作 `<项目>/<run_id>`，总览提示重名（JSON `overview.run_id_collisions`）；`--project` 在这之后筛选。都没写 `project` 的同名 run 无法区分，仍会合在一起，所以 run 行要写 `project`。
 - 格式版本：**v1**。run 记录里的 `plugin_version`/`plugin_version_at_start` 是插件版本，不是格式版本。不兼容改动必须升版本号；只新增可选字段、放宽取值的改动（如 v0.3.3 的 `found_issues`、`followups`、`verify_pass: "partial"`）仍是 v1。
 
 ## task 记录
@@ -52,7 +60,7 @@
 | verify_pass | 布尔或 `"partial"` | 验证是否通过。只做了部分验证（如只核对了文档、没实机运行）写 `"partial"`，并在 `verify_evidence` 写明缺了哪一步；不要为了好看写 `true` | 审核时 |
 | issues | `{review,integration,user,severity_max}` | 问题数：审核发现 / 合并时发现 / 用户反馈（整数）；`severity_max` 取 `none`/`minor`/`major` | 审核、合并、用户反馈时更新 |
 | found_issues | `[{severity, origin_task_id}]`（可选，v0.3.3 起） | 审核类任务（独立审核、合并后审核）**自己发现的**问题，每个问题一项：`severity` 取 `minor`/`major`，`origin_task_id` 是引入问题的任务的 `task_id`（同一 run）。汇总时计入来源任务的 integration 问题数，不计入审核任务自己；审核任务不要再把同一批问题重复写进来源任务的 `issues.integration` | 审核任务交付后 |
-| followups | `[{desc, fixed_in}]`（可选，v0.3.3 起） | 本任务留下的待修项（审核时“先合并、之后再修”的小问题）：`desc` 一句话描述；`fixed_in` 是修复它的版本号或 `run_id/task_id`，还没修写 `null`。修好后回填 `fixed_in`（可以只改旧记录的这一个字段） | 审核时登记，修复时回填 |
+| followups | `[{desc, fixed_in}]`（可选，v0.3.3 起） | 本任务留下的待修项（审核时“先合并、之后再修”的小问题）：`desc` 一句话描述；`fixed_in` 是修复它的版本号或 `run_id/task_id`，还没修写 `null`。修好后回填 `fixed_in`（直接改旧记录那一行的这个字段；不要另追加一条只含这个字段的行，那是残缺行，会被隔离） | 审核时登记，修复时回填 |
 | review_outcome | `pass`/`pass_with_fixes`/`rework`/`failed` | 审核结论 | 审核时 |
 | user_corrections | 整数 | 用户纠正次数 | 发生时累加 |
 | assist | 字符串或 null | 可选（v0.5.0 起）。由辅助执行者完成时写 profile 名（如 `kimi`、`codex`），主宿主自己做的写 null 或省略。辅助失败被主宿主接手时仍写原 profile，靠 `handoffs` 区分 | 任务结束时 |
@@ -79,7 +87,7 @@
 
 ## run 记录
 
-由主会话填写：开始时填 `run_id`/`project`/`goal`/`started_at`/`plugin_version_at_start`，收尾时填其余字段（含 `plugin_version`）。
+一个 run 一条 run 行。**开始时**运行 `metrics.py <记录目录> --start-run <run_id>`：脚本在 `<记录目录>/<run_id>.jsonl` 写下这一行的开头（`run_id`、`started_at`、`plugin_version_at_start` = 当时已安装的版本）；这个 run 已经有记录时它拒绝写入。**收尾时**主会话把其余字段（`project`、`goal`、`plugin_version` 等）补进这一行，或追加一条带上开头那几个字段的完整 run 行。没有在开始时运行 `--start-run` 的批次，起始版本事后无从确定：收尾时版本字段见下表和“记录检查”。
 
 | 字段 | 类型 / 取值 | 含义 |
 |---|---|---|
@@ -97,8 +105,8 @@
 | autonomy_stops | 整数 | 因需要用户决定而停下的次数 |
 | decisions | 整数 | 主会话自行做出的重要决定数 |
 | integration_pass | 布尔 | 最终合并验证是否通过 |
-| plugin_version_at_start | 字符串（v0.3.3 起） | 运行开始时生效的 hq 插件版本（本次运行按哪个版本的规则执行）。开始时填 |
-| plugin_version | 字符串 | 运行**产出**的 hq 插件版本：本次运行改了插件自身并升了版本时写新版本，否则与 `plugin_version_at_start` 相同。收尾时填。旧记录只有这一个字段，含义是运行时生效的版本。v0.24.6 起两个版本字段缺失或写成 `unknown` 时，`--check-run` 按已安装版本写入 |
+| plugin_version_at_start | 字符串（v0.3.3 起） | 运行开始时生效的 hq 插件版本（本次运行按哪个版本的规则执行）。开始时由 `--start-run` 写入；只有这个时刻“已安装版本”才确定是起始版本，事后脚本不补猜 |
+| plugin_version | 字符串 | 运行**产出**的 hq 插件版本：本次运行改了插件自身并升了版本时写新版本，否则与 `plugin_version_at_start` 相同。收尾时填。旧记录只有这一个字段，含义是运行时生效的版本。两个版本字段互不回填；都缺失或解析不出（如 `unknown`）的 run 是“版本未知”，报告单列、不进按版本的比较。`--check-run` 只报告、不写（v0.24.6 曾按已安装版本自动写入，会把旧运行改记成当前版本，已取消）；确知版本时用 `--check-run <run_id> --fill-version <版本>` 显式补 |
 | standing_seq | 整数（可选） | 常驻模式下本会话的第几批；非常驻不写 |
 | from_recommendation | 布尔（可选） | 常驻模式：本批是否来自上一批的推荐（用户回复“按推荐”或自动继续） |
 | recommended_next | 整数（可选） | 常驻模式：本批结束时推荐了几条下一批任务；完工声明时为 0 |
@@ -143,7 +151,7 @@
 
 ## 汇总口径（metrics.py）
 
-`metrics.py` 只读取和汇总、不校验字段；记录由主会话直接追加。唯一的例外是 `--check-run`（见下方“记录检查”）：它校验一个 run 的记录，并把缺失的插件版本写进 run 行。每批写完运行一次 `metrics.py .hq/runs --check-run <run_id>`。
+`metrics.py` 只读取和汇总；记录由主会话直接追加。`--check-run`（见下方“记录检查”）校验一个 run 的记录，同样**只读**，每批写完运行一次 `metrics.py .hq/runs --check-run <run_id>`。会写文件的只有两个显式入口：`--start-run`（一批开始时写起始版本）和 `--check-run … --fill-version <版本>`（显式补版本，原子写）。
 
 缺失/null 的布尔按“否”、计数按 0 处理，分母为全部任务（一次通过率除外，见下）；均值、中位数、比值只统计有有效数值的记录；分母为 0 时显示 `-`。
 
@@ -162,7 +170,10 @@
 - 效率（每个 run）：wall/关键路径、并行加速比（各任务 actual_min 之和 / wall_min，即平均同时在跑几个任务）、加速比上限（actual_min 之和 / critical_path_min，任务图允许的最好情况）、max_concurrency、throttle_events。
   - **数据矛盾**：加速比 > max_concurrency × 1.1，或某个任务的 actual_min > wall_min，说明 actual_min 口径不对（常见原因是把等审核、合并的时间也算了进去）。备注列标“数据矛盾”，该 run 不产生加速比信号，改为提示核对口径；它的任务也不计入按档位、按模型/深度、按宿主/通道和总体的 actual/est 用时比（备注列写“用时比排除矛盾 run 的 N 条”），所以“估时偏乐观”“可能存在降档空间”这两类用时信号不受它影响。一次通过率、升档率、成本等与时间无关的统计照常包含这些任务。
   - “加速比偏低”信号只在加速比 < 1.3、且加速比上限 ≥ 1.3（任务图本来允许并行）时给出；没记 critical_path_min 的 run 不判断。
-- 总览的“缺记录任务数”：run 的 `tasks` 减去实际有记录的任务数（不为负）。
+- 总览的“缺记录任务数 / 多记录任务数 / 未核对任务数”（JSON `overview.missing_task_records`、`extra_task_records`、`unknown_task_records`）：每个 run 实际记录的 task 行与 run 行 `tasks` 双向比较——少记的条数算“缺”，多记的条数算“多”（声明 10 条实有 16 条是多 6 条，不是缺 0 条）；没有 run 行、或 run 行没写 `tasks` 的 run，它的 task 行算“未核对”（看不出缺没缺，不当作齐全）。`overview.checked_task_records` 是这次比较覆盖的 task 行数（每个能比较的 run 取“已记录”和“声明”中较大的那个），验收判定读 `missing_task_records`/`extra_task_records` 时样本 n 取它。每个 run 的明细在 `efficiency[*]`：`declared_tasks`、`missing_records`、`extra_records`、`unknown_records`、`record_basis`（`count` = 按 run 行的 `tasks`；null = 没有可比对象）。run 行的 `tasks` 是自报数，只能按条数比；按任务编号比用 `--check-run … --task-ids`（见“记录检查”）。
+  - **记录异常的 run**（缺记录、多记录，或有被隔离的残缺行/冲突行；`efficiency[*].record_issues` 非空，`overview.runs_with_record_issues` 列出）：总览逐个写明“已记录 / 应有 / 缺、多、隔离各几条”；效率表的任务数写成“4（应有 6）”，加速比和加速比上限后面标“（记录异常）”，备注写“比率不用于校准”；耗时覆盖率（`actual_cov`）的分母取“已记录”和“应有”中较大的那个，缺 2/6 条时不再是 100%。这个 run 不产生加速比偏低、分片（并发利用率、掉队比、全量测试、单元耗时）信号，改出一条“记录异常……不用于校准，先改正记录”（`confidence` 固定 `strong`：这是事实，不是估计）。JSON 里的 `speedup` 等数值照常给出，由 `record_issues` 标明不可靠。**改正方法是把缺的行补上（或更正写错的 `tasks`），不是把 `tasks` 改成实有行数。**
+  - **隔离的记录**（JSON `overview.quarantined_records` 和顶层 `quarantine`，每项 `run_id`、`type`、`task_id`、`kind`（`partial` 残缺行 / `conflict` 冲突）、`file`、`line`、`kept_file`、`kept_line`、`fields`）：规则见“通用规则”。
+  - **版本未知的 run**（JSON `overview.runs_without_version`）：run 行里没有能解析的 `plugin_version_at_start`/`plugin_version`（含没有 run 行的），总览单列。它们在 3f 归入 `unknown` 或原字符串一行，不进 `--since-version`/`--before-version` 和验收判定的版本切分。
 - 计划预估 vs 实际（有 `plan_tier` 的任务才出这一节）：`tier` 与 `plan_tier` 一致、偏低（实际档位更高）、偏高的比例，以及一次通过率；n ≥ 5 且偏低或偏高超过 30% 时给出信号，提示调整 `/hq-plan` 的打分说明。
 - 分片、分层校验与合入（4b，有分片任务或 merge 记录的 run 才出）：并行效率 = 各片 actual_min 之和 ÷（片数 × 最长片）；掉队比 = 最长片 ÷ 中位片；并发利用率 = `max_concurrency` ÷ `concurrency_limit`；单元耗时估算误差 = |（actual_min − overhead_min）÷ 单元数 ÷ unit_min_est − 1| 的中位数；全量测试次数 = merge 的 `full_test` + 子会话 `test_scope: full`，每次全量覆盖片数 = 两次全量之间合入的片数均值；合入组数、每组片数、校验次数；建议片数（JSON `suggest_shards`）。
   - **建议片数**与 `scale.py shards`（`shard_plan`）用同一公式（`tests/test_metrics_scaleout.py` 对随机输入核对两者一致）：units = 各片 `units_actual`（没有用 `units_planned`）之和，unit_min = 实测单元耗时中位数，overhead_min = 各片 `overhead_min` 中位数（没有记录时 8；实测为 0 就用 0），target_min = run 的 `target_shard_min`（没有时 40），limit = `concurrency_limit`，reserve = `reserved_slots`（没有时 0），max_overhead_ratio 同名字段（没有时 0.3）：
@@ -208,31 +219,47 @@
 
 - **路径**是 `metrics.py --format json` 报告里的字段，用点连接：`quality.overall.rework_rate`。列表用 `[字段=值]` 选一项（`by_tier[key=T2].first_pass_rate`、`efficiency[run_id=r2].speedup`），或用 `[*]` 配合聚合函数 `median`/`mean`/`max`/`min`/`sum`（`median(scale_out[*].straggler_ratio)`）。
 - **比较**：`<=`、`>=`、`<`、`>`、`==`、`!=`，都带 1e-9 容差（`sum(c[*].x) <= 0.3` 在 0.1 + 0.2 = 0.30000000000000004 时判达到；`<`、`>` 恰好等于时判未达到）。
-- **样本 n**：按读的字段取对应的有值数——`ratio_median` → `ratio_n`，`avg_cost_usd`/`cost_per_est_min` → `cost_n`，`avg_tokens` → `tokens_n`，`low_norm_ratio_median` → `low_norm_ratio_n`，`low_first_pass_rate` → `low_n`，`unit_est_*_median` → `unit_est_n`，`wait_median`/`wait_max` → `wait_n`，`acceptance_rate` → `offered`；其他字段取所在对象的 `n`，再依次 `tasks`、`shards`、`offered`；所在对象都没有（如 `adjust.escalated`）时用 `overview.tasks`。聚合时 n 是有值的项数。默认至少 3。
+- **样本 n**：按读的字段取对应的有值数——`missing_task_records`/`extra_task_records` → `checked_task_records`（与声明数比较所覆盖的 task 行；没写 `tasks` 的 run 不算进来），`ratio_median` → `ratio_n`，`avg_cost_usd`/`cost_per_est_min` → `cost_n`，`avg_tokens` → `tokens_n`，`low_norm_ratio_median` → `low_norm_ratio_n`，`low_first_pass_rate` → `low_n`，`unit_est_*_median` → `unit_est_n`，`wait_median`/`wait_max` → `wait_n`，`acceptance_rate` → `offered`；其他字段取所在对象的 `n`，再依次 `tasks`、`shards`、`offered`；所在对象都没有（如 `adjust.escalated`）时用 `overview.tasks`。聚合时 n 是有值的项数。默认至少 3。
   - **能力缺口**（v0.12.0 起）：`capability_gaps.total`、`.runs_with_gaps`、`.degraded`、`.degraded_unapproved`、`.unresolved` 的样本 n 是 `capability_gaps.n`，即记录了 `capability_gaps` 字段（含 `[]`）的 run 数，不是任务数——没有写这个字段的 run 说明不了“没有缺口”。如 `capability_gaps.degraded_unapproved <= 0` 在 n ≥ 3（可用 `n>=` 调整）时才判定。所有 run 都没有这个字段时 `capability_gaps` 是 `{}`，取不到值，判“样本不足”（不会误判“达到”）。`by_kind.<kind>` 之类的子表路径没有自己的 n，按上面的规则回退到 `overview.tasks`，不建议用来验收。
 - **since**：只用这个插件版本及以后的 run 计算；条目在 `## vX.Y.Z`（或 `## [X.Y.Z]`）下时默认就是这个版本，在“未发布”下（或在第一个 `## ` 之前、在解析不出版本的标题下）要写明即将发布的版本号，没写的判“无法解析”。since/before 解析不出 X.Y.Z 时也判“无法解析”，不会退回用全部数据。
 - **解析**：` ``` `/`~~~` 代码块里的内容（包括其中的 `##`、`###`）忽略。状态行取开头的“待验证 / 已验证 / 已撤回”（`**待验证**`、`待验证，自测通过`、`待验证（…）` 都算待验证）。验收判定可以写成多行，续行一直收到下一个 `- **`、标题或空行。判定文字以“不适用”开头时没有表达式；否则只把能解析或含比较符号的反引号片段当表达式（`` `scale.py shards` `` 这类提及忽略），一个都没有时全部当表达式（判“无法解析”）。
 - 只判定状态为“待验证”的条目。每条判定给出“达到 / 未达到 / 样本不足 / 无法解析”，整条：任一未达到（或质量护栏触发）→ 未达到；否则任一无法解析 → 无法解析；全部达到 → 达到；否则样本不足。
+- **“达到”要有站得住的依据**（“未达到”不受下面两条影响）。数值满足表达式、样本量也够，但出现下面任一情况时，这条判定改为“样本不足”，并在 `note`（md 的“依据”列）写明原因：
+  - **数据不足**：读的是由关键字段算出的比率，而这个字段在取值对象里的覆盖率 < 50%（与质量门槛表写“数据不足”同一条规则；没记录的任务会被当成“没有问题”，零覆盖也是 0）。对应关系：`verify_rate` → `verify_evidence`；`rework_rate` → `review_outcome`；`major_issues`、`avg_issues_review`/`_integration`/`_user`、`escaped_integration`/`_user`/`_per_task`、`escaped_major` → `issues`。覆盖率取自取值对象的 `key_coverage`（`quality.overall`、`quality.per_run[*]`、`by_version[*]`、`by_flag[*]`、`by_verify_level[*]` 都带）。判定结果另有 `data: "sparse"`、`data_field`、`data_coverage`。
+  - **记录异常**：参与计算的 run（按 since/before 切分后）里有记录异常的（缺记录、多记录、有隔离行）。`note` 列出是哪些 run、各缺或多几条，判定结果另有 `record_issues`（run 列表）。所以“声明 6 条实有 4 条”和“声明 10 条实有 16 条”都不会让 `overview.missing_task_records <= 0` 判“达到”；要问多记，直接写 `overview.extra_task_records <= 0`。
 - **质量护栏**：对条目里每组不同的 since/before 分别算：since 之前的 run 与 [since, before) 的 run 各有 ≥ 5 个任务、且改动后返工率比之前高出**超过** 5 个百分点时，整条判为“未达到”（不能拿质量换别的指标）。按整数比较，恰好高 5 个百分点（如 7/20 → 8/20）不触发。`review_rounds` ≥ 2 只在前后两边都记录了 `review_rounds` 时才计入护栏的返工率，否则只按 `review_outcome` 比，免得“之前没记轮数”看起来比之后好。缺文件时报错退出。
 - `quality.overall.review_rounds_coverage` 的样本 n 是 `reviewed_n`（已审任务数）。
 
 ## 记录检查（`metrics.py <目录> --check-run <run_id>`，v0.24.6 起）
 
-每批写完 run 行后运行。逐项检查这个 run 的记录，任一不对就退出码 1 并逐条列出（`--format json` 时在 `problems` 里）：
+每批写完 run 行后运行。**只读**：不改任何文件（v0.24.6 曾在这一步按已安装版本补写 run 行的版本，结果对旧运行复查一次就把它改记成当前版本，已取消）。逐项检查这个 run 的记录，任一不对就退出码 1 并逐条列出（`--format json` 时在 `problems` 里）：
 
 - **缺 run 行**、损坏行（所在文件里有本 run 记录的才算）；
-- **run 行 `tasks` 不等于实际 task 行数**（去重后）；
+- **run 行 `tasks` 不等于实际 task 行数**（多了少了都算；按“通用规则”定下每条记录用哪一行之后再数）；
+- **残缺行和冲突行**（“通用规则”里被隔离的行，含同一个 run 的第二条残缺 run 行）：逐条给出文件、行号和涉及的字段；
+- **版本未知**：run 行的 `plugin_version_at_start`、`plugin_version` 都缺失或解析不出 X.Y.Z（如 `unknown`）。只有一个解析得出时不算问题，只提醒（报告按解析得出的那个归组）；
 - **枚举越界**：task 的 `kind`、`risk`、`tier`、`plan_tier`、`host`、`channel`、`verify_level`、`review_outcome`、`verify_pass`（布尔或 `"partial"`）、`issues.severity_max`、`independent_review.trigger`、`score` 各维（0/1/2）、`found_issues[].severity`、`tier_changes[].from/to`；run 的 `host`、`capability_gaps[].kind/remedy/resolved_by`。null 和缺失不算越界；
 - **未知键**：只查有封闭键集的嵌套对象——`issues`、`independent_review`、`score`，和 `found_issues`、`followups`、`tier_changes`、`capability_gaps`、`assist_disabled` 列表里的每一项（如 `capability_gaps[].status`）。顶层的未知字段仍按“通用规则”忽略，不报错；
 - **`review_rounds` 不是 ≥ 0 的整数**、`severity_by_round` 格式不对或轮数与 `review_rounds` 不符；
 - **`independent_review.major` > 0 而 `issues.severity_max` 不是 major**；
-- run 行的插件版本解析不出且找不到已安装版本。
+- 同一个 `run_id` 在给出的目录里属于几个项目时，加 `--project <项目名>` 指定检查哪一个，否则报重名。
 
-**插件版本由脚本写入**：run 行的 `plugin_version_at_start`、`plugin_version` 缺失或解析不出 X.Y.Z（如 `unknown`）时，`--check-run` 读已安装版本（`SKILL.md` 同目录的 `.hq-install.json`，没有时读插件根目录 `.claude-plugin/plugin.json`）写进去，输出“已写入 …”；已有合法版本号的不改。关键字段覆盖率 < 50% 只作提醒，不影响退出码。
+关键字段覆盖率 < 50% 只作提醒，不影响退出码。JSON 结果另有 `records`（`basis`、`declared`、`recorded`、`missing`、`extra`、`unknown`、`missing_ids`、`extra_ids`）和 `quarantined`（被隔离的行数）。
+
+**按任务清单核对（`--task-ids`）**：run 行的 `tasks` 是主会话收尾时自报的数，把它改成实有行数检查就能通过，所以只按条数核对时会提醒“没有提供任务清单”。把这批**应有**的任务编号交给它——来自台账的任务表或派发计划，不要从已写的记录里抄——就按编号比：`--task-ids t1,t2,t3`，或 `--task-ids @文件`（编号用逗号、空白或换行分隔，`#` 起注释；JSON 字符串数组也行）。清单里有而没有 task 记录的（缺）、有记录而不在清单里的（多）、没有 `task_id` 因而无法核对的行（未知）各列一条问题。
+
+**版本字段谁来写**：
+
+- **开始时**：`metrics.py <记录目录> --start-run <run_id>` 在 `<记录目录>/<run_id>.jsonl` 写入 run 行的开头：`started_at`（当时的 UTC 时间）和 `plugin_version_at_start`（已安装版本：`SKILL.md` 同目录的 `.hq-install.json`，没有时读插件根目录 `.claude-plugin/plugin.json`）。目录不存在会创建。这个 run 已经有任何记录时拒绝写入（此时已不是开始时刻），找不到已安装版本时也不写。成功退出码 0，未写入 1；`run_id` 不能当文件名（含路径分隔符、控制字符，或是 `.`、`..`）按参数错误处理，退出码 2。
+- **收尾时**：主会话填 `plugin_version`（没升插件就与起始版本相同）。
+- **显式补写**：`--check-run <run_id> --fill-version <版本>` 把 run 行里缺失或解析不出的版本字段补成给定的版本，输出“已写入 …”。版本由调用方给出并负责（脚本不替一个已经跑完的 run 猜“当前已安装版本”）；已有合法版本号的字段不改，两个字段互不回填；与 run 行已有的版本矛盾时不补并说明原因（要补的起始版本晚于已记的 `plugin_version`，或要补的 `plugin_version` 早于已记的起始版本）；同一个 run 有多条 run 行时不补。只重写 run 行这一行，其余各行逐字节保留；先写同目录的临时文件再原子替换，读取之后文件被别的会话追加过就放弃写入、原文件不动（重跑即可）。
+- 历史 run 的版本以当时的记录为准：查不到来源就保持缺失，让它留在“版本未知”里，不要补成当前版本。
 
 ## 保存进仓库与脱敏导出
 
-- **保存**：`scripts/runs-persist.sh save branch` 把 `.hq/runs/*.jsonl` 原样写到专用分支 `hq/runs` 的 `runs/` 下（只追加，每次运行一个文件，多个会话同时写不冲突）；`fetch` 取回到 `.hq/runs-archive/`。同一次运行在几个目录里都有时，`metrics.py` 按 `run_id`+`task_id`（merge 记录按上面“通用规则”的口径）去重。
+- **保存**：`scripts/runs-persist.sh save branch` 把 `.hq/runs/*.jsonl` 原样写到专用分支 `hq/runs` 的 `runs/` 下（只追加，每次运行一个文件，多个会话同时写不冲突）；`fetch` 取回到 `.hq/runs-archive/`。同一次运行在几个目录里都有时，`metrics.py` 按 `run_id`+`task_id`（merge 记录按上面“通用规则”的口径）去重，用哪一行按“通用规则”定。
+  - **不推送**：`save branch --no-push`（或环境变量 `HQ_NO_PUSH=1`；`/hq --stop --no-push` 收口时用）只写本地分支 `hq/runs`，不连远程；输出 `pushed=no reason=no-push`。`save commit` 同样认这两个开关（它本来就不推送）。
+  - **推不上去**：输出 `PUSH_FAILED … saved_local=yes`、退出码 3，记录已在本地分支 `hq/runs` 里，之后重跑 `save branch` 即可推送。这次失败不改变保存方式：不要因此把 `PLAYBOOK.md` 的 `runs_persist` 改成 `commit`，要改或本批改用 `save commit` 先问用户。
 - **脱敏导出**：`metrics.py <目录…> --export-anon [--raw]` 先把每条记录按白名单裁剪，再汇总：
   - 保留：task 的 `kind`、`risk`、`tier`、`plan_tier`、`host`、`channel`、`verify_level`、`review_outcome`（不在取值表内的写 `other`），`model`（只保留已知厂商或模型族前缀的形状，如 `claude-`、`gpt-`、`gemini-`、`deepseek`、`kimi`、`haiku`/`sonnet`/`opus`、`codex` 以及精确别名 `flash_lite`/`flash`/`pro`，可带 `<cli>:` 前缀；含 24 位以上连续字母数字的写 `other`；其他写 `other`）、`assist`（只保留 codex/kimi/claude/opencode/cursor/dsh/antigravity，其他写 `other`），`effort`（只允许 minimal/low/medium/high/xhigh/max/none，否则写 `other`），`task_type`、`test_scope`、`shard_group`（只留有没有），各数字字段、布尔字段，`issues` 的三个计数和 `severity_max`，`tier_changes` 的 `from`/`to`；run 的 `host`、各数字和布尔字段、`plugin_version`、`plugin_version_at_start`（规范化成 X.Y.Z，后缀丢弃，解析不出写 `other`）；merge 的计数、数字和布尔字段。`verify_pass` 为 `"partial"` 时原样保留。枚举字段的值不是字符串（列表、对象）时一律写 `other`（或 null），不会让导出失败。
   - `flags`（含从 notes 识别出的）只保留已知规则标记：`bias:+1(tier)`、`bias:+1(effort)`、`downgrade:user_allowed(-N)`（N 最多两位）、`rate_limited`、`assist_auto_models`、`tier:not-applied`、`escalation:noop`；带后缀的四种只保留白名单后缀，其他后缀压成 `<前缀>:other`：`billing:` deepseek/kimi/moonshot/codex/openai/anthropic/claude/gemini/other，`effort_env:` minimal/low/medium/high/xhigh/max，`assist_unavailable:` rate_limited/cli_missing/cli_unavailable/no_key/missing_key/auth/quota/timeout/network/same_as_host/other，`pack_model:` current/param/auto/other。其他写法丢弃。
@@ -242,4 +269,5 @@
   - `capability_gaps`（run 记录）每项只保留 `kind`、`remedy`、`resolved_by`（都按上面的封闭枚举，不在内的、非字符串的写 `other`，缺失为 null）、`degraded`、`user_accepted`（只留布尔，其他为 null），`task_id` 换成本 run 内的序号（与 task 记录的序号一致；不在本 run 或不是字符串的写 null）；不是列表的字段不导出，列表里不是对象的项丢弃，其他键和所有自由文本一律丢弃。
   - 改写：`run_id` 换成哈希（`r-` + 10 位），`task_id` 换成本 run 内的序号，`started_at`/`ended_at` 只留日期，`verify_evidence` 只留“有没有”（`[redacted]` 或空）。
   - 删除：`title`、`project`、`goal`、`notes`、`drift_note`、`tier_changes.reason`、merge 的 `shards`（只留个数）/`reasons`/`culprits`/`conflicts`，和所有未知字段；旧数据里的 monitor 记录不导出。
+  - 被隔离的行（残缺行、冲突行）不导出，只在汇总的 `quarantine` 里留下每条的 `kind`、`type` 和哈希后的 `run_id`（文件路径、行号、字段名、`task_id` 都不带）；`overview.run_id_collisions` 在导出里恒为空（导出里没有 `project`）。
   - 与原始数据的差异：导出里没有 `project`，所以汇总里的常驻推荐（`recommendations`）可能把不同项目、序号相邻的批次配成前后批；按项目看推荐采纳率要用原始数据。

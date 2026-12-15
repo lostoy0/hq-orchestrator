@@ -16,7 +16,7 @@
 
 | 能力 | 怎么做 | 不支持时的降级 |
 |---|---|---|
-| spawn_worker | 有 shell 时用 W 通道。**优先用宿主自己的 CLI**（不需要 `worker_clis` 授权）：Cursor 宿主用 `cli-worker.sh start --cli cursor --model <m> ...`；能按任务指定模型，档位因此生效。其他 CLI（codex、claude、opencode）属跨厂商，需 `worker_clis` 授权 | 降级模式：主会话按同样的计划**串行**亲自执行，channel 记 `main` |
+| spawn_worker | 有 shell 时用 W 通道。**优先用宿主自己的 CLI**（不需要 `worker_clis` 授权）：Cursor 宿主用 `cli-worker.sh start --cli cursor --model <m> ...`；能按任务指定模型，档位因此生效。cursor 的 `workspace-write` 实际是全权限（`--force`），每个项目首次使用前要用户同意并运行一次 `cli-worker.sh allow-unsandboxed --cli cursor`，否则 `start` 以退出码 2 拒绝（见 `../runtimes.md` W 节）。其他 CLI（codex、claude、opencode）属跨厂商，需 `worker_clis` 授权 | 降级模式：主会话按同样的计划**串行**亲自执行，channel 记 `main` |
 | monitor | W：`cli-worker.sh status --id <id>` / `list` | 降级模式下不需要 |
 | message_worker | 不支持 | W 任务 `stop` 后带补充信息重新 `start` |
 | stop_worker | W：`cli-worker.sh stop --id <id>` | — |

@@ -54,7 +54,7 @@
   2. 确认各档的 `model` 和 variant 能解析（每档派一个只回复 OK 的小任务）；
   3. 把映射写进 `.hq/PLAYBOOK.md`。
 - 权限：模板没有写 `permissions`，子代理沿用全局权限。全局把 `edit`、`shell` 设为 `ask` 时，后台子代理的审批会打断用户；需要无人值守时在 OpenCode 配置里为 `hq-t*` 单独放行（由用户决定，安装脚本不改配置）。
-- **W 通道**（v0.4.2）：`cli-worker.sh start --cli opencode --model <provider/model> [--effort <variant>] --brief <文件>`，实际运行 `opencode run --model <p/m#variant> --format json --title hq/<id> [--auto|--agent plan]`，简报走 stdin，用量从 `step_finish` 事件逐步相加。需要真正的进程和目录隔离时用它代替子代理（各自在 `.hq/worktrees/<id>` 里运行）。注意 `--auto` 会批准全部未拒绝的权限，比 codex 的 workspace-write 宽。参数依据 V2 源码和帮助，未实机运行。
+- **W 通道**（v0.4.2）：`cli-worker.sh start --cli opencode --model <provider/model> [--effort <variant>] --brief <文件>`，实际运行 `opencode run --model <p/m#variant> --format json --title hq/<id> [--auto|--agent plan]`，简报走 stdin，用量从 `step_finish` 事件逐步相加。需要真正的进程和目录隔离时用它代替子代理（各自在 `.hq/worktrees/<id>` 里运行）。注意 `--auto` 会批准全部未拒绝的权限，`workspace-write`（默认档位）实际是全权限：本项目没有授权记录时 `start` 以退出码 2 拒绝并给出授权命令，用户同意后运行一次 `cli-worker.sh allow-unsandboxed --cli opencode`（按项目保存，见 `../runtimes.md` W 节）；`--sandbox read-only` 不需要授权。参数依据 V2 源码和帮助，未实机运行。
 
 ## 5. 已知限制与待核实项
 

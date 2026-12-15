@@ -86,13 +86,16 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 1. **建独立工作区**：`git fetch origin`，与他人共用的本地仓库运行 `git worktree add ../<仓库名>-wt-<会话ID> -b hq/<会话ID> <base_sha>`；已是专属副本（云端容器、新 clone）就 `git switch -c hq/<会话ID> <base_sha>`。路径或分支已存在就停下报告，不覆盖、不删别人的；git 写操作被沙箱拒绝就请用户批准该命令，不绕过。
 2. **只改独占写界**：提示词里列出独占写界、可写的公共收敛文件、禁止修改清单（HQ 独占文件 + 其他会话的写界）。
 3. **按验证级别验证**：跑 HQ 给的命令，并行度按提示词限制；只跑受影响部分。
-4. **写界自检**：`git diff --name-only <base_sha>..HEAD` 必须全部落在写界内。
+4. **写界自检**（开发中随时做）：`git status --short` 和 `git diff --no-renames --name-only <base_sha> HEAD` 列出的文件必须全部落在写界内，改名、移动、删除的旧路径也算。
 5. **自审**：执行端有子代理就派一个只读审查，只给 diff 和验收标准；没有就跳过，在卡片里写“未独立审查”（HQ 收口时会审）。
-6. **推送**：`git fetch origin && git rebase origin/<目标分支>`，然后按 `--push`：默认 `branch` 只推 `hq/<会话ID>`，**不直推目标分支**；`direct` 才直推（需用户在命令里明确给出）。仓库没有远程、执行端和 HQ 在同一台机器上时，只在本地分支 `hq/<会话ID>` 上提交，HQ 在同一个 `.git` 里直接看得到。禁止强推。
+6. **变基、写界终检、推送**：
+   - 变基：`git fetch origin && git rebase origin/<目标分支>`。
+   - **写界终检**（在最后一次提交和变基之后、推送之前做；之后又提交或变基过就重做）：`git status --short` 没有输出（有暂存、未提交或未跟踪的改动先处理）；取 `git merge-base HEAD origin/<目标分支>` 为 OLD（取不到就用 `base_sha`）、`git rev-parse HEAD` 为 NEW，`git diff --no-renames --name-only <OLD> <NEW>` 列出的文件全部落在写界内；列表为空不能按 DONE 交付。不用派发时的 `base_sha` 当起点：变基之后 `base_sha..HEAD` 会把目标分支上别人的提交也算进来。
+   - 推送按 `--push`：默认 `branch` 只推 `hq/<会话ID>`，**不直推目标分支**；`direct` 才直推（需用户在命令里明确给出），并且只在收口状态是 DONE、终检通过时直推——被拒（目标分支又变了）就重新变基、验证、终检后再推；`PARTIAL`、终检做不了或反复推不上去时改推 `hq/<会话ID>`，由 HQ 审后合入。仓库没有远程、执行端和 HQ 在同一台机器上时，只在本地分支 `hq/<会话ID>` 上提交，HQ 在同一个 `.git` 里直接看得到。禁止强推。
 7. **清理**：`git worktree remove ../<仓库名>-wt-<会话ID>`，`git worktree prune`。
-8. **输出同步卡片**：最后一条消息按内联模板手填【HQ 同步汇报卡片】（含 `执行端`、`执行模型`、`用时`）。
+8. **输出同步卡片**：最后一条消息按内联模板手填【HQ 同步汇报卡片】（`目标分支与提交` 填终检记下的 `<OLD>..<NEW>`；含 `执行端`、`执行模型`、`用时`）。
 
-做不完时照样推送已完成部分，卡片写 `收口状态: PARTIAL` 和中断点；一个提交都没推送就输出【HQ 释放锁报备】（模板同样内联）。
+做不完时照样推送已完成部分（`direct` 模式下也只推 `hq/<会话ID>`，不直推），卡片写 `收口状态: PARTIAL` 和中断点；一个提交都没推送就输出【HQ 释放锁报备】（模板同样内联）。
 
 ### 0.5 预留锁
 
@@ -105,7 +108,7 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 ### 0.6 收口（用户贴回【HQ 同步汇报卡片】）
 
 按第 3 节卡片 2 的 `/hq --sync` 流程，另加：
-- `push_policy: branch` 时：`git fetch origin hq/<会话ID>`（同机无远程就直接读本地分支）→ `audit` 零越界 → **按 `SKILL.md` 第 8 步审核**。外部执行端一律按“辅助执行者”的标准审：改动超过约 150 行，或档位 T3 及以上，另派只读独立审核 → 按 PLAYBOOK `merge_default` 合入 → `unlock --reason done|partial`。
+- `push_policy: branch` 时：`git fetch origin hq/<会话ID>`（同机无远程就直接读本地分支）→ **合并前** `audit --target <目标分支> --candidate <取回的 hq/<会话ID> 提交>` 零越界（区间取法见第 3 节卡片 2）→ **按 `SKILL.md` 第 8 步审核**。外部执行端一律按“辅助执行者”的标准审：改动超过约 150 行，或档位 T3 及以上，另派只读独立审核 → 按 PLAYBOOK `merge_default` 合入 → `unlock --reason done|partial`。
 - runs 记录：`channel: "F"`，`model: "<执行端>:<模型>"`（取卡片的 `执行端`、`执行模型`；没写或写 `unknown` 就用包里推荐的，并在 `notes` 注明“未回报”），`effort` 同理，`actual_min` 取 `用时`。这样 `/hq-retro` 能按模型比较外部执行端的一次通过率。
 - `auto_relay` 补位时同样遵守 0.1 的 N 上限：空出几个位就补几个包，补的包同样 `--reserve`。
 
@@ -151,12 +154,15 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 
 1. **对齐基线**：`git fetch origin && git pull --rebase origin <目标分支>`。
 2. **容器内并行开发**：按本容器规格拆 **4–6 路**独立 git worktree（建议放仓库外路径如 `/tmp/hq-wt-<子任务id>`，避免污染主工作区），每路严格遵守本会话获授的独占写界与公共收敛文件清单。
-3. **写界自检**：合并本会话各子任务前，核对 `git diff --name-only <基线>..HEAD`，确认 **100% 落在声明写界与已获授公共收敛文件内**，零触碰 HQ 独占文件与未授权公共文件。
+3. **写界自检**：合并本会话各子任务前，核对 `git diff --no-renames --name-only <基线> HEAD`（改名、移动、删除的旧路径也算），确认 **100% 落在声明写界与已获授公共收敛文件内**，零触碰 HQ 独占文件与未授权公共文件。
 4. **独立只读安全/质量审查**：在本会话内另派 **1 个独立只读审查子 Agent**——**绝不传入实现者的自评摘要或结论，只给代码 diff 与验收标准**；发现问题就修并复审，直至 **`0 Critical / 0 High / 0 Medium`（`VERDICT: PASS`）**。
 5. **全量本地 CI**：跑本批次所需的类型检查、单测、lint 与集成测试。若涉及 Docker 集成测试，强制用 `flock`（如 `flock /tmp/hq-docker-it.lock <测试命令>`）串行容器防 OOM；**严禁执行 `docker volume prune`**。
-6. **变基推送**：`git fetch origin <目标分支> && git rebase origin/<目标分支>`，按 PLAYBOOK `federated.push_policy` 推送（默认 `direct` 直推目标分支；设为 `branch` 时推送 `hq/<会话id>` 由 HQ 审后合入）。禁止强推他人提交。
+6. **变基、写界终检、推送**：
+   - 变基：`git fetch origin <目标分支> && git rebase origin/<目标分支>`，变基后重跑受影响的验证。
+   - **写界终检**（在最后一次提交和变基之后、推送之前做；之后又提交或变基过就重做）：`git status --short` 没有输出；记下 `<目标旧提交>` = `git merge-base HEAD origin/<目标分支>`、`<候选提交>` = `git rev-parse HEAD`，`git diff --no-renames --name-only <目标旧提交> <候选提交>` 100% 落在写界与已获授公共收敛文件内。本会话读得到锁表时直接运行 `federated-locks.py audit --file <锁表> --id <会话id> --target origin/<目标分支> --candidate HEAD`（它连暂存、未暂存、未跟踪项一起查）。
+   - 推送：终检通过后按 PLAYBOOK `federated.push_policy` 推送（默认 `direct` 直推目标分支；设为 `branch` 时推送 `hq/<会话id>` 由 HQ 审后合入）。直推被拒（目标分支又变了）：重新变基、验证、终检后再推；终检做不了或反复推不上去：改推 `hq/<会话id>`。**`PARTIAL`（没做完）一律不直推**，推 `hq/<会话id>`（或 `hq/wip-<会话id>`）。禁止强推他人提交。
 7. **清理工作区**：删除本会话创建的全部临时 worktree 与临时分支，执行 `git worktree prune`。
-8. **输出收口卡片**：最后一条消息严格输出标准 `【HQ 同步汇报卡片】`（可运行 `scripts/federated-locks.py render-report --kind sync ... --markdown` 生成），方便用户 1 秒复制回 HQ。
+8. **输出收口卡片**：最后一条消息严格输出标准 `【HQ 同步汇报卡片】`，`目标分支与提交` 填终检的 `<目标旧提交>..<候选提交>`（可运行 `scripts/federated-locks.py render-report --kind sync ... --markdown` 生成；各字段要显式传入，没传的会写成“未提供”），方便用户 1 秒复制回 HQ。
 
 > **中途快捷汇报与安全刹车**：外部会话运行中或完工后，用户随时可发 `/hq --report`（只读即时生成 `【HQ 同步汇报卡片】`/`【HQ 释放锁报备】`，不中断执行）或 `/hq --stop [--push|--no-push|--now]`（在最近安全边界停下 → 校验并推送已验证提交或将半成品推到 `hq/wip-<会话id>` 备份 → 清理 worktree 且不碰 HQ 独占文件 → 自动输出 `DONE`/`PARTIAL` 同步卡片或释放锁卡片，详见 `SKILL.md`「状态汇报与安全停机」）。
 
@@ -216,24 +222,31 @@ HQ 每次通过 `/hq --pack [N]`、`/hq --fed` 或收口自动接力输出外部
 收口状态: DONE | PARTIAL
 完成任务: T-101, T-102
 未完成任务: none | <未完成任务ID与中断点>
-目标分支与提交: main @ <base_sha>..<head_sha>
-改动文件数与摘要: <git diff --stat 末尾行>
-独立只读审查: VERDICT: PASS (0 Critical / 0 High / 0 Medium)
-本地CI验证: <命令与通过结果摘要>
-清理状态: worktree 与临时分支已清理
-衍生/遗留风险: none
+目标分支与提交: main @ <目标旧提交>..<候选提交>
+改动文件数与摘要: <git diff --stat <目标旧提交> <候选提交> 末尾行>
+独立只读审查: <审查结论原文，如 VERDICT: PASS (0 Critical / 0 High / 0 Medium)；没做就写“未独立审查”>
+本地CI验证: <命令与结果摘要>
+清理状态: <worktree 与临时分支是否已清理>
+衍生/遗留风险: none | <写界外发现的问题、做的假设>
 执行端: codex
 执行模型: <模型> / medium
 用时: 38 分钟
 ```
 
-> 兼容说明：省略 `收口状态` 与 `未完成任务` 两行的旧卡片默认按 `收口状态: DONE`、`未完成任务: none` 处理；`执行端`、`执行模型`、`用时` 三行可选，缺了照常解析（runs 记录按 0.6 处理）。外部会话可用 `scripts/federated-locks.py render-report --kind sync ... [--executor --model --effort --minutes] --markdown` 一键生成。
+- **`<目标旧提交>..<候选提交>`** 是执行端推送前写界终检用的那一对提交：`<目标旧提交>` 是最后一次变基之后的 `git merge-base HEAD origin/<目标分支>`，`<候选提交>` 是当时的 HEAD。不填派发时的 `base_sha`：按提示词变基之后，`base_sha..HEAD` 会把目标分支上别人的提交也算进来。
+- **卡片是执行端的声明，只用来触发核对。** HQ 不凭卡片上的 `DONE`、`VERDICT: PASS`、“已清理”放行或释锁，以自己做的审计、审核和验证为准。某一栏写着 `未提供`、整行缺失，或几栏互相矛盾（如 `DONE` 却列了未完成任务）时，按“没有这项证据”处理：HQ 自己核对，核对不了就向用户问清，不替执行端补成通过。
+- **用脚本生成**：`scripts/federated-locks.py render-report --kind sync --status <DONE|PARTIAL> --tasks <已完成> [--remaining <未完成>] --repo . --base <目标旧提交> --review "<审查结论>" --ci "<CI 摘要>" [--cleanup <清理状态>] [--risks <风险>] [--executor --model --effort --minutes] --markdown`。脚本不替执行端填结论：没传的字段一律写 `未提供`（传了 `--status DONE` 时 `未完成任务` 记 `none`；有 `--repo` 时 `清理状态` 只报 `git worktree list` 看到的）；互相冲突的字段（`DONE` 却有未完成任务、`PARTIAL` 却写 `none`、同一任务既完成又未完成、`DONE` 却带 `VERDICT: FAIL`）直接拒绝，退出码 2，不生成卡片。
+- **兼容**：`执行端`、`执行模型`、`用时` 三行可选，缺了照常解析（runs 记录按 0.6 处理）。旧卡片省略 `收口状态` 时不再默认当成 `DONE`，按未提供处理；省略 `未完成任务` 时，只有明确写了 `收口状态: DONE` 才视为 `none`。
 
 **HQ 自动响应（对应 `/hq --sync`）**：
-1. `git fetch origin && git pull --ff-only`（或拉取对应 `hq/<id>` / `hq/wip-<id>` 分支）；
-2. 运行 `federated-locks.py audit --file <锁表> --id <id> --repo . --range <base_sha>..HEAD` 执行 **`git diff --name-only` 零越界审计**：
+1. `git fetch origin`（`push_policy: branch` 时另取 `hq/<id>` / `hq/wip-<id>` 分支）。**先审计、后合并**：审计通过之前不 `merge`、不 `pull` 候选分支——合并之后候选已经在目标里，再取分叉点就审不到这批改动了。
+2. 运行 `federated-locks.py audit` 做**零越界审计**。脚本用 `git diff --no-renames --name-only -z` 取文件：改名的新旧两端都审，中文文件名不转义。区间按推送方式取：
+   - **分支模式**（候选在 `hq/<id>`）：`federated-locks.py audit --file <锁表> --id <id> --repo . --target origin/<目标分支> --candidate origin/hq/<id>`，审“合并前的目标与候选的共同基点..候选”。先确认 `git rev-parse origin/hq/<id>` 就是卡片里的 `<候选提交>`；同机无远程时两个引用换成本地分支名。
+   - **直推模式**（候选已经在目标分支上）：执行端在最终变基和提交之后、推送之前自审过 `<目标旧提交>..<候选提交>`，卡片报的就是这一对。HQ 先核对候选确实在目标上（`git merge-base --is-ancestor <候选提交> origin/<目标分支>`），再运行 `federated-locks.py audit --file <锁表> --id <id> --repo . --range <目标旧提交>..<候选提交> --ignore-worktree`（`--repo` 是 HQ 自己的检出，它没提交的台账、看板改动不属于候选）。卡片没给这一对提交、提交对不上，或区间里混进了别的会话的提交：不放行，请执行端改推 `hq/<id>`，按分支模式重交。`PARTIAL` 不许直推：卡片写 `PARTIAL` 却直推了目标分支，同样按越界处理。
+   - **一个文件都没审到默认判失败**（`error: empty_change_set`，退出码 1）：多半是区间取错了，例如分支模式下拿 `<base_sha>..HEAD` 去审，而 HQ 的 HEAD 还停在基线上。确认是只读或无需改动的任务，才加 `--allow-empty`。
+   - `--repo` 的 HEAD 就是候选提交时（在执行端自己的工作区里审），脚本另列暂存、未暂存、未跟踪项（输出的 `worktree`），其中越界的同样判失败。
    - 若存在 `hq_exclusive` 或 `outside_scope` 越界：暂停自动释锁，列出越界文件并决定回退/剥离或补审；
-   - 零越界且审查/CI 证据齐全（`DONE`）：运行 `federated-locks.py unlock --file <锁表> --id <id> --reason done`，更新台账、看板与 `.hq/runs/<run_id>.jsonl`（`channel: "F"`）；
+   - 零越界且审查/CI 证据齐全（`DONE`；审查或 CI 一栏是 `未提供`、“未独立审查”时不算齐全，HQ 先按 `SKILL.md` 第 8 步自己审核、验证）：运行 `federated-locks.py unlock --file <锁表> --id <id> --reason done`，更新台账、看板与 `.hq/runs/<run_id>.jsonl`（`channel: "F"`）；
    - 若 `收口状态: PARTIAL` 且零越界：运行 `federated-locks.py unlock --file <锁表> --id <id> --reason partial`，将 `完成任务` 标 `DONE`，把 `未完成任务` 及其中断点回流 `READY` 队列以便重派；
 3. **自动接力（`federated.auto_relay: true` 时默认开启）**：**不等用户追问**，立即重算 DAG 新解锁任务（含 `PARTIAL` 回流任务），调 `federated-locks.py check-plan` 与 `render-cards`，直接输出下一批可顶替该空位的**成对启动包（启动提示词 + 单项/组合 `【HQ 开工报备】`）**；若 DAG 已全部排空或仅剩本机专属线，明确说明。
 
@@ -252,7 +265,7 @@ HQ 每次通过 `/hq --pack [N]`、`/hq --fed` 或收口自动接力输出外部
 ```
 
 **HQ 自动响应（对应 `/hq --unlock <id>`）**：
-1. 运行 `federated-locks.py unlock --file <锁表> --id <id> --reason <aborted|timeout|blocked|paused>` 立即释放其写锁与公共收敛文件；
+1. 运行 `federated-locks.py unlock --file <锁表> --id <id> --reason <aborted|timeout|blocked|paused>` 立即释放其写锁与公共收敛文件；`远端分支状态` 是 `未提供` 时（`render-report` 没传 `--remote-status` 就是这样），先用 `git ls-remote origin 'hq/<id>' 'hq/wip-<id>'` 看有没有已推送的半成品，再决定任务从哪里接着做；
 2. 将对应任务状态从 `RUNNING` 回流为 `READY`（或 `BLOCKED`），更新台账并告知当前可重派的新批次。
 
 ---
@@ -269,18 +282,18 @@ HQ 每次通过 `/hq --pack [N]`、`/hq --fed` 或收口自动接力输出外部
 
 ## 5. 校验脚本 `scripts/federated-locks.py` 接口速查
 
-零外部依赖（纯 Python 3 标准库），默认输出 JSON；退出码：`0` 通过、`1` 冲突/越界/锁不存在、`2` 参数或文件非法。
+零外部依赖（纯 Python 3 标准库），默认输出 JSON；退出码：`0` 通过、`1` 冲突/越界/审计空集/锁不存在、`2` 参数或文件非法（含 `render-report` 字段互相冲突）。
 
 | 子命令 | 作用 |
 |---|---|
 | `init --file <锁表> [--hq-exclusive a,b] [--convergent c,d] [--force]` | 初始化或更新锁表结构（默认保留已有活跃锁） |
 | `check-plan --file <锁表> --plan <plan.json \| ->` | 校验候选批次之间及与现有活跃锁是否零写界重叠、零触碰 HQ 独占文件、公共收敛文件唯一归属 |
 | `lock --file <锁表> --id <S1> [--writes <csv>] [--convergent <csv>] [--tasks <csv>] [--branch <br>] [--note <str>] [--model <m> --effort <e> --executor <x>]` | 校验通过后原子写入活跃写锁；同 ID 有预留时转为活跃锁并继承预留里的写界和元数据；冲突时返回码 1 且不改动文件 |
-| `audit --file <锁表> --id <S1> [--repo <dir>] (--range <base..head> \| --files <csv> \| --files-file <path>)` | 核验实际改动文件 100% 落在声明写界+收敛文件内且未触碰 HQ 独占文件 |
+| `audit --file <锁表> --id <S1> [--repo <dir>] (--target <合并前目标> --candidate <候选提交> \| --range <起点..终点> \| --files <csv> \| --files-file <path>) [--allow-empty] [--ignore-worktree]` | 核验实际改动文件 100% 落在声明写界+收敛文件内且未触碰 HQ 独占文件。`--target/--candidate` 审两者的共同基点到候选（分支模式合并前、执行端推送前自审）；`--range` 的起点必须是终点的祖先（直推模式用 `<目标旧提交>..<候选提交>`），`A...B` 等同 `--target A --candidate B`。改名两端都审、文件名不转义；一个文件都没审到默认失败（`--allow-empty` 放行）；`--repo` 的 HEAD 是候选提交时另列暂存、未暂存、未跟踪项，越界即失败（`--ignore-worktree` 跳过）。输出带解析后的 `base`、`candidate`（和 `target`）提交，合并前可据此确认还是同一个提交 |
 | `unlock --file <锁表> --id <S1> [--reason done\|partial\|aborted\|timeout\|cancel\|manual]` | 释放活跃锁或撤销预留包，记入 `history` |
 | `status --file <锁表> [--markdown]` | 输出当前活跃锁、预留包与公共收敛文件归属（JSON 或 Markdown 表） |
 | `render-cards --plan <plan.json \| -> [--file <锁表>] [--reserve [--ttl-h <小时>] [--pack-id <id>]] [--markdown]` | 校验计划无冲突（含活跃锁与预留包）后生成单项版 + 多批组合版 `【HQ 开工报备】` 文案；`--reserve` 同时把这批登记为预留 |
 | `render-prompt --plan <plan.json> [--file <锁表>] [--id <S1>] [--repo <名或地址>] [--base-sha <sha>] [--push branch\|direct] [--parallel <n>] [--out-dir <目录>] [--strict] [--markdown]` | 按固定模板生成外部任务包的**模型中立**启动提示词（任务说明取批次的 `brief` 文件，禁止修改清单从计划和锁表算出），包头给出推荐模型/思考深度和对应执行端的设置方法；检查任务说明里的模型/厂商名、宿主专有写法、思考深度设置并给出 `warnings`，`--strict` 时有警告退出码 3 |
-| `render-report --kind sync\|release --id <S1> [--status DONE\|PARTIAL] [--repo <dir> --base <ref>] [--executor <x> --model <m> --effort <e> --minutes <n>] [--markdown]` | 自动从 git 提取提交区间、`diff --stat` 摘要与 worktree 状态，生成标准 `【HQ 同步汇报卡片】`（`DONE`/`PARTIAL`）或 `【HQ 释放锁报备】` |
+| `render-report --kind sync\|release --id <S1> [--status DONE\|PARTIAL] [--tasks <csv>] [--remaining <文本>] [--repo <dir> --base <目标旧提交>] [--review <结论>] [--ci <摘要>] [--cleanup <状态>] [--risks <文本>] [--executor <x> --model <m> --effort <e> --minutes <n>] [--markdown]` | 生成标准 `【HQ 同步汇报卡片】`（`DONE`/`PARTIAL`）或 `【HQ 释放锁报备】`；有 `--repo --base` 时从 git 提取分支、提交区间、`diff --stat` 摘要和 worktree 数。**没传的字段一律写“未提供”**（JSON 输出的 `missing` 列出是哪几栏），不替执行端填 `DONE`、`VERDICT: PASS`、“已清理”；互相冲突的字段退出码 2，不生成卡片 |
 
 **计划 JSON**：批次数组，或 `{"batches": [...], "hq_exclusive_files": [...], "convergent_files": [...]}`。每个批次：`id`（必填）、`writes`/`convergent`（至少一个）、`tasks`、`branch`（默认 `main`）、`note`；`/hq --pack` 另带可选的 `title`、`tier`（`T0`–`T4`）、`model`、`effort`（`minimal/low/medium/high/xhigh/max/none`）、`est_min`、`pack_id`，以及 `render-prompt` 用的 `brief`（任务说明文件路径，相对计划文件）；计划对象顶层可带 `repo`、`base_sha`、`push`（`branch`/`direct`）。不带这些字段的旧计划照常可用，卡片格式不变。

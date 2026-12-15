@@ -17,8 +17,15 @@ be_argv() {
   esac
   STDIN_SRC=brief
 }
+# 实际隔离能力（cli-worker 启动前核对）：opencode 没有只限工作区的档位，workspace-write 实际等同全权限
+be_isolation() {
+  case $SANDBOX in
+    read-only) echo "read-only --agent plan：内置的只读 agent（CLI 权限配置，不是 OS 沙箱；未实机运行）";;
+    *) echo "danger-full-access opencode 没有只限工作区的沙箱：--auto 会批准未被显式拒绝的全部权限（含 shell），能读写工作区以外的文件、执行任意命令并联网";;
+  esac
+}
 be_usage() {
-  python3 - "$1" <<'PY'
+  python3 -I - "$1" <<'PY'
 import sys,json
 def n(x): return x if isinstance(x,(int,float)) and not isinstance(x,bool) else None
 tokens=None; cost=None; source=None

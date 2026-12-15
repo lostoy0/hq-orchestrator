@@ -13,8 +13,16 @@ be_argv() {
   fi
   STDIN_SRC=brief
 }
+# 实际隔离能力（cli-worker 启动前核对）：codex 的三档都由 OS 沙箱（seatbelt / landlock）落实
+be_isolation() {
+  case $SANDBOX in
+    read-only) echo "read-only codex 的 OS 沙箱：只读";;
+    workspace-write) echo "workspace-write codex 的 OS 沙箱：只能写工作区（.git 受保护），默认不联网";;
+    *) echo "danger-full-access 不设沙箱";;
+  esac
+}
 be_usage() {
-  python3 - "$1" <<'PY'
+  python3 -I - "$1" <<'PY'
 import sys,json
 def n(x): return x if isinstance(x,(int,float)) and not isinstance(x,bool) else None
 tokens=None; cost=None; source=None

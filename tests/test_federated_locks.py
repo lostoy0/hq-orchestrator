@@ -220,10 +220,11 @@ class FederatedLocksTest(unittest.TestCase):
             capture_output=True, text=True, check=True,
         ).stdout.strip()
 
-        # 1) DONE sync card auto-extracted from real git repo
+        # 1) DONE sync card auto-extracted from real git repo; verdicts are passed in, never defaulted
         d_done = self.run_json(
-            "render-report", "--kind", "sync", "--id", "S1",
+            "render-report", "--kind", "sync", "--id", "S1", "--status", "DONE",
             "--tasks", "T1,T2", "--repo", repo, "--base", "HEAD~1",
+            "--review", "VERDICT: PASS (0 Critical / 0 High / 0 Medium)",
             "--ci", "pytest 12 passed",
         )
         self.assertTrue(d_done["ok"])
@@ -239,7 +240,11 @@ class FederatedLocksTest(unittest.TestCase):
         self.assertIn("1 file changed", card)
         self.assertIn("独立只读审查: VERDICT: PASS", card)
         self.assertIn("本地CI验证: pytest 12 passed", card)
-        self.assertIn("清理状态: worktree 与临时分支已清理", card)
+        # 清理状态只写从 git 实际看到的：没有额外 worktree；临时分支没核对就不说“已清理”
+        self.assertIn("清理状态: 未发现额外 worktree（临时分支未核对）", card)
+        self.assertNotIn("已清理", card)
+        self.assertIn("衍生/遗留风险: 未提供", card)
+        self.assertEqual(d_done["missing"], ["衍生/遗留风险"])
 
         # 2) PARTIAL sync card with --remaining and --markdown
         md_partial = self.run_cli(
@@ -250,7 +255,8 @@ class FederatedLocksTest(unittest.TestCase):
         self.assertTrue(md_partial.startswith("```text\n"))
         self.assertIn("收口状态: PARTIAL", md_partial)
         self.assertIn("未完成任务: T2", md_partial)
-        self.assertIn("未运行独立审查（PARTIAL 收口）", md_partial)
+        self.assertIn("独立只读审查: 未提供", md_partial)
+        self.assertNotIn("未运行独立审查", md_partial)
 
         # 3) Release lock card (JSON + markdown)
         d_rel = self.run_json(
@@ -523,8 +529,11 @@ class FederatedLocksTest(unittest.TestCase):
         # target != branch：推 HEAD:hq/<id>，禁止推目标分支
         s1 = out["prompts"][0]["prompt"]
         push = [l for l in s1.splitlines() if l.startswith("- 推送：")][0]
-        self.assertIn("git rebase origin/main`，然后 `git push origin HEAD:hq/S1`", push)
+        self.assertIn("`git push origin HEAD:hq/S1`", push)
         self.assertIn("**不要推送到 main**", push)
+        rebase = [l for l in s1.splitlines() if l.startswith("- 变基：")][0]
+        self.assertIn("`git fetch origin && git rebase origin/main`", rebase)
+        self.assertLess(s1.index(rebase), s1.index(push))
         self.assertEqual(self._load_module().push_contradictions(s1), [])
 
     def test_render_prompt_self_check_rejects_push_contradiction(self):
@@ -550,6 +559,139 @@ class FederatedLocksTest(unittest.TestCase):
         self.assertIn("执行模型: gpt-6 / high", card)
         self.assertIn("用时: 38 分钟", card)
         self.run_cli(*base, "--minutes", "-1", rc=2)
+
+
+    # ---- 2026-12-15 交叉评审 A6：同步卡片缺省一律“未提供”，互相冲突的字段拒绝（AG-02、CX-06、B-09）----
+    SYNC_FIELDS = ("收口状态", "完成任务", "未完成任务", "目标分支与提交", "改动文件数与摘要",
+                   "独立只读审查", "本地CI验证", "清理状态", "衍生/遗留风险")
+
+    def test_render_report_sync_defaults_are_not_provided(self):
+        # 最小调用：只给会话 ID，没做审查、没跑 CI、没给仓库。卡片不能替执行端签“DONE / PASS / 已清理”
+        d = self.run_json("render-report", "--kind", "sync", "--id", "S1")
+        card = d["card"]
+        fields = dict(l.split(": ", 1) for l in card.splitlines()[1:])
+        self.assertEqual(fields["会话ID"], "S1")
+        for name in self.SYNC_FIELDS:
+            self.assertEqual(fields[name], "未提供", name)
+        for claim in ("DONE", "PASS", "已清理", "none", "main"):
+            self.assertNotIn(claim, card)
+        self.assertIsNone(d["status"])
+        self.assertEqual(d["missing"], list(self.SYNC_FIELDS))
+        r = self.run_cli("render-report", "--kind", "sync", "--id", "S1", "--markdown")
+        self.assertIn("收口状态: 未提供", r.stdout)
+        self.assertNotIn("VERDICT: PASS", r.stdout)
+        # --markdown 没有 JSON 的 missing 字段：缺了哪几栏在 stderr 提醒，卡片本身（stdout）保持可直接复制
+        self.assertTrue(r.stdout.startswith("```text\n") and r.stdout.rstrip().endswith("```"))
+        for name in ("收口状态", "独立只读审查", "本地CI验证"):
+            self.assertIn(name, r.stderr)
+        full = self.run_cli("render-report", "--kind", "sync", "--id", "S1", "--status", "DONE", "--tasks", "T1",
+                            "--branch", "main", "--range", "abc1234..def5678", "--stat", "1 file changed",
+                            "--review", "未独立审查", "--ci", "pytest 3 passed", "--cleanup", "已清理",
+                            "--risks", "none", "--markdown")
+        self.assertEqual(full.stderr, "")
+
+    def test_render_report_partial_without_review_is_not_provided(self):
+        d = self.run_json("render-report", "--kind", "sync", "--id", "S1", "--status", "PARTIAL",
+                          "--tasks", "T1", "--remaining", "T2：卡在迁移")
+        self.assertEqual(d["status"], "PARTIAL")
+        self.assertIn("收口状态: PARTIAL", d["card"])
+        self.assertIn("未完成任务: T2：卡在迁移", d["card"])
+        self.assertIn("独立只读审查: 未提供", d["card"])
+        self.assertIn("独立只读审查", d["missing"])
+
+    def test_render_report_repo_fields_come_from_git_or_are_not_provided(self):
+        # --repo 指向的不是 git 仓库：拒绝，不拿“main”“已清理”顶上
+        notrepo = os.path.join(self.tmp, "notrepo")
+        os.makedirs(notrepo)
+        ceiling = dict(os.environ, GIT_CEILING_DIRECTORIES=self.tmp)  # 临时目录碰巧在某个仓库里时也不往上找
+        r = subprocess.run([sys.executable, SCRIPT, "render-report", "--kind", "sync", "--id", "S1", "--repo", notrepo],
+                           capture_output=True, text=True, env=ceiling)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertIn("不是 git 仓库", r.stderr)
+        # 给了 --repo 忘了 --base：分支和 worktree 数来自 git，提交区间和摘要是未提供
+        repo = os.path.join(self.tmp, "r")
+        subprocess.run(["git", "init", "-q", "-b", "feature/x", repo], check=True)
+        subprocess.run(["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q",
+                        "--allow-empty", "-m", "base"], check=True)
+        card = self.run_json("render-report", "--kind", "sync", "--id", "S1", "--repo", repo, "--tasks", "T-1")["card"]
+        self.assertIn("目标分支与提交: feature/x @ 未提供", card)
+        self.assertIn("改动文件数与摘要: 未提供", card)
+        self.assertIn("清理状态: 未发现额外 worktree（临时分支未核对）", card)
+        # 游离 HEAD 读不出分支名：写未提供，不猜 main
+        subprocess.run(["git", "-C", repo, "checkout", "-q", "--detach"], check=True)
+        card = self.run_json("render-report", "--kind", "sync", "--id", "S1", "--repo", repo)["card"]
+        self.assertIn("目标分支与提交: 未提供", card)
+        self.assertNotIn("main", card)
+
+    def test_render_report_rejects_conflicting_fields(self):
+        base = ["render-report", "--kind", "sync", "--id", "S1"]
+        # DONE 却还有未完成任务
+        r = self.run_cli(*base, "--status", "DONE", "--tasks", "T1", "--remaining", "T2：卡在迁移", rc=2)
+        self.assertIn("DONE", r.stderr)
+        self.assertEqual(r.stdout, "")
+        # PARTIAL 却声明没有未完成任务
+        self.run_cli(*base, "--status", "PARTIAL", "--tasks", "T1", "--remaining", "none", rc=2)
+        # DONE 却带着不通过的审查结论
+        self.run_cli(*base, "--status", "DONE", "--tasks", "T1", "--review", "VERDICT: FAIL (1 High)", rc=2)
+        # 同一个任务既在“完成”又在“未完成”
+        r = self.run_cli(*base, "--status", "PARTIAL", "--tasks", "T1,T2", "--remaining", "T2：卡在迁移", rc=2)
+        self.assertIn("T2", r.stderr)
+        # 不冲突的组合照常生成
+        self.run_json(*base, "--status", "DONE", "--tasks", "T1", "--remaining", "none", "--review", "未独立审查")
+        self.run_json(*base, "--status", "PARTIAL", "--tasks", "T1", "--remaining", "T2",
+                      "--review", "VERDICT: FAIL (1 High)")
+
+    def test_render_report_release_remote_status_default_is_not_provided(self):
+        card = self.run_json("render-report", "--kind", "release", "--id", "S2", "--reason", "blocked")["card"]
+        self.assertIn("远端分支状态: 未提供", card)
+        self.assertNotIn("未推送", card)
+
+    # ---- 2026-12-15 交叉评审 A4：提示词的写界终检放在最终变基和提交之后、推送之前（AG-D01、Codex 终审）----
+    def _section(self, prompt, n):
+        return prompt.split("\n## %d. " % n)[1].split("\n## %d. " % (n + 1))[0]
+
+    def test_render_prompt_final_scope_check_follows_rebase_and_uses_actual_base(self):
+        base = "0123456789abcdef0123456789abcdef01234567"
+        s1 = self.run_json("render-prompt", "--plan", self._prompt_plan(), "--id", "S1")["prompts"][0]["prompt"]
+        sec5, sec6 = self._section(s1, 5), s1.split("\n## 6. ")[1]
+        order = [sec5.index(x) for x in ("git rebase origin/main", "git merge-base HEAD origin/main",
+                                          "git diff --no-renames --name-only <OLD> <NEW>",
+                                          "git push origin HEAD:hq/S1")]
+        self.assertEqual(order, sorted(order), sec5)
+        self.assertIn("git status --short", sec5)
+        self.assertIn(base, sec5)   # 取不到共同基点（没有远程）时才回退到派发基线
+        # 卡片模板不再把派发时的旧基线写死成区间起点（变基后它会把别人的提交算进来）
+        self.assertNotIn("%s.." % base[:12], sec6)
+        self.assertIn("目标分支与提交: main @ <OLD>..<NEW>", sec6)
+        self.assertIn("git diff --stat <OLD> <NEW>", sec6)
+        self.assertNotIn("git diff --name-only %s..HEAD" % base, s1)
+        self.assertEqual(self._load_module().lint_pack_text(s1), [])
+
+    def test_render_prompt_final_scope_check_when_target_is_the_task_branch(self):
+        plan = self.write_plan({"repo": "git@github.com:acme/shop.git", "base_sha": "0123456789abcdef0123456789abcdef01234567",
+                                "batches": [{"id": "S1", "writes": ["apps/api/**"], "branch": "hq/S1",
+                                             "brief": "S1.brief.md"}]}, "same2.json")
+        self._prompt_plan()   # writes S1.brief.md
+        s1 = self.run_json("render-prompt", "--plan", plan)["prompts"][0]["prompt"]
+        sec5 = self._section(s1, 5)
+        self.assertLess(sec5.index("git merge-base HEAD origin/hq/S1"), sec5.index("`git push origin HEAD:hq/S1`"))
+        self.assertIn("再重做终检", [l for l in sec5.splitlines() if l.startswith("- 推送：")][0])
+        self.assertEqual(self._load_module().push_contradictions(s1), [])
+
+    def test_render_prompt_direct_push_checks_before_push_and_partial_goes_to_task_branch(self):
+        fl = self._load_module()
+        s1 = self.run_json("render-prompt", "--plan", self._prompt_plan(push="direct"), "--id", "S1")["prompts"][0]["prompt"]
+        sec5 = self._section(s1, 5)
+        order = [sec5.index(x) for x in ("git rebase origin/main", "git diff --no-renames --name-only <OLD> <NEW>",
+                                          "git push origin HEAD:main")]
+        self.assertEqual(order, sorted(order), sec5)
+        # 目标变了（推送被拒）要重新变基、验证、终检
+        self.assertTrue([l for l in sec5.splitlines() if "被拒绝" in l and "终检" in l], sec5)
+        # 部分交付不许直推：改推任务分支
+        self.assertTrue([l for l in sec5.splitlines() if "PARTIAL" in l and "git push origin HEAD:hq/S1" in l], sec5)
+        self.assertEqual(fl.push_contradictions(s1), [])
+        self.assertEqual(fl.lint_pack_text(s1), [])
 
 
 if __name__ == "__main__":

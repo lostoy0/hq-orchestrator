@@ -8,12 +8,17 @@ Subcommands:
   federated-locks.py check-plan   --file FILE --plan PLAN_JSON
   federated-locks.py lock         --file FILE --id ID [--writes CSV] [--convergent CSV] [--tasks CSV] [--branch BR] [--note TEXT]
                                   [--model M] [--effort E] [--executor X]   (same id as a pending reservation => converts it to active)
-  federated-locks.py audit        --file FILE --id ID [--repo DIR] (--range RANGE | --files CSV | --files-file PATH)
+  federated-locks.py audit        --file FILE --id ID [--repo DIR] (--target REF --candidate REF | --range A..B | --files CSV | --files-file PATH)
+                                  [--allow-empty] [--ignore-worktree]
+                                  (audits merge-base(target, candidate)..candidate with --no-renames / NUL-split names;
+                                   zero files fails unless --allow-empty; uncommitted items of the candidate's worktree are listed)
   federated-locks.py unlock       --file FILE --id ID [--reason REASON]   (also cancels a pending reservation)
   federated-locks.py status        --file FILE [--markdown]
   federated-locks.py render-cards  --plan PLAN_JSON [--file FILE] [--reserve [--ttl-h H] [--pack-id ID]] [--markdown]
-  federated-locks.py render-report --kind sync|release --id ID [--status DONE|PARTIAL] [--repo DIR --base REF]
+  federated-locks.py render-report --kind sync|release --id ID [--status DONE|PARTIAL] [--tasks CSV] [--remaining TEXT]
+                                  [--repo DIR --base REF] [--review TEXT] [--ci TEXT] [--cleanup TEXT] [--risks TEXT]
                                   [--model M --effort E --executor X --minutes N] [--markdown]
+                                  (fields the caller does not supply are rendered as 未提供; contradictory fields exit 2)
 
 Plan batches may carry optional pack metadata: title, tier (T0-T4), model, effort, est_min, pack_id.
 Pending reservations (render-cards --reserve) occupy write scopes like active locks until they
@@ -21,8 +26,8 @@ expire (default 24h) or are converted by `lock` / cancelled by `unlock`.
 
 Exit codes:
   0  ok / zero conflicts / zero violations
-  1  conflict, scope violation, or missing active lock id
-  2  bad arguments, invalid path, or unreadable/corrupt input
+  1  conflict, scope violation, audit with nothing to check, or missing active lock id
+  2  bad arguments, invalid path, unreadable/corrupt input, or contradictory render-report fields
 """
 import argparse
 import datetime
@@ -625,12 +630,76 @@ def cmd_lock(args):
     return 0
 
 
-def _collect_audit_files(args):
-    modes = sum(1 for x in (args.range, args.files, args.files_file) if x is not None)
+def _git_bytes(repo, *git_args):
+    """Run git in `repo`; return (returncode, raw stdout bytes, stderr text).
+
+    An audit only reads: GIT_OPTIONAL_LOCKS=0 keeps `git status` from rewriting the index of the audited checkout.
+    """
+    try:
+        r = subprocess.run(["git", "-C", repo] + list(git_args), capture_output=True,
+                           env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+    except OSError as e:
+        die("运行不了 git: %s" % e, 2)
+    return r.returncode, r.stdout, r.stderr.decode("utf-8", "replace").strip()
+
+
+def _z_names(raw):
+    """Names from NUL-delimited git output. With -z git prints file names as they are, never quoted."""
+    return [x.decode("utf-8", "replace") for x in raw.split(b"\0") if x]
+
+
+def _resolve_commit(repo, ref, what):
+    """Full sha of the commit `ref` names. Resolving first means git never sees a caller-supplied range/option."""
+    ref = (ref or "").strip()
+    if not ref or ref.startswith("-"):
+        die("%s不是合法的提交引用: %r" % (what, ref), 2)
+    rc, out, err = _git_bytes(repo, "rev-parse", "--verify", "--quiet", ref + "^{commit}")
+    sha = out.decode("ascii", "replace").strip()
+    if rc != 0 or not re.match(r"^[0-9a-f]{40,64}$", sha):
+        die("解析不了%s %s：%s" % (what, ref, err or "仓库里没有这个提交（还没取回就先 git fetch）"), 2)
+    return sha
+
+
+def _is_ancestor(repo, older, newer):
+    rc, _out, err = _git_bytes(repo, "merge-base", "--is-ancestor", older, newer)
+    if rc not in (0, 1):
+        die("git merge-base 失败: %s" % err, 2)
+    return rc == 0
+
+
+def _merge_base(repo, target, candidate):
+    rc, out, err = _git_bytes(repo, "merge-base", target, candidate)
+    lines = out.decode("ascii", "replace").split()
+    if rc != 0 or not lines:
+        die("目标 %s 与候选 %s 没有共同祖先，取不出共同基点%s" % (target[:12], candidate[:12], ("：" + err) if err else ""), 2)
+    return lines[0]
+
+
+def _diff_names(repo, base, head):
+    """Files that differ between two commits: both ends of a rename, real (unquoted) names."""
+    rc, out, err = _git_bytes(repo, "-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", base, head, "--")
+    if rc != 0:
+        die("git diff 失败: %s" % err, 2)
+    return _z_names(out)
+
+
+def _collect_audit(args):
+    """Files to audit plus how they were obtained: (files, info).
+
+    info["mode"] is "files", "range" (explicit start..end) or "target" (merge base of the pre-merge target
+    and the candidate .. candidate). Git modes carry the resolved shas: base, candidate and, for "target", target.
+    """
+    pair = args.target is not None or args.candidate is not None
+    modes = sum(1 for x in (args.range, args.files, args.files_file) if x is not None) + (1 if pair else 0)
     if modes != 1:
-        die("audit 必须且只能指定 --range、--files 或 --files-file 之一", 2)
+        die("audit 必须且只能指定一种来源：--target 加 --candidate、--range、--files 或 --files-file", 2)
+    if pair and (args.target is None or args.candidate is None):
+        die("--target 和 --candidate 必须成对给出：--candidate 是要审的候选提交（分支模式下是取回的 hq/<id>，"
+            "不是 HQ 当前的 HEAD），--target 是合并前的目标分支", 2)
+    info = {}
     if args.files is not None:
         raw_files = parse_csv(args.files)
+        info["mode"] = "files"
     elif args.files_file is not None:
         try:
             if args.files_file == "-":
@@ -641,16 +710,106 @@ def _collect_audit_files(args):
         except OSError as e:
             die("读不了文件清单 %s: %s" % (args.files_file, e), 2)
         raw_files = [l.strip() for l in text.splitlines() if l.strip()]
+        info["mode"] = "files"
     else:
-        cmd = ["git", "-C", args.repo, "diff", "--name-only", args.range]
-        r = subprocess.run(cmd, capture_output=True, text=True)
-        if r.returncode != 0:
-            die("git diff 失败: %s" % (r.stderr.strip() or r.stdout.strip()), 2)
-        raw_files = [l.strip() for l in r.stdout.splitlines() if l.strip()]
+        repo = args.repo
+        left = right = dots = None
+        if not pair:
+            m = re.match(r"^(.*?)(\.\.\.?)(.*)$", args.range.strip())
+            if not m:
+                die("--range 要写成 <起点>..<终点>，或 <目标>...<候选>（按共同基点）；单个引用是拿工作区去比，不是提交区间。"
+                    "未提交的改动不用另外比：在候选的工作区里审，暂存、未暂存、未跟踪项会另列", 2)
+            left, dots, right = m.group(1).strip() or "HEAD", m.group(2), m.group(3).strip() or "HEAD"
+        if pair or dots == "...":
+            target = _resolve_commit(repo, args.target if pair else left, "目标")
+            cand = _resolve_commit(repo, args.candidate if pair else right, "候选")
+            info.update(mode="target", target=target, candidate=cand, base=_merge_base(repo, target, cand))
+        else:
+            base = _resolve_commit(repo, left, "区间起点")
+            cand = _resolve_commit(repo, right, "区间终点")
+            if not _is_ancestor(repo, base, cand):
+                die("区间起点 %s 不是终点 %s 的祖先：两点区间会把起点一侧别人的提交也算成这次的改动。"
+                    "按共同基点审：--target %s --candidate %s" % (left, right, left, right), 2)
+            info.update(mode="range", base=base, candidate=cand)
+        raw_files = _diff_names(repo, info["base"], info["candidate"])
     try:
-        return norm_list(raw_files)
+        return norm_list(raw_files), info
     except ValueError as e:
         die("待审计路径非法: %s" % e, 2)
+
+
+def _parse_status_z(raw):
+    """Split `git status --porcelain=v1 -z` output into (staged, unstaged, untracked) path lists.
+
+    Entries are `XY path` separated by NUL; a rename/copy entry is `XY to` followed by one more field, the
+    source path. Both ends of a staged rename count as staged changes.
+    """
+    staged, unstaged, untracked = [], [], []
+    fields = raw.split(b"\0")
+    i = 0
+    while i < len(fields):
+        ent = fields[i]
+        i += 1
+        if len(ent) < 4:
+            continue
+        x, y = chr(ent[0]), chr(ent[1])
+        paths = [ent[3:].decode("utf-8", "replace")]
+        if x in "RC" or y in "RC":
+            if i < len(fields) and fields[i]:
+                paths.append(fields[i].decode("utf-8", "replace"))
+            i += 1
+        if x == "?":
+            untracked += paths
+        elif x != "!":
+            if x != " ":
+                staged += paths if x in "RC" else paths[:1]
+            if y != " ":
+                unstaged += paths if y in "RC" else paths[:1]
+    return staged, unstaged, untracked
+
+
+def _worktree_state(repo, candidate):
+    """Staged / unstaged / untracked paths in `repo`'s working tree, when its HEAD is the audited commit.
+
+    A working tree whose HEAD is some other commit belongs to someone else's work (HQ's own checkout while it
+    audits a fetched branch), so it is not examined.
+    """
+    rc, out, _err = _git_bytes(repo, "rev-parse", "--is-inside-work-tree")
+    if rc != 0 or out.strip() != b"true":
+        return {"checked": False, "reason": "no_worktree"}
+    rc, out, _err = _git_bytes(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    if rc != 0 or out.decode("ascii", "replace").strip() != candidate:
+        return {"checked": False, "reason": "head_is_not_candidate"}
+    rc, out, err = _git_bytes(repo, "-c", "core.quotePath=false", "-c", "status.renames=false",
+                              "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    if rc != 0:
+        die("git status 失败: %s" % err, 2)
+    staged, unstaged, untracked = _parse_status_z(out)
+    try:
+        return {"checked": True, "staged": norm_list(staged), "unstaged": norm_list(unstaged),
+                "untracked": norm_list(untracked)}
+    except ValueError as e:
+        die("工作区里有非法路径: %s" % e, 2)
+
+
+def _scope_violations(files, allowed, hq_ex):
+    out = []
+    for f in files:
+        if any(matches_file(ex, f) for ex in hq_ex):
+            out.append({"file": f, "reason": "hq_exclusive"})
+        elif not any(matches_file(pat, f) for pat in allowed):
+            out.append({"file": f, "reason": "outside_scope"})
+    return out
+
+
+EMPTY_HINTS = {
+    "candidate_in_target": "候选提交已经在目标里（没有新提交，或已经合入）：合并之后就取不出这批改动了。分支模式要在合并前审；"
+                           "直推模式审 --range <目标旧提交>..<候选提交>。",
+    "same_commit": "区间两端是同一个提交，一个文件都没审到。分支模式下 HQ 的 HEAD 不是候选："
+                   "改用 --target <合并前的目标> --candidate <取回的候选提交>。",
+    "no_file_changes": "区间里没有任何文件改动。",
+    "no_files_given": "文件清单是空的。",
+}
 
 
 def cmd_audit(args):
@@ -659,24 +818,61 @@ def cmd_audit(args):
     if not lrec:
         print(json.dumps({"ok": False, "error": "lock_not_found", "id": args.id}, ensure_ascii=False, indent=2))
         return 1
-    files = _collect_audit_files(args)
+    files, info = _collect_audit(args)
     allowed = norm_list((lrec.get("writes") or []) + (lrec.get("convergent") or []))
     hq_ex = st["hq_exclusive_files"]
-    violations = []
-    for f in files:
-        if any(matches_file(ex, f) for ex in hq_ex):
-            violations.append({"file": f, "reason": "hq_exclusive"})
-        elif not any(matches_file(pat, f) for pat in allowed):
-            violations.append({"file": f, "reason": "outside_scope"})
+    violations = _scope_violations(files, allowed, hq_ex)
     out = {
-        "ok": not violations,
+        "ok": True,
         "id": args.id,
         "checked_count": len(files),
         "violations": violations,
         "files": files,
+        "mode": info["mode"],
     }
+    for k in ("target", "base", "candidate"):
+        if info.get(k):
+            out[k] = info[k]
+    hints, warnings = [], []
+    wt_violations = []
+    if info["mode"] != "files":
+        # Uncommitted work is not part of the audited commit: list it separately and hold it to the same scope.
+        wt = {"checked": False, "reason": "ignored"} if args.ignore_worktree else _worktree_state(args.repo, info["candidate"])
+        if wt["checked"]:
+            for state in ("staged", "unstaged", "untracked"):
+                for v in _scope_violations(wt[state], allowed, hq_ex):
+                    wt_violations.append(dict(v, state=state))
+            wt["violations"] = wt_violations
+            pending = len(wt["staged"]) + len(wt["unstaged"]) + len(wt["untracked"])
+            if wt_violations:
+                hints.append("--repo 的工作区（HEAD 就是候选提交）里有没提交的越界改动，见 worktree.violations："
+                             "写界内的提交进去、写界外的移走，再重审。这里若是 HQ 自己的检出而不是执行端的工作区，加 --ignore-worktree。")
+            elif pending:
+                warnings.append("工作区还有 %d 项未提交的改动（暂存 %d、未暂存 %d、未跟踪 %d），不在本次审计的提交里；"
+                                "提交后候选会变，要重审" % (pending, len(wt["staged"]), len(wt["unstaged"]), len(wt["untracked"])))
+        out["worktree"] = wt
+    if violations and info["mode"] == "range":
+        hints.append("区间起点若是派发时的旧基线、而候选后来变基过，越界文件可能来自目标分支上别人的提交："
+                     "改用 --target <合并前的目标> --candidate <候选提交>，按共同基点重审。")
+    empty_fail = not files and not args.allow_empty
+    if empty_fail:
+        # Zero audited files is what a wrong range looks like; it must not read as "zero violations".
+        if info["mode"] == "files":
+            reason = "no_files_given"
+        elif info["base"] == info["candidate"]:
+            reason = "candidate_in_target" if info["mode"] == "target" else "same_commit"
+        else:
+            reason = "no_file_changes"
+        out["error"] = "empty_change_set"
+        out["empty_reason"] = reason
+        hints.append(EMPTY_HINTS[reason] + "确认是只读或无需改动的任务，才加 --allow-empty。")
+    if warnings:
+        out["warnings"] = warnings
+    if hints:
+        out["hint"] = " ".join(hints)
+    out["ok"] = not violations and not wt_violations and not empty_fail
     print(json.dumps(out, ensure_ascii=False, indent=2))
-    return 0 if not violations else 1
+    return 0 if out["ok"] else 1
 
 
 def cmd_unlock(args):
@@ -881,22 +1077,39 @@ def _git_run(repo, *git_args):
     )
 
 
+NOT_PROVIDED = "未提供"
+
+
 def _detect_branch(repo):
+    """Current branch name, or None when git cannot name one (detached HEAD, unborn branch)."""
     r = _git_run(repo, "rev-parse", "--abbrev-ref", "HEAD")
     if r.returncode == 0:
         br = r.stdout.strip()
         if br and br != "HEAD":
             return br
-    return "main"
+    return None
 
 
 def _detect_cleanup(repo):
+    """What `git worktree list` shows, or None when it cannot be read. Temporary branches are not inspected,
+    so the text never claims they were cleaned up."""
     r = _git_run(repo, "worktree", "list", "--porcelain")
-    if r.returncode == 0:
-        wt_count = sum(1 for line in r.stdout.splitlines() if line.startswith("worktree "))
-        if wt_count > 1:
-            return "尚有 %d 个活跃 worktree 待清理" % (wt_count - 1)
-    return "worktree 与临时分支已清理"
+    if r.returncode != 0:
+        return None
+    wt_count = sum(1 for line in r.stdout.splitlines() if line.startswith("worktree "))
+    if wt_count > 1:
+        return "尚有 %d 个活跃 worktree 待清理" % (wt_count - 1)
+    return "未发现额外 worktree（临时分支未核对）"
+
+
+def _given(raw):
+    """A card argument the caller actually supplied: stripped text, or None when omitted or blank."""
+    text = (raw or "").strip()
+    return text or None
+
+
+def _is_none_word(text):
+    return text.lower() in ("none", "null", "-")
 
 
 def _executor_lines(args):
@@ -919,20 +1132,41 @@ def cmd_render_report(args):
         die("非法会话/批次 ID: %r" % (args.id,), 2)
 
     if args.kind == "sync":
-        branch = (args.branch or "").strip()
-        if not branch:
-            branch = _detect_branch(args.repo) if args.repo else "main"
+        # The card is the executor's declaration. Anything the caller did not supply is rendered as 未提供:
+        # the script never signs "DONE", "PASS" or "已清理" on the executor's behalf.
+        if args.repo and _git_run(args.repo, "rev-parse", "--git-dir").returncode != 0:
+            die("--repo 不是 git 仓库，读不出分支、提交区间和 worktree 状态: %s" % args.repo, 2)
 
-        tasks_text = ", ".join(parse_csv(args.tasks)) or "-"
-        rem_raw = (args.remaining or "").strip()
-        if not rem_raw or rem_raw.lower() in ("none", "null", "-"):
-            remaining_text = "none"
+        status = args.status
+        tasks_raw, rem_raw, review = _given(args.tasks), _given(args.remaining), _given(args.review)
+        done_ids = [] if tasks_raw is None else parse_csv(tasks_raw)
+        tasks_text = None if tasks_raw is None else (", ".join(done_ids) or "none")
+        rem_none = rem_raw is not None and _is_none_word(rem_raw)
+        rem_items = [] if (rem_raw is None or rem_none) else parse_csv(rem_raw)
+        if rem_raw is None:
+            # An explicit DONE already says nothing is left; without it, what remains is simply not stated.
+            remaining_text = "none" if status == "DONE" else None
         else:
-            remaining_text = ", ".join(parse_csv(rem_raw)) or "none"
+            remaining_text = ", ".join(rem_items) or "none"
 
-        if args.range is not None:
-            commit_range = args.range.strip() or "-"
-        elif args.repo and args.base:
+        conflicts = []
+        if status == "DONE" and rem_items:
+            conflicts.append("收口状态是 DONE，未完成任务却不为空（%s）：没做完用 --status PARTIAL" % remaining_text)
+        if status == "PARTIAL" and rem_raw is not None and not rem_items:
+            conflicts.append("收口状态是 PARTIAL，未完成任务却写了 none：全部做完用 --status DONE，否则用 --remaining 写明没完成的任务和中断点")
+        both = sorted({i for i in (re.split(r"[\s:：(（]", x, maxsplit=1)[0] for x in rem_items) if i in done_ids})
+        if both:
+            conflicts.append("任务 %s 同时出现在完成任务和未完成任务里" % ", ".join(both))
+        verdicts = re.findall(r"(?i)VERDICT\s*[:：]\s*(PASS|FAIL)", review or "")
+        if status == "DONE" and verdicts and verdicts[-1].upper() == "FAIL":
+            conflicts.append("收口状态是 DONE，独立只读审查的结论却是 FAIL：修到通过再报 DONE，或按 PARTIAL 如实交付")
+        if conflicts:
+            die("同步卡片的字段互相冲突，没有生成卡片：" + "；".join(conflicts), 2)
+
+        branch = _given(args.branch) or (_detect_branch(args.repo) if args.repo else None)
+
+        commit_range = _given(args.range)
+        if commit_range is None and args.repo and args.base:
             r_base = _git_run(args.repo, "rev-parse", "--short", args.base)
             if r_base.returncode != 0:
                 die("无效的 base 引用 %s: %s" % (args.base, r_base.stderr.strip() or r_base.stdout.strip()), 2)
@@ -940,63 +1174,53 @@ def cmd_render_report(args):
             if r_head.returncode != 0:
                 die("读取 HEAD 失败: %s" % (r_head.stderr.strip() or r_head.stdout.strip()), 2)
             commit_range = "%s..%s" % (r_base.stdout.strip(), r_head.stdout.strip())
-        else:
-            commit_range = "-"
 
-        if args.stat is not None:
-            diff_stat = args.stat.strip() or "-"
-        elif args.repo and args.base:
+        diff_stat = _given(args.stat)
+        if diff_stat is None and args.repo and args.base:
             r_stat = _git_run(args.repo, "diff", "--stat", "%s..HEAD" % args.base)
             if r_stat.returncode != 0:
                 die("git diff --stat 失败: %s" % (r_stat.stderr.strip() or r_stat.stdout.strip()), 2)
             non_empty = [l.strip() for l in r_stat.stdout.splitlines() if l.strip()]
             diff_stat = non_empty[-1] if non_empty else "0 files changed"
+
+        cleanup = _given(args.cleanup) or (_detect_cleanup(args.repo) if args.repo else None)
+
+        if branch is None and commit_range is None:
+            where = None
         else:
-            diff_stat = "-"
-
-        if args.cleanup is not None:
-            cleanup = args.cleanup.strip() or "worktree 与临时分支已清理"
-        elif args.repo:
-            cleanup = _detect_cleanup(args.repo)
-        else:
-            cleanup = "worktree 与临时分支已清理"
-
-        if args.review is not None:
-            review = args.review.strip() or "-"
-        elif args.status == "PARTIAL":
-            review = "未运行独立审查（PARTIAL 收口）"
-        else:
-            review = "VERDICT: PASS (0 Critical / 0 High / 0 Medium)"
-
-        ci = (args.ci or "none").strip() or "none"
-        risks = (args.risks or "none").strip() or "none"
-
-        card = "\n".join([
-            "【HQ 同步汇报卡片】",
-            "会话ID: %s" % sid,
-            "收口状态: %s" % args.status,
-            "完成任务: %s" % tasks_text,
-            "未完成任务: %s" % remaining_text,
-            "目标分支与提交: %s @ %s" % (branch, commit_range),
-            "改动文件数与摘要: %s" % diff_stat,
-            "独立只读审查: %s" % review,
-            "本地CI验证: %s" % ci,
-            "清理状态: %s" % cleanup,
-            "衍生/遗留风险: %s" % risks,
-        ] + _executor_lines(args))
+            where = "%s @ %s" % (branch or NOT_PROVIDED, commit_range or NOT_PROVIDED)
+        rows = [
+            ("收口状态", status, status is None),
+            ("完成任务", tasks_text, tasks_text is None),
+            ("未完成任务", remaining_text, remaining_text is None),
+            ("目标分支与提交", where, branch is None or commit_range is None),
+            ("改动文件数与摘要", diff_stat, diff_stat is None),
+            ("独立只读审查", review, review is None),
+            ("本地CI验证", _given(args.ci), _given(args.ci) is None),
+            ("清理状态", cleanup, cleanup is None),
+            ("衍生/遗留风险", _given(args.risks), _given(args.risks) is None),
+        ]
+        missing = [label for label, _value, absent in rows if absent]
+        card = "\n".join(["【HQ 同步汇报卡片】", "会话ID: %s" % sid]
+                         + ["%s: %s" % (label, value or NOT_PROVIDED) for label, value, _absent in rows]
+                         + _executor_lines(args))
         if args.markdown:
             print("```text\n%s\n```" % card)
+            if missing:
+                print("federated-locks: 这几栏没有提供，卡片里写的是“%s”：%s。确实有内容就带上对应参数重新生成"
+                      % (NOT_PROVIDED, "、".join(missing)), file=sys.stderr)
         else:
             print(json.dumps({
                 "ok": True,
                 "kind": "sync",
                 "id": sid,
-                "status": args.status,
+                "status": status,
+                "missing": missing,
                 "card": card,
             }, ensure_ascii=False, indent=2))
         return 0
 
-    remote_status = (args.remote_status or "未推送").strip() or "未推送"
+    remote_status = _given(args.remote_status) or NOT_PROVIDED
     note = (args.note or "").strip() or "-"
     card = "\n".join([
         "【HQ 释放锁报备】",
@@ -1159,20 +1383,41 @@ def _build_prompt(b, ctx):
     if b.get("est_min"):
         L.append("- 预计约 %s 分钟。超过 2 倍还没完成，就把已完成的部分提交推送，按 PARTIAL 收尾。" % b["est_min"])
     L.append("- 不要为了通过而删除、跳过测试或放宽断言。需求有歧义时选最符合目标的解释继续，把假设写进卡片。")
-    L.append("- 写界自检：`git diff --name-only %s..HEAD` 列出的每个文件都必须在第 2 节的写界内。" % base)
+    L.append("- 写界自检（开发中随时做）：`git status --short` 和 `git diff --no-renames --name-only %s HEAD` 列出的每个文件都必须在第 2 节的写界内，"
+             "改名、移动、删除的旧路径也算。推送前还有一次终检，见第 5 节。" % base)
     L.append("- 自审：你的环境能开只读的子会话或子代理，就让它只看 diff 和验收标准做一次审查；不能就在卡片写“未独立审查”。")
     L.append("")
     L.append("## 5. 提交与推送")
     L.append("- 在分支 %s 上提交。提交说明：标题遵守仓库自己的提交规范（如 Conventional Commits），正文写清改了什么、怎么验证的，"
              "正文末尾加一行 `HQ-Task: %s`。" % (br, br))
+    # 写界终检放在最后一次提交和变基之后、推送之前：变基之前查的区间，变基后会把目标分支上别人的提交算进来；
+    # 区间起点取“和目标的共同基点”而不是派发时的旧基线，卡片报的也是这一对提交。
+    check = [
+        "- 写界终检（在最后一次提交和变基之后、推送之前做；之后又提交或变基过就重做）：",
+        "  1. `git status --short` 必须没有输出。有暂存、未提交或未跟踪的改动：写界内的提交进去，写界外的移走，不带着它们推送。",
+        "  2. 取 `git merge-base HEAD origin/%s` 记为 OLD（取不到，例如仓库没有远程或远端还没有这个分支，就用基线 %s）；"
+        "`git rev-parse HEAD` 记为 NEW。" % (target, base),
+        "  3. `git diff --no-renames --name-only <OLD> <NEW>` 列出的每个文件都必须在第 2 节的写界内（改名、移动、删除的旧路径也会列出，同样算）。"
+        "没有任何输出说明分支上没有你的改动，不能按 DONE 交付。",
+        "  4. 有文件在写界外：从提交里拿掉后重做终检。拿不掉：%s，收口状态写 PARTIAL，并把这些文件写进卡片的“衍生/遗留风险”。"
+        % ("不直推，按下面“不直推”的做法推任务分支" if push == "direct" else "照常只推任务分支"),
+    ]
     if push == "direct":
-        L.append("- 推送：`git fetch origin && git rebase origin/%s`，验证通过后 `git push origin HEAD:%s`。禁止强推，不开 PR。" % (target, target))
+        L.append("- 变基：`git fetch origin && git rebase origin/%s`，变基后重跑受影响的验证。" % target)
+        L += check
+        L.append("- 推送：验证和终检都通过、且收口状态是 DONE 时 `git push origin HEAD:%s`。禁止强推，不开 PR。"
+                 "被拒绝（目标分支又有了新提交）就回到“变基”一步，重跑验证和终检后再推。" % target)
+        L.append("- 以下情况不直推，改为 `git push origin HEAD:%s`，在卡片写明实际推送的分支，由派发方审后合入："
+                 "收口状态是 PARTIAL（没做完）；终检做不了；反复被拒推不上去。" % br)
     elif target == br:
         # the batch's target IS the task branch: push it, never forbid it (v0.24.6: the old text said both)
-        L.append("- 推送：`git push origin HEAD:%s`（远端还没有这个分支时就是新建；远端已有且领先时先 `git fetch origin %s && git rebase FETCH_HEAD`）。"
+        L += check
+        L.append("- 推送：`git push origin HEAD:%s`（远端还没有这个分支时就是新建；远端已有且领先时先 `git fetch origin %s && git rebase FETCH_HEAD`，再重做终检）。"
                  "只推 %s，不要推送到 main 或任何默认分支，禁止强推，不开 PR。" % (br, br, br))
     else:
-        L.append("- 推送：`git fetch origin && git rebase origin/%s`，然后 `git push origin HEAD:%s`。**不要推送到 %s**，禁止强推，不开 PR。" % (target, br, target))
+        L.append("- 变基：`git fetch origin && git rebase origin/%s`。" % target)
+        L += check
+        L.append("- 推送：`git push origin HEAD:%s`。**不要推送到 %s**，禁止强推，不开 PR。" % (br, target))
     L.append("- 平台只允许推送到它自己指定的分支：推到那个分支，在卡片里写实际的分支名。仓库没有远程：只在本地分支 %s 上提交，不用推送。" % br)
     L.append("- 用了 A 方式且已推送成功时才清理：`git worktree remove %s`，再 `git worktree prune`；没推送成功就保留，不加 --force。" % wt)
     L.append("")
@@ -1184,8 +1429,8 @@ def _build_prompt(b, ctx):
     L.append("收口状态: DONE | PARTIAL")
     L.append("完成任务: <只写任务ID，逗号分隔，从 %s 里选已完成的>" % tasks)
     L.append("未完成任务: none | <任务ID：中断点>")
-    L.append("目标分支与提交: %s @ %s..<最后一个提交的 sha>（实际推送的分支：<分支名>）" % (target, base[:12]))
-    L.append("改动文件数与摘要: <git diff --stat %s..HEAD 的最后一行>" % base[:12])
+    L.append("目标分支与提交: %s @ <OLD>..<NEW>（写界终检里记下的两个提交的 sha，推送后不要重新取；实际推送的分支：<分支名>）" % target)
+    L.append("改动文件数与摘要: <git diff --stat <OLD> <NEW> 的最后一行>")
     L.append("独立只读审查: <审查结论，或“未独立审查”>")
     L.append("本地CI验证: <运行的命令与结果摘要>")
     L.append("清理状态: <worktree 是否已清理>")
@@ -1350,9 +1595,15 @@ def main(argv=None):
     s.add_argument("--file", required=True)
     s.add_argument("--id", required=True)
     s.add_argument("--repo", default=".")
-    s.add_argument("--range", help="git diff --name-only 的提交区间，如 base..head")
+    s.add_argument("--target", help="合并前的目标提交或分支（如 origin/main）；与 --candidate 成对：审两者的共同基点到候选")
+    s.add_argument("--candidate", help="要审的候选提交（分支模式下是取回的 hq/<id>；执行端推送前自审用 HEAD）")
+    s.add_argument("--range", help="显式提交区间 <起点>..<终点>（起点须是终点的祖先；直推模式用 <目标旧提交>..<候选提交>）；"
+                                   "<目标>...<候选> 等同 --target/--candidate")
     s.add_argument("--files", help="逗号分隔的改动文件列表")
     s.add_argument("--files-file", help="每行一个改动文件的文件路径或 -（stdin）")
+    s.add_argument("--allow-empty", action="store_true", help="一个文件都没审到时仍算通过（默认失败）；只用于已核实的只读或无需改动任务")
+    s.add_argument("--ignore-worktree", action="store_true",
+                   help="不检查 --repo 工作区里未提交的改动（默认在 HEAD 就是候选提交时另列暂存、未暂存、未跟踪项，越界即失败）")
 
     s = sub.add_parser("unlock", help="释放活跃外部锁")
     s.add_argument("--file", required=True)
@@ -1374,20 +1625,21 @@ def main(argv=None):
     s = sub.add_parser("render-report", help="生成标准【HQ 同步汇报卡片】或【HQ 释放锁报备】文案")
     s.add_argument("--kind", choices=["sync", "release"], required=True, help="卡片类型：sync 或 release")
     s.add_argument("--id", required=True, help="外部会话 ID")
-    s.add_argument("--status", choices=["DONE", "PARTIAL"], default="DONE", help="同步卡片收口状态（DONE 或 PARTIAL）")
-    s.add_argument("--tasks", default="", help="已完成任务，逗号分隔")
-    s.add_argument("--remaining", default="", help="未完成任务与中断点（无则留空）")
+    s.add_argument("--status", choices=["DONE", "PARTIAL"], default=None, help="同步卡片收口状态（DONE 或 PARTIAL）；不传写“未提供”")
+    s.add_argument("--tasks", default=None, help="已完成任务，逗号分隔；不传写“未提供”")
+    s.add_argument("--remaining", default=None, help="未完成任务与中断点；确实没有就传 none，不传写“未提供”")
     s.add_argument("--branch", default=None, help="目标分支（省略时在指定 --repo 后自动读取当前分支）")
     s.add_argument("--repo", default=None, help="可选 git 仓库路径，用于自动提取提交区间、diff 摘要与 worktree 状态")
-    s.add_argument("--base", default=None, help="基线提交或引用，配合 --repo 自动生成区间与 diff stat")
-    s.add_argument("--range", default=None, help="显式指定提交区间，如 base..head")
+    s.add_argument("--base", default=None, help="区间起点，配合 --repo 自动生成区间与 diff stat；传推送前写界终检的“目标旧提交”"
+                                               "（git merge-base HEAD origin/<目标分支>），不要传派发时的旧基线")
+    s.add_argument("--range", default=None, help="显式指定提交区间，如 <目标旧提交>..<候选提交>")
     s.add_argument("--stat", default=None, help="显式指定 git diff --stat 末尾摘要行")
-    s.add_argument("--review", default=None, help="独立只读审查结果摘要")
-    s.add_argument("--ci", default="none", help="本地 CI 验证摘要")
-    s.add_argument("--cleanup", default=None, help="worktree 与临时分支清理状态")
-    s.add_argument("--risks", default="none", help="衍生或遗留风险")
+    s.add_argument("--review", default=None, help="独立只读审查结果摘要（原文，如 VERDICT: PASS (...)；没做就写“未独立审查”）；不传写“未提供”")
+    s.add_argument("--ci", default=None, help="本地 CI 验证摘要；不传写“未提供”")
+    s.add_argument("--cleanup", default=None, help="worktree 与临时分支清理状态；不传时有 --repo 只报 git worktree list 看到的，否则写“未提供”")
+    s.add_argument("--risks", default=None, help="衍生或遗留风险；确实没有就传 none，不传写“未提供”")
     s.add_argument("--reason", choices=["aborted", "timeout", "blocked", "paused"], default="paused", help="释放锁原因（kind=release）")
-    s.add_argument("--remote-status", default="未推送", help="远端分支状态（kind=release）")
+    s.add_argument("--remote-status", default=None, help="远端分支状态（kind=release，如 未推送 / 已推送至 hq/S2（未合入））；不传写“未提供”")
     s.add_argument("--note", default="", help="释放锁说明（kind=release）")
     s.add_argument("--executor", default=None, help="执行端（claude-code、codex、gemini、kimi…，kind=sync 可选）")
     s.add_argument("--model", default=None, help="执行端实际使用的模型（kind=sync 可选）")
