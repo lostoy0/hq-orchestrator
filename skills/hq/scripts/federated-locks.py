@@ -1695,6 +1695,19 @@ def lint_pack_text(text):
     return out
 
 
+COLD_START_NEEDS = (("入口", "要改的入口文件或函数"), ("命令", "构建、启动、相关测试的命令"), ("基线", "基线提交和相关测试在基线上的结果"))
+
+
+def cold_start_hints(brief):
+    """执行端的工作区是新建的、看不到 HQ 读过的东西：任务说明的“背景与入口”要按需内联入口、命令和基线（第 2 波 C3）。
+    只是提示，不算模型中立检查的 warnings，--strict 不因它失败。"""
+    m = re.search(r"^#{1,6}\s*背景与入口[^\n]*\n(.*?)(?=^#{1,6}\s|\Z)", brief or "", re.M | re.S)
+    if not m:
+        return ["任务说明没有“背景与入口”一节：执行端要自己找入口、命令和基线，冷启动开销大；按需内联入口、命令和基线"]
+    lack = [what for key, what in COLD_START_NEEDS if key not in m.group(1)]
+    return ["“背景与入口”没写%s：按需内联，省得执行端自己找" % "、".join(lack)] if lack else []
+
+
 def _read_brief(path, base_dir):
     if not path:
         return None
@@ -1924,7 +1937,8 @@ def cmd_render_prompt(args):
         if bad:  # self-check: one branch both pushed to and forbidden would leave the executor unable to push
             die("批次 %s 的提示词自相矛盾：分支 %s 同时出现在推送和“不要推送到”指令里（检查任务说明和 branch）"
                 % (b["id"], ", ".join(bad)), 4)
-        rec = {"id": b["id"], "prompt": prompt, "warnings": lint_pack_text(b["_brief"])}
+        rec = {"id": b["id"], "prompt": prompt, "warnings": lint_pack_text(b["_brief"]),
+               "cold_start": cold_start_hints(b["_brief"])}
         if b.get("model") or b.get("effort"):
             rec["recommend"] = {"model": b.get("model"), "effort": b.get("effort"),
                                 "effort_hint": effort_hint(b.get("model"), b.get("effort"))}
@@ -1955,6 +1969,8 @@ def cmd_render_prompt(args):
                 block.append("> ⚠ 任务说明里有%s：%s（提示词要能发给任何模型，确认是任务内容本身需要，否则改掉）" % (
                     {"model_or_vendor_name": "模型/厂商名", "host_specific_tool": "宿主专有的工具或命令写法",
                      "effort_setting": "思考深度设置"}[w["kind"]], ", ".join(w["matches"])))
+            for h in r["cold_start"]:
+                block.append("> ℹ 冷启动：%s" % h)
             block += ["① 启动提示词（复制到任意模型的新会话）", "````text", r["prompt"], "````"]
             out.append("\n".join(block))
         print("\n\n".join(out))

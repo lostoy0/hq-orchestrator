@@ -1002,7 +1002,8 @@ Scripts (skills/hq/scripts/)
   backlog-check.py                       backlog checker (read-only): ids, dependencies, tier vs score, requirement coverage, tasks on hold, critical path
   doc-check.py                           requirements doc, research report, architecture and launch checklist checker (read-only)
   prototype-check.py, prototype-walk.mjs static check and walk-through of clickable prototypes (walk-through needs Playwright; both adopt foreign prototypes)
-  stage-status.py                        reports each stage's outputs: complete or not, check results with the error text, stale or not; --require-ok works as a gate
+  stage-status.py                        reports each stage's outputs: complete or not, check results with the error text, stale or not; --require-ok works as a gate; --trace lists each requirement's pages and flows, modules and tasks; --smoke-check reuses a passed smoke for the same build, environment and scope
+  visual-diff.mjs                        screenshots of a running app by route, viewport, theme and role (needs Playwright), and a before / approved target / after comparison of any two or three folders of PNGs
   fetch-page.py                          fetches a page's text with curl through the session proxy (when the host's own fetch tool cannot reach sites)
   preflight.py                           the deterministic reads of step 1 (playbook, ledger, repository, CI triggers, resources, assist settings, doc stages); read-only, prints JSON
   merge-gate.py                          pre-merge gate shared by A/B/W/F: dispatch base vs candidate commit, uncommitted items, both ends of adds/deletes/renames, scope; `same` confirms it is still the reviewed commit

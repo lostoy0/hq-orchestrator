@@ -12,6 +12,11 @@
                                                              an explicitly approved exception instead of a review
   stage-status.py --docs <docs_root> --record-release <release> --candidate <commit|artifact> --deployed <version>
                   --env <environment> --smoke <result> --observation <result>     release receipt
+  stage-status.py --docs <docs_root> --trace [--format md|json]       requirement → pages and flows → modules → tasks
+  stage-status.py --docs <docs_root> --record-smoke <release> --candidate <commit|artifact> --env <environment>
+                  --scope <a,b> --entry <the project's own smoke entry> --result passed|failed --rollback <record>
+  stage-status.py --docs <docs_root> --smoke-check <release> --candidate <…> --env <…> --scope <a,b>
+                                                             reuse a passed smoke, or say what to run again
 
 For each stage (research, prd, design, arch, plan) it lists the artifacts, their version, whether they are
 stale and what the stage's checker finds (error and warning text included). /hq-blueprint uses it to decide
@@ -42,7 +47,20 @@ only those are re-reviewed. "next_command" uses the plan's real first release th
 Releases: a release whose tasks are all done is "pending_release" (待发布) until a receipt recorded with
 --record-release (<docs_root>/launch/releases.json: candidate checked, version deployed, environment, smoke and
 observation results) makes it "released"; nothing is reported as live without one.
-Exit codes: 0 done, 1 a stage named in --require-ok is not ok, 2 bad arguments.
+Trace (wave 2 C1, --trace): one row per requirement of the requirements doc with its pages and flows (prototype
+manifest, the screens table's 关联需求 column), its modules (architecture.md: a module's 关联需求 field and the
+需求映射 table) and its tasks with their status (backlog.json; dropped tasks do not count; a requirement with
+implemented evidence needs no task). Errors: a P0 row with an empty column (non-functional requirements, NFR-, need
+no page); a downstream document naming a requirement id the requirements doc does not have. Warnings: a page or
+module no task mentions (by id, page file, or by covering one of its requirements); a downstream reference to a
+requirement marked 已废弃. A column whose stage has no artifacts is not checked and says so; a foreign
+requirements doc (or design or architecture) is matched by id only and the trace says 未完全核对 (verified: partial).
+Smoke reuse (wave 2 C1): --record-smoke keeps a release-closing smoke result with the project's own entry
+(command or document, any form) and rollback record; --smoke-check reuses passed results for the same candidate
+(commit or artifact), environment and scope (a narrower scope is covered), and lists what has to run again when
+one of them changed. Nothing here deploys.
+Exit codes: 0 done, 1 a stage named in --require-ok is not ok, a --trace error, or --smoke-check says run it
+again, 2 bad arguments.
 """
 import argparse
 import hashlib
@@ -630,6 +648,7 @@ def plan_releases(arts, docs):
             receipts = (json.loads(read(rp)).get("releases") or {})
         except ValueError:
             receipts = {}
+    smokes = load_smokes(docs)
     first, out = None, []
     tasks = [t for t in doc.get("tasks") or [] if isinstance(t, dict)]
     for r in doc.get("releases") or []:
@@ -644,6 +663,10 @@ def plan_releases(arts, docs):
         e = {"id": rid, "status": st, "tasks": len(mine), "open": len(open_)}
         if rid in receipts:
             e["receipt"] = receipts[rid]
+            rc_ = receipts[rid] if isinstance(receipts[rid], dict) else {}
+            # the receipt's candidate and environment have a passed smoke on record (wave 2 C1)
+            e["smoke_covered"] = any(s.get("result") == "passed" and s.get("candidate") == rc_.get("candidate")
+                                     and s.get("env") == rc_.get("env") for s in smokes)
         out.append(e)
     return first, out
 
@@ -669,6 +692,335 @@ def record_release(docs, release, vals):
     return {"release": release, "receipt": data["releases"][release]}
 
 
+SMOKE_KEYS = ("candidate", "env", "scope", "entry", "result", "rollback")
+
+
+def split_scope(v):
+    return sorted({x.strip() for x in re.split(r"[,，、]", v or "") if x.strip()})
+
+
+def _releases_doc(docs):
+    p = os.path.join(docs, RELEASES_FILE)
+    if not os.path.isfile(p):
+        return p, {"schema": "hq-releases/1", "releases": {}}
+    data = json.loads(read(p))
+    data.setdefault("releases", {})
+    return p, data
+
+
+def load_smokes(docs):
+    try:
+        _p, data = _releases_doc(docs)
+    except ValueError:
+        return []
+    return [s for s in data.get("smoke") or [] if isinstance(s, dict)]
+
+
+def _known_release(docs, release):
+    _amap, _root, arts = _stage_context(docs)
+    _first, rels = plan_releases(arts, docs)
+    if release not in {r["id"] for r in rels}:
+        raise ValueError("计划清单里没有版本 %s（有：%s）" % (release, "、".join(r["id"] for r in rels) or "没有计划清单"))
+
+
+def record_smoke(docs, release, vals):
+    """Keep a release-closing smoke result: which candidate, environment and scope, run through which of the
+    project's own entries, with which rollback record. Never runs or deploys anything."""
+    missing = ["--" + k for k in SMOKE_KEYS if not (vals.get(k) or "").strip()]
+    if missing:
+        raise ValueError("冒烟记录缺 %s：写检查的候选提交或构件、环境、范围、项目已有的冒烟入口（命令或文档）、结果和回滚记录"
+                         % "、".join(missing))
+    if vals["result"].strip() not in ("passed", "failed"):
+        raise ValueError("--result 只能是 passed 或 failed")
+    if not split_scope(vals["scope"]):
+        raise ValueError("--scope 至少写一项（逗号分隔）")
+    _known_release(docs, release)
+    p, data = _releases_doc(docs)
+    rec = {"release": release, "candidate": vals["candidate"].strip(), "env": vals["env"].strip(),
+           "scope": split_scope(vals["scope"]), "entry": vals["entry"].strip(), "result": vals["result"].strip(),
+           "rollback": vals["rollback"].strip(), "date": date.today().isoformat()}
+    if (vals.get("report") or "").strip():
+        rec["report"] = vals["report"].strip()
+    data.setdefault("smoke", []).append(rec)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=2)
+        fh.write("\n")
+    return {"release": release, "smoke": rec}
+
+
+def smoke_check(docs, release, vals):
+    """reuse: passed smoke results for the same candidate and environment already cover the scope.
+    rerun: what changed since the latest result for this release, and which scope items still have to run, with
+    the project's own entry and rollback record to run them with."""
+    missing = ["--" + k for k in ("candidate", "env", "scope") if not (vals.get(k) or "").strip()]
+    if missing:
+        raise ValueError("--smoke-check 要 %s" % "、".join(missing))
+    _known_release(docs, release)
+    cand, env, scope = vals["candidate"].strip(), vals["env"].strip(), split_scope(vals["scope"])
+    smokes = load_smokes(docs)
+    same = [s for s in smokes if s.get("result") == "passed" and s.get("candidate") == cand and s.get("env") == env]
+    covered = {x for s in same for x in s.get("scope") or []}
+    todo = [x for x in scope if x not in covered]
+    mine = [s for s in smokes if s.get("release") == release] or smokes
+    last = mine[-1] if mine else None
+    out = {"release": release, "candidate": cand, "env": env, "scope": scope,
+           "entry": last.get("entry") if last else None, "rollback": last.get("rollback") if last else None}
+    if not todo:
+        used = [s for s in same if set(s.get("scope") or []) & set(scope)]
+        out.update(decision="reuse", reused=used[-1], reused_records=len(used), changed=[], rerun_scope=[])
+        return out, 0
+    changed = []
+    if last:
+        changed = [k for k, v in (("candidate", cand), ("env", env)) if last.get(k) != v]
+        if set(scope) - set(last.get("scope") or []):
+            changed.append("scope")
+        if last.get("result") != "passed":
+            changed.append("result")
+    out.update(decision="rerun", reused=None, changed=changed if last else ["no_record"], rerun_scope=todo,
+               note="用项目已有的冒烟入口补跑 rerun_scope，跑完用 --record-smoke 记下；不自动部署" if last else
+               "没有冒烟记录：用项目已有的冒烟入口跑一次，跑完用 --record-smoke 记下（入口和回滚记录照项目现有的写）")
+    return out, 1
+
+
+# ---- trace (wave 2 C1) ----
+ID_ANY_RE = re.compile(r"\b([A-Z][A-Z0-9]*-\d+)\b")
+MOD_ID_RE = re.compile(r"\bM-\d{2,}\b")
+
+
+def _ids(v):
+    return [x for x in ID_ANY_RE.findall(v if isinstance(v, str) else " ".join(map(str, v or [])))]
+
+
+def _arch_links(text, dc):
+    """({module id: title}, [(module id, requirement id, where)]) from an hq architecture document."""
+    _meta, body, _ = dc.split_frontmatter(text)
+    body = dc.COMMENT_RE.sub("", body)
+    mods, links = {}, []
+    for lv, t, st, end in dc.headings(body):
+        m = re.match(r"^(M-\d{2,})\s*(.*)$", t)
+        if lv == 3 and m:
+            mods[m.group(1)] = m.group(2).strip()
+            for q in _ids(dc.fields(body[st:end]).get("关联需求") or []):
+                links.append((m.group(1), q, "模块 %s 的“关联需求”" % m.group(1)))
+        if lv == 2 and "需求映射" in t:
+            for row in dc.table_rows(body[st:end]):
+                if row and ID_ANY_RE.fullmatch(row[0].strip("*` ")):
+                    for mod in MOD_ID_RE.findall(" ".join(row[1:2])):
+                        links.append((mod, row[0].strip("*` "), "“需求映射”表"))
+    return mods, links
+
+
+def _screens_links(text, dc):
+    """[(page id, title, [requirement ids])] from tables in screens.md that have a 关联需求 column."""
+    out, header = [], None
+    for line in dc.COMMENT_RE.sub("", text).splitlines():
+        s = line.strip()
+        if not s.startswith("|"):
+            header = None
+            continue
+        cells = [c.strip() for c in s.strip("|").split("|")]
+        if re.match(r"^\|[\s:|-]+\|?$", s):
+            continue
+        if header is None:
+            header = cells
+            continue
+        if "关联需求" in header and cells and re.match(r"^[A-Z][A-Z0-9]*-\d+$", cells[0]):
+            qi = header.index("关联需求")
+            title = cells[header.index("页面")] if "页面" in header and header.index("页面") < len(cells) else ""
+            out.append((cells[0], title, _ids(cells[qi]) if qi < len(cells) else []))
+    return out
+
+
+def _foreign_mentions(arts, stage, root, prefixes):
+    """{requirement id: [file]} for files of a foreign stage that mention the id (text files only)."""
+    id_re = re.compile(r"\b(?:%s)-\d+\b" % "|".join(map(re.escape, sorted(prefixes))))
+    out = {}
+    for a in arts.values():
+        if a["stage"] != stage or not a["exists"]:
+            continue
+        for f in walk_files(a["abs"]):
+            if not re.search(r"\.(md|markdown|txt|html?|ya?ml|json|csv)$", f, re.I):
+                continue
+            for q in set(id_re.findall(read(f))):
+                out.setdefault(q, []).append(os.path.relpath(f, root))
+    return out
+
+
+def build_trace(arts, root):
+    dc, bc, pc = load("doc-check"), load("backlog-check"), load("prototype-check")
+    errors, warnings, notes = [], [], []
+    partial = False
+
+    def stage_artifacts(stage):
+        return [a for a in arts.values() if a["stage"] == stage and a["exists"]]
+
+    def foreign(stage):
+        return any(a["format"] == "foreign" for a in stage_artifacts(stage))
+
+    # backlog
+    bl, bl_rel = None, None
+    b = arts.get("backlog")
+    if b and b["exists"]:
+        try:
+            bl = json.loads(read(b["abs"]))
+            bl_rel = os.path.relpath(b["abs"], root)
+        except ValueError:
+            notes.append("计划清单读不了（不是合法 JSON），任务列未核对")
+    breqs = {q.get("id"): q for q in (bl or {}).get("requirements") or [] if isinstance(q, dict) and q.get("id")}
+    tasks = [t for t in (bl or {}).get("tasks") or [] if isinstance(t, dict) and t.get("id")]
+    live_tasks = [t for t in tasks if t.get("status") != "dropped"]
+
+    # downstream references: (requirement id, where)
+    refs = []
+    pages, page_reqs, page_files = {}, {}, {}
+    proto = arts.get("prototype")
+    if proto and proto["exists"] and proto["format"] == "hq":
+        mp = os.path.relpath(proto["abs"], root)
+        try:
+            man = pc.load_manifest(os.path.dirname(proto["abs"]))
+            for kind in ("pages", "flows"):
+                for x in man.get(kind) or []:
+                    if not isinstance(x, dict) or not x.get("id"):
+                        continue
+                    pages[x["id"]] = x.get("title") or ""
+                    page_reqs.setdefault(x["id"], set()).update(_ids(x.get("requirements") or []))
+                    if x.get("file"):
+                        page_files[x["id"]] = x["file"]
+                    refs += [(q, "%s 的 %s" % (mp, x["id"])) for q in _ids(x.get("requirements") or [])]
+        except (ValueError, OSError) as e:
+            notes.append("原型清单读不了（%s），原型的页面和流程未核对" % e)
+    scr = arts.get("screens")
+    if scr and scr["exists"] and scr["format"] == "hq":
+        sp = os.path.relpath(scr["abs"], root)
+        for pid, title, qs in _screens_links(read(scr["abs"]), dc):
+            pages.setdefault(pid, title)
+            page_reqs.setdefault(pid, set()).update(qs)
+            refs += [(q, "%s 的 %s" % (sp, pid)) for q in qs]
+    mods, mod_links = {}, []
+    arch = arts.get("architecture")
+    if arch and arch["exists"] and arch["format"] == "hq":
+        ap = os.path.relpath(arch["abs"], root)
+        mods, mod_links = _arch_links(read(arch["abs"]), dc)
+        refs += [(q, "%s 的%s" % (ap, where)) for _m, q, where in mod_links]
+    for qid in breqs:
+        refs.append((qid, "%s 的需求索引" % bl_rel))
+    for t in live_tasks:
+        refs += [(q, "%s 的任务 %s" % (bl_rel, t["id"])) for q in _ids(t.get("requirements") or [])]
+
+    # requirement source
+    prefixes = {"F", "NFR"} | {q.split("-")[0] for q, _ in refs}
+    prd_arts = stage_artifacts("prd")
+    src_text, source = None, None
+    if prd_arts:
+        src_text = "\n".join(read(f) for a in prd_arts for f in walk_files(a["abs"]) if f.endswith((".md", ".txt", ".markdown")))
+        source = "、".join(os.path.relpath(a["abs"], root) for a in prd_arts)
+    index, dead = {}, set()
+    if src_text is not None:
+        index = bc.prd_index(src_text, sorted(prefixes))
+        dead = set(re.findall(r"\b(?:%s)-\d+\b" % "|".join(map(re.escape, sorted(prefixes))),
+                              bc.COMMENT_RE.sub("", src_text))) - set(index)
+        if foreign("prd"):
+            partial = True
+            notes.append("需求文档是外来格式（%s）：只按编号核对，编号对应的内容是否一致未完全核对" % source)
+        if not index:
+            partial = True
+            notes.append("需求文档里认不出需求编号（认的前缀：%s），追溯表按计划清单的需求索引列，未核对" % "/".join(sorted(prefixes)))
+    else:
+        partial = True
+        notes.append("没有需求文档：追溯表按计划清单的需求索引列，需求来源未核对")
+    by_index = bool(index)
+    if not by_index:
+        index = {q: None for q in breqs}
+
+    def prio(qid):
+        ps = [p for p in (index.get(qid), (breqs.get(qid) or {}).get("priority")) if p in ("P0", "P1", "P2")]
+        return min(ps) if ps else None
+
+    # unknown and deprecated references
+    if by_index:
+        seen = set()
+        for q, where in refs:
+            if (q, where) in seen or q in index:
+                continue
+            seen.add((q, where))
+            if q in dead:
+                warnings.append("%s：需求文档里已废弃，仍被 %s 引用" % (q, where))
+            else:
+                errors.append("%s：需求文档里没有这个编号，却被 %s 引用" % (q, where))
+
+    # columns
+    design_live, arch_live, plan_live = bool(stage_artifacts("design")), bool(stage_artifacts("arch")), bl is not None
+    f_design = _foreign_mentions(arts, "design", root, prefixes) if foreign("design") else None
+    f_arch = _foreign_mentions(arts, "arch", root, prefixes) if foreign("arch") else None
+    for name, live, fm in (("页面与流程", design_live, f_design), ("模块", arch_live, f_arch), ("任务及状态", plan_live, None)):
+        if not live:
+            partial = True
+            notes.append("%s：没有%s产物，这一列未核对" % (name, {"页面与流程": "设计", "模块": "架构", "任务及状态": "计划"}[name]))
+        elif fm is not None:
+            partial = True
+            notes.append("%s：产物是外来格式，按文件里提到的编号列出文件，未完全核对" % name)
+    rows = []
+    for qid in sorted(index, key=lambda x: (x.split("-")[0] != "F", x.split("-")[0], int(x.rsplit("-", 1)[1]))):
+        pr = prio(qid)
+        pg = sorted(p for p, qs in page_reqs.items() if qid in qs) + sorted((f_design or {}).get(qid, []))
+        md = sorted({m for m, q, _ in mod_links if q == qid}) + sorted((f_arch or {}).get(qid, []))
+        ts = [{"id": t["id"], "status": t.get("status"), "release": t.get("release")}
+              for t in live_tasks if qid in (t.get("requirements") or [])]
+        impl = (breqs.get(qid) or {}).get("implemented")
+        impl = impl if bc.evidence_ok(impl) else None
+        row = {"id": qid, "priority": pr, "pages": pg, "modules": md, "tasks": ts}
+        if impl:
+            row["implemented"] = impl
+        rows.append(row)
+        if pr != "P0":
+            continue
+        if design_live and not pg and qid.split("-")[0] != "NFR":
+            errors.append("%s（P0）：没有页面或流程（原型清单的 requirements、页面清单的“关联需求”都没提到它）" % qid)
+        if arch_live and not md:
+            errors.append("%s（P0）：没有模块（架构文档的模块“关联需求”和“需求映射”表都没提到它）" % qid)
+        if plan_live and not ts and not impl:
+            errors.append("%s（P0）：没有任务（计划清单里没有未取消的任务覆盖它，也没写已有实现的证据）" % qid)
+
+    # pages and modules no task mentions
+    if plan_live:
+        def mentioned(token_list, reqs):
+            for t in live_tasks:
+                text = json.dumps({k: t.get(k) for k in ("title", "owns", "notes", "acceptance")}, ensure_ascii=False)
+                if any(tok and tok in text for tok in token_list):
+                    return True
+                if reqs & set(t.get("requirements") or []):
+                    return True
+            return False
+        for pid in sorted(pages):
+            if not mentioned([pid, page_files.get(pid)], page_reqs.get(pid, set())):
+                warnings.append("%s（%s）：没有任务提到它，也没有任务覆盖它关联的需求" % (pid, pages[pid] or "页面或流程"))
+        for mid in sorted(mods):
+            if not mentioned([mid], {q for m, q, _ in mod_links if m == mid}):
+                warnings.append("%s（%s）：没有任务提到它，也没有任务覆盖它关联的需求" % (mid, mods[mid] or "模块"))
+    return {"source": source, "verified": "partial" if partial else "full", "notes": notes, "rows": rows,
+            "errors": errors, "warnings": warnings}
+
+
+def print_trace(t):
+    print("\n## 追溯（需求 → 页面与流程 → 模块 → 任务）\n")
+    print("需求来源：%s；核对：%s" % (t["source"] or "无需求文档（用计划清单的需求索引）",
+                                 "完整" if t["verified"] == "full" else "未完全核对"))
+    for n in t["notes"]:
+        print("- %s" % n)
+    print("\n| 需求 | 优先级 | 页面与流程 | 模块 | 任务及状态 |\n|---|---|---|---|---|")
+    for r in t["rows"]:
+        tasks = "、".join("%s（%s）" % (x["id"], x["status"]) for x in r["tasks"])
+        if r.get("implemented"):
+            tasks = (tasks + "；" if tasks else "") + "已有实现：" + r["implemented"]
+        print("| %s | %s | %s | %s | %s |" % (r["id"], r["priority"] or "?", "、".join(r["pages"]) or "—",
+                                             "、".join(r["modules"]) or "—", tasks or "—"))
+    for e in t["errors"]:
+        print("- 错误：%s" % e)
+    for w in t["warnings"]:
+        print("- 警告：%s" % w)
+
+
 STATE_NAMES = {"ok": "已完成", "missing": "没有", "partial": "不完整", "needs_work": "需要修改", "stale": "上游已更新",
                "unaudited": "外来格式，待接管评审"}
 
@@ -691,7 +1043,14 @@ def main(argv=None):
     ap.add_argument("--record-release", metavar="RELEASE", help="release receipt for a plan release")
     for k in RECEIPT_KEYS:
         ap.add_argument("--" + k, help="--record-release: receipt field")
-    ap.add_argument("--report", help="--record-audit / --record-review: path of the report")
+    ap.add_argument("--trace", action="store_true", help="requirement → pages and flows → modules → tasks; errors exit 1")
+    ap.add_argument("--record-smoke", metavar="RELEASE", help="keep a release-closing smoke result")
+    ap.add_argument("--smoke-check", metavar="RELEASE", help="reuse a passed smoke result or say what to run again")
+    ap.add_argument("--scope", help="--record-smoke / --smoke-check: what the smoke covers, comma-separated")
+    ap.add_argument("--entry", help="--record-smoke: the project's own smoke entry (command or document)")
+    ap.add_argument("--result", help="--record-smoke: passed | failed")
+    ap.add_argument("--rollback", help="--record-smoke: where the rollback record is")
+    ap.add_argument("--report", help="--record-audit / --record-review / --record-smoke: path of the report")
     ap.add_argument("--blockers", type=int, help="--record-audit: unresolved blockers")
     ap.add_argument("--majors", type=int, default=0, help="--record-audit: unresolved majors")
     a = ap.parse_args(argv)
@@ -740,7 +1099,17 @@ def main(argv=None):
             print("错误: %s" % e, file=sys.stderr)
             return 2
         return 0
-    for flag, fn in (("record_review", lambda: record_review(a.docs, a.record_review, a.report, a.blockers)),
+    if a.smoke_check:
+        try:
+            res, code = smoke_check(a.docs, a.smoke_check, {k: getattr(a, k) for k in ("candidate", "env", "scope")})
+        except (ValueError, OSError) as e:
+            print("错误: %s" % e, file=sys.stderr)
+            return 2
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return code
+    for flag, fn in (("record_smoke", lambda: record_smoke(a.docs, a.record_smoke,
+                                                           {k: getattr(a, k) for k in SMOKE_KEYS + ("report",)})),
+                     ("record_review", lambda: record_review(a.docs, a.record_review, a.report, a.blockers)),
                      ("approve_skip", lambda: approve_skip(a.docs, a.approve_skip, a.reason, a.by)),
                      ("record_release", lambda: record_release(a.docs, a.record_release,
                                                                {k: getattr(a, k) for k in RECEIPT_KEYS}))):
@@ -780,11 +1149,15 @@ def main(argv=None):
         nxt = "/hq --backlog %s %s" % (os.path.join(a.docs, arts["backlog"]["path"]), first)
     todo = [s["stage"] for s in stages if s["state"] != "ok"]
     failed = [s["stage"] for s in stages if s["stage"] in required and s["state"] != "ok"]
-    rc = 1 if failed else 0
+    tr = build_trace(arts, root) if a.trace else None
+    rc = 1 if failed or (tr and tr["errors"]) else 0
     if a.format == "json":
-        print(json.dumps({"docs": a.docs, "map": bool(amap), "stages": stages, "todo": todo, "recheck": recheck,
-                          "first_release": first, "next_command": nxt, "releases": releases,
-                          "required": required, "required_failed": failed}, ensure_ascii=False, indent=2))
+        res = {"docs": a.docs, "map": bool(amap), "stages": stages, "todo": todo, "recheck": recheck,
+               "first_release": first, "next_command": nxt, "releases": releases,
+               "required": required, "required_failed": failed}
+        if tr is not None:
+            res["trace"] = tr
+        print(json.dumps(res, ensure_ascii=False, indent=2))
         return rc
     print("# 阶段产物状态：%s%s\n" % (a.docs, "（按 %s）" % MAP_FILE if amap else ""))
     print("| 阶段 | 状态 | 产物 | 版本 | 检查（错误/警告） | 说明 |\n|---|---|---|---|---|---|")
@@ -814,10 +1187,14 @@ def main(argv=None):
         for r in releases:
             rc_ = r.get("receipt")
             print("| %s | %s | %d/%d | %s |" % (r["id"], RELEASE_NAMES[r["status"]], r["open"], r["tasks"],
-                                              "%s %s %s，冒烟：%s" % (rc_["date"], rc_["env"], rc_["deployed"], rc_["smoke"])
+                                              "%s %s %s，冒烟：%s%s" % (rc_["date"], rc_["env"], rc_["deployed"], rc_["smoke"],
+                                                                     "" if r.get("smoke_covered") else
+                                                                     "（回执的构件和环境没有对应的通过冒烟记录）")
                                               if rc_ else "-"))
     if nxt:
         print("\n下一步命令：`%s`" % nxt)
+    if tr is not None:
+        print_trace(tr)
     found = [(x["path"], x) for s in stages for x in s["artifacts"] if x["error_list"] or x["warning_list"]]
     if found:
         print("\n## 检查明细")

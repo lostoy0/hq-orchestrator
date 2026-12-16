@@ -46,7 +46,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 |---|---|---|---|---|
 | p1 侦察 | 只读：读上游产物和代码，产出需求索引（编号、标题、优先级、出处、是否已实现）、模块清单（现有的和计划的）、技术约束、项目的测试和构建命令 | research | T2（大项目或多份上游时 T3） | - |
 | p2 起草 | 按第 3 节写 `plan/roadmap.md` 和 `plan/backlog.json` | docs | T3（需求超过约 30 条或全新架构时 T4） | p1 |
-| p3 检查 | 主会话运行 `python3 <hq>/scripts/backlog-check.py <backlog.json> --prd <需求文档>`，有错误就交回起草任务修改，直到没有错误 | - | - | p2 |
+| p3 检查 | 主会话运行 `python3 <hq>/scripts/backlog-check.py <backlog.json> --prd <需求文档>`，再运行 `python3 <hq>/scripts/stage-status.py --docs <docs_root> --trace`（追溯表：每条需求的页面与流程、模块、任务及状态）；有错误就交回起草任务修改，直到都没有错误 | - | - | p2 |
 | p4 评审 | 评审团并行，按 `common.md` 第 5 节 | review | 按角色卡 | p3 |
 | p5 修改 | 按分诊结果修改，再跑一次 p3 | docs | 同 p2 | p4 |
 | p6 复核 | 第 2 轮评审，只在第 1 轮有 blocker 或 major 时做 | review | 同 p4 | p5 |
@@ -86,7 +86,7 @@ roadmap.md 和 backlog.json 不一致时以 backlog.json 为准；改动清单�
 ## 4. 完成标准（自检和评审都按这个清单）
 
 1. `backlog-check.py` 没有错误；每条警告都已改掉，或在 `notes` / `tier_note` 里写明理由。
-2. 每个 P0 需求在它所在的版本里有任务覆盖；P1 有覆盖，或写明推迟理由。
+2. 每个 P0 需求在它所在的版本里有任务覆盖；P1 有覆盖，或写明推迟理由。`stage-status.py --trace` 没有错误（有设计、架构文档时，每个 P0 还有页面或流程和模块；任务引用的编号需求文档里都有）；没有任务提到的页面和模块已排任务或写明理由；追溯表“未完全核对”的部分写进“假设与待确认”。
 3. 每个版本能单独发布，`exit_criteria` 可检验，并包含端到端冒烟。
 4. 每个任务约 15–120 分钟、难度单一、`owns` 明确、`acceptance` 可检验、`verify_level` 和风险相符。
 5. 前置任务（脚手架、数据模型、共享接口、CI）排在依赖它们的任务之前；不确定的高风险部分有调研任务，并且排得早。

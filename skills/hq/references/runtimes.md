@@ -60,6 +60,7 @@
 - 先确认 CLI 支持再用。主会话很难自动监控，只能等分支推送后 `git fetch` 审核。需要强监控时，把整个编排放到云端会话做（B + C）。
 
 ### W：CLI 子进程 worker
+- 说明按 `references/brief-template.md` 写。worker 的 worktree 是新建的，没有 `.hq/`：“背景与入口”按需内联入口、命令和基线。
 - 由 `scripts/cli-worker.sh` 在独立 git worktree 里后台运行一个 CLI（codex、claude、opencode、cursor、dsh、antigravity、kimi；每个 CLI 的参数和用量解析在 `scripts/backends/<cli>.sh`）。任何有 shell 的宿主都能用。
 - 接口：`start --id <id> --cli codex|claude|opencode|cursor|dsh|antigravity|kimi --model <m> [--effort <e>] --brief <说明文件> [--base <分支>] [--sandbox read-only|workspace-write|danger-full-access] [--allow-dangerous] [--owns <路径或通配>]… [--env-file <文件>] [--label <profile>] [--verify-cmd <命令>]`；`status --id <id>`、`stop --id <id>`、`usage --id <id>`（输出 JSON）、`list`、`wait [--id <id>[,<id>…]]… [--timeout <分钟>]`（等任一结束或超时）、`clean --id <id> [--force]`（清理一次已结束的尝试）、`commit --id <id> [--allow <路径>]…`（代提交失败或被拦后重试）、`allow-unsandboxed` / `revoke-unsandboxed --cli <cli> [--sandbox <档位>]`（无沙箱后端的按项目授权）、`codex-rules`（输出 Codex 宿主放行规则）。状态写在 `.hq/workers/<id>/`。`status` 的 `state`：`running`、`done`、`failed`（CLI 退出码非 0，或被 `stop`）、`commit_failed` / `commit_blocked`（CLI 正常退出但改动没提交上，不算交付）、`unknown`（进程没了也没有退出码）。
 - **生命周期**（2026-12-15 交叉评审 F4）：

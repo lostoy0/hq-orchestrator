@@ -1002,7 +1002,8 @@ PLAYBOOK 的 `runs_persist`：
   backlog-check.py                       计划清单检查（只读）：编号、依赖、档位与分数、需求覆盖、暂缓任务、关键路径
   doc-check.py                           需求文档、竞品调研报告、架构文档、上线清单检查（只读）
   prototype-check.py、prototype-walk.mjs 可点击原型的静态检查和自动走查（走查需要 Playwright；都支持接管外来格式的原型）
-  stage-status.py                        列出各阶段产物的状态（齐不齐、检查结果和错误原文、是否过期）；--require-ok 可做闸门
+  stage-status.py                        列出各阶段产物的状态（齐不齐、检查结果和错误原文、是否过期）；--require-ok 可做闸门；--trace 列出每条需求的页面与流程、模块和任务；--smoke-check 对同一构件、环境和范围复用通过的冒烟
+  visual-diff.mjs                        连已在运行的页面按路由、视口、主题、角色截图（要 Playwright），以及任意两三组 PNG 的改前 / 批准目标 / 改后对照
   fetch-page.py                          用 curl 走会话代理抓取网页正文（宿主自带的抓取工具打不开时用）
   preflight.py                           第 1 步侦察里确定性的读取（PLAYBOOK、台账、仓库、CI 触发、资源、辅助配置、文档阶段），只读，输出 JSON
   merge-gate.py                          归并前门禁（A/B/W/F 共用）：派发基线与候选提交比较、未提交项、增删改名两端、写界；same 确认还是审过的提交

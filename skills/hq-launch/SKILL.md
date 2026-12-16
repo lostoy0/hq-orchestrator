@@ -36,7 +36,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 | 步 | 内容 | 角色 | 典型档位 | 依赖 |
 |---|---|---|---|---|
 | c1 侦察 | 只读：确定版本范围、目标平台和市场、有没有付费和个人信息，把版本和本版本是否收费写进清单元数据 `release`、`paid`（`paid: no` 要有依据：需求文档“支付与退款”是“不做”，或对应需求排在后面的版本；更新已有的 `launch/checklist.md` 时，旧版本生成的没有 `paid` 这一行，先按这个结论补上，否则 c8 的检查报错）；把 46 项里明显不适用的标出来（写原因）；找出测试、构建、审计用什么命令 | - | T2 | - |
-| c2 产品与质量（A、B） | 对照需求和计划逐项核对；跑全量测试、构建、lint；核心流程冒烟（有原型流程时按流程在真实产品上走一遍，有 Playwright 就自动走，没有时按 `<hq>/references/blockers.md` 先补救，不悄悄改成只看代码） | `qa`、`pm` | T2 | c1 |
+| c2 产品与质量（A、B） | 用 `python3 <hq>/scripts/stage-status.py --docs <docs_root> --trace` 的追溯表逐条核对需求、页面、模块和任务（有错误就是阻塞问题）；跑全量测试、构建、lint；核心流程冒烟：用项目已有的冒烟入口和回滚记录，先 `stage-status.py --docs <docs_root> --smoke-check <版本> --candidate <候选提交或构件> --env <环境> --scope <范围>`，`reuse` 直接引用已有结果，`rerun` 只补跑它列出的范围，跑完用 `--record-smoke` 记下（有原型流程时按流程在真实产品上走一遍，有 Playwright 就自动走，没有时按 `<hq>/references/blockers.md` 先补救，不悄悄改成只看代码） | `qa`、`pm` | T2 | c1 |
 | c3 安全（C） | 跑依赖漏洞审计（`npm audit`、`pnpm audit`、`pip-audit`、`cargo audit`、`govulncheck` 中项目适用的）、密钥扫描（有 `gitleaks` 用它，否则 `git grep` 常见密钥格式，含历史）；读认证、鉴权、输入校验相关代码 | `security` | T3 | c1 |
 | c4 隐私与合规（D） | 对照实际收集的数据检查法律文本和同意流程；按目标市场列资质和平台要求；扫开源依赖许可证 | `legal` | T3 | c1 |
 | c5 运维（E） | 读部署、CI、配置、监控和备份相关文件；核对运维手册 | `ops` | T2 | c1 |
@@ -94,4 +94,4 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
   - 需要你确认的事项（每条：去哪里看、看什么）；
   - 八个方面各自的通过 / 不通过 / 待确认数；起草了哪些材料；
   - 下一步：修完阻塞问题后再跑一次 `/hq-launch`；结论为“可以上线”时，按运维手册发布。
-- **发布回执**：本技能不部署。用户（或项目已授权的流水线）发布之后，记一份回执：`python3 <hq>/scripts/stage-status.py --docs <docs_root> --record-release <版本> --candidate <检查过的候选提交或构件> --deployed <实际部署的版本> --env <环境> --smoke "<冒烟结果>" --observation "<观察结果>"`（写进 `<docs_root>/launch/releases.json`，五项缺一不记）。实际部署的版本和检查过的候选对不上时，在观察结果里写明并建议补查。没有回执的版本在 `stage-status.py` 里显示“待发布”，汇报和蓝图索引里也只写“待发布”，不写已上线。
+- **发布回执**：本技能不部署。用户（或项目已授权的流水线）发布之后，记一份回执：`python3 <hq>/scripts/stage-status.py --docs <docs_root> --record-release <版本> --candidate <检查过的候选提交或构件> --deployed <实际部署的版本> --env <环境> --smoke "<冒烟结果>" --observation "<观察结果>"`（写进 `<docs_root>/launch/releases.json`，五项缺一不记）。实际部署的版本和检查过的候选对不上时，在观察结果里写明并建议补查；回执的构件和环境没有对应的通过冒烟记录时，`stage-status.py` 会注明，按 c2 的 `--smoke-check` 补跑再记（`--record-smoke --candidate <…> --env <…> --scope <…> --entry <项目已有的冒烟入口> --result passed|failed --rollback <回滚记录>`）。没有回执的版本在 `stage-status.py` 里显示“待发布”，汇报和蓝图索引里也只写“待发布”，不写已上线。

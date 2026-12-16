@@ -9,4 +9,5 @@
 - **第 2 步**：选中的 `todo` 任务就是任务图；依赖的任务还不是 `done` 的一并纳入本批（`dropped` 的不纳入）。仍按第 2 步打包小任务、拆大任务，拆出的子任务编号写成 `B-003a`、`B-003b`，只记台账、不写进清单。`owns` 写的是模块编号时，侦察时落到具体文件。任务的 `acceptance`、`verify_level`、`verify_cmd` 直接作为说明里的验收标准和验证。有 `ready_after` 的任务在里程碑就绪前不派发（就绪与否问 `owner`，或看用户是否已告知）；`needs_human` 的任务按第 4 步第 0 条处理。
 - **第 3 步**：清单里的 `tier` 只是计划时的预估。按当前代码重新打分选档；task 记录写 `plan_tier`（清单里的档位），和实际选的档位不同时在 notes 写一句原因。
 - **第 8 步之后**：回写清单：任务 `status` 改成 `done` 或 `blocked`（拆开的任务等子任务全部完成才算 `done`），填 `run_id`、`branch`，更新顶层 `updated`；再跑一次 `backlog-check.py`（同样带 `--prd`），随本批改动一起提交。清单以外的新任务不写进清单，记进台账；要改计划时建议用户运行 `/hq-plan`。
+- **版本收口**：版本里的发布检查任务（`verify_level: e2e`，依赖本版本其余任务，最后做）跑冒烟时，沿用项目已有的冒烟入口和回滚记录，先跑 `python3 <scripts 目录>/stage-status.py --docs <docs_root> --smoke-check <版本> --candidate <候选提交或构件> --env <环境> --scope <范围>`：`reuse` 直接引用已有的通过结果，`rerun` 只补跑它列出的范围，跑完用 `--record-smoke`（带 `--entry`、`--result`、`--rollback`）记下。只在已经在跑的环境上冒烟，不部署；发布后的回执按 `/hq-launch` 记。
 - 没有清单、目标又是“规划”“排期”这类时，不自动转成 `/hq-plan`，按普通目标处理，汇报里可以建议它。

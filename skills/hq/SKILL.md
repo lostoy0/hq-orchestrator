@@ -47,6 +47,8 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
    | `--fed`、`--pack [N]`、“联邦模式”“拉一批并行任务” | `references/modes/federated.md` |
    | `--assist …`，或用户级 / PLAYBOOK 开启了 `assist` | `references/modes/assist.md` |
 
+   **按变更类型追加验收**：目标属于下面几类时另读对应的一份，可以组合（如换框架又换视觉就读两份）；第 2 条直接做的小修不读。视觉改动（换肤、改版、换设计变量或公共组件）`references/recipes/visual.md`；重构（对外行为不变的结构改动）`references/recipes/refactor.md`；要编排的修 bug（含难复现的线上问题）`references/recipes/bugfix.md`；需求升级（给已有产品加一块较大的能力）`references/recipes/upgrade.md`。
+
 **压缩或恢复后**：每个用户回合开始时，若台账头部是 `mode: standing`、而你已不记得流程细节，先重读本文件（台账头部的 `skill_path`）和 `references/modes/standing.md`，再读台账，然后继续。
 
 ## 第 1 步：侦察（启动时做一次，结果写进台账头部）
@@ -88,6 +90,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 - **文件归属**：并行任务不能改同一个文件。共享接口、类型、配置先单独拆成前置任务。
 - 每个任务记录：id、标题、依赖、归属文件、验收标准、验证级别和命令、重任务还是轻任务、预计时长。防御“开放输入语言”（格式、命令、URL、权限路径等）的任务，验收标准须含白名单/结构性设计、生成语料上的召回率与误杀率阈值和明确的不支持范围。
 - 调研类任务（只读）优先派出去，它们的结论决定后面怎么拆。
+- **按变更类型追加验收**：读过 `references/recipes/` 的哪份，就把它“写进任务”的验收和说明段落放进相关任务；它要求先做的（锁定行为、先失败的用例、改前截图、影响分析）排在最前。
 - **围绕外部里程碑排**：要等账号开通、真机到位、客户资料这类外部条件的任务（计划清单里的 `ready_after` 里程碑和 `needs_human`），不要假设一开始就都齐了。先排不依赖它们的任务；把“请用户/客户准备 X”尽早列进第一次汇报的“需要你处理”，让等待和开发并行；里程碑没就绪时，依赖它的任务标 `BLOCKED`（备注写在等哪个里程碑），其余照常推进。
 - 计划写进台账后，作为通知发给用户（任务表、档位、位置、并发、预计用时和消耗；有缺口时附“能力缺口与需要你授权的事项”，格式见 `blockers.md` 第 5 节），**不等确认**，直接进入派发（PLAYBOOK 设了 `autonomy: confirm-plan` 时才等）。
 
@@ -129,7 +132,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 ## 第 6 步：派发
 
-- 说明必须让子会话不依赖主会话上下文也能独立完成，按 `references/brief-template.md` 写，必填项不能省，包括验证级别和检查点规则。
+- 说明必须让子会话不依赖主会话上下文也能独立完成，按 `references/brief-template.md` 写，必填项不能省，包括验证级别和检查点规则；子会话的工作区是新建的，“背景与入口”按需内联入口、命令和基线。
 - 用 spawn_worker 派发（具体调用见宿主文档）。分支：每个改代码的任务用独立分支 `hq/<任务id>`。A、W 用 worktree 隔离；B 指定产出分支 `hq/<id>`，基于已推送的基线。
 - **派 worktree 任务前**：确认宿主的 worktree 目录（见宿主文档；W 见 `cli-worker.sh`）已被 git 忽略（`git check-ignore -q <目录>/x`），没有就写进 `.git/info/exclude`。否则临时目录会显示成未跟踪文件，可能触发 hook 或被误提交。合并后用 `git worktree remove` 清理并删掉临时分支（W 用 `cli-worker.sh clean --id <id>`，状态和日志保留，同一任务号之后可以重新 start）。W 任务 `start` 时用 `--owns` 逐项传归属文件，代提交只提交归属内的改动（不传就全部提交）。
 - 降级模式不派发：主会话按同一份说明亲自做，同样遵守归属文件和验证级别。

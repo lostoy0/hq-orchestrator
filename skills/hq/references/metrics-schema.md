@@ -153,6 +153,15 @@
 - **`tokens_incl_cache_read` 单独统计**（2026-12-15 起）：报告里有它自己的覆盖率（1b）、分组均值（`avg_tokens_incl_cache_read`、有值数 `tokens_incl_cache_read_n`，3a–3d 的 JSON 和“5. 开销”的两列）和合计（JSON 顶层 `usage_incl_cache_read`：`n` 有值任务数、`tasks` 任务总数、`sum` 合计、`from_notes` 取自 notes 的条数；md 第 5 节表下一行）。它含大量低价的缓存读取，**不与 `tokens` 相加、不能和 `tokens` 比较**；比较开销用 `cost_usd`。依据：仓库真实记录 14 个任务的 `tokens` 全是 null，约 285 万 token 只在 notes 里，成本覆盖率是 0%。不进脱敏导出（导出白名单没有改）。
 - 主会话自己的消耗不计入任何 task 记录。
 
+## 冷启动对比口径（复盘用，第 2 波 C3）
+
+用来回答“任务说明内联入口、命令和基线以后，子会话熟悉项目的开销有没有降”。只是口径，不是新统计命令；样本够了再决定要不要扩展。
+- **比什么**：同宿主、同类任务（`kind`、档位、模型和思考深度都相同），改动前后各取样，每边至少 3 条（同“样本 n”的默认值）。
+- **总 token**：task 记录的 `tokens`（不含缓存读取，用 worker_usage 或 `cli-worker.sh usage` 读）；只有含缓存读取的总数时用 `tokens_incl_cache_read`。两种口径分开比，不混用；null 的不进样本，不估算。
+- **总用时**：`actual_min`（脚本按派发和交付时间打，不手填）。返工看 `attempts` 和 `review_rounds`。
+- **首个有效动作耗时**：从派发到子会话第一次改归属内的文件、或第一次跑任务的验证命令，经过的分钟数（只读、找文件不算）。**现在没有采集**：`record.py` 不记，W 的 `out.jsonl` 也没有逐条时间戳。要比时从宿主自己带时间戳的会话记录里人工读，数值和出处写进 `notes`；读不到就留空，不估算、不用总用时代替。
+- **结论怎么写**：给出两边的样本数、中位数和取样的 run；样本不够就写“数据不足”，不下结论。
+
 ## 汇总口径（metrics.py）
 
 `metrics.py` 只读取和汇总；记录由主会话直接追加。`--check-run`（见下方“记录检查”）校验一个 run 的记录，同样**只读**，每批写完运行一次 `metrics.py .hq/runs --check-run <run_id>`。会写文件的只有两个显式入口：`--start-run`（一批开始时写起始版本）和 `--check-run … --fill-version <版本>`（显式补版本，原子写）。
