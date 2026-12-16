@@ -5,11 +5,13 @@ Usage: metrics.py <file|dir...> [--format md|json] [--last N] [--project NAME]
                   [--since-version V] [--before-version V]
        metrics.py <file|dir...> --check-changelog CHANGELOG.md [--format md|json]
        metrics.py <file|dir...> --export-anon [--raw] [--last N] [--project NAME]
-       metrics.py <file|dir...> --check-run RUN_ID [--format md|json]
+       metrics.py <file|dir...> --check-run RUN_ID [--task-ids IDS|@FILE] [--fill-version V] [--format md|json]
+       metrics.py <dir> --start-run RUN_ID [--format md|json]
 --check-run validates one run's records (enum values, keys of nested objects, the run line and its task
-count, severity_max vs independent_review.major) and exits 1 when anything is wrong; it is the only mode
-that writes: a missing plugin_version / plugin_version_at_start on the run line is filled in with the
-installed plugin version.
+count, partial / conflicting lines, severity_max vs independent_review.major) and exits 1 when anything is
+wrong. It is read-only. Only two explicit options write: --start-run, called when a batch starts, records
+started_at and the installed plugin version as plugin_version_at_start; --fill-version V (with --check-run)
+writes V into a run line whose version fields are missing, atomically. Nothing fills a version on its own.
 --export-anon prints an anonymized JSON for sharing: records are first reduced to a
 whitelist of enum/number/boolean fields (all free text, project and goal dropped, run ids
 hashed, timestamps cut to dates), then summarized; --raw also includes those records.
@@ -23,7 +25,8 @@ import os
 import re
 import statistics
 import sys
-from datetime import datetime, timezone
+import tempfile
+from datetime import datetime, timedelta, timezone
 
 MIN_N = 3
 REVIEW_OUTCOMES = ("pass", "pass_with_fixes", "rework", "failed")
@@ -69,20 +72,139 @@ def collect_files(paths):
     return files
 
 
-def load(files):
-    """Return (runs, corrupt). runs: ordered dict run_id -> {'run': dict|None, 'tasks': [..]}
+def _canon(v):
+    return json.dumps(v, sort_keys=True, ensure_ascii=False)
 
-    The same run is often read from two places (.hq/runs and ~/.claude/hq/runs), so records are
-    de-duplicated: a task with the same (run_id, task_id), or a merge with the same
-    (run_id, batch_id, group_seq), replaces the earlier record; a merge without group_seq is dropped when
-    an identical record (same content) was already read. Tasks without task_id are all kept.
+
+def _empty(v):
+    """No information: null, "", [] or {} (False and 0 are observations)."""
+    return v is None or (isinstance(v, (str, list, dict)) and not v)
+
+
+def _keeps(new, old):
+    """True when `new` still has every value `old` has (nested objects included). This is what makes a later
+    line a complete revision; a line that leaves out or blanks a field the record already had is partial."""
+    for k, v in old.items():
+        if _empty(v):
+            continue
+        nv = new.get(k)
+        if _empty(nv) or (isinstance(v, dict) and not (isinstance(nv, dict) and _keeps(nv, v))):
+            return False
+    return True
+
+
+def _lost(new, old, pre=""):
+    """Dotted names of the fields `old` has and `new` leaves out or blanks."""
+    out = []
+    for k, v in old.items():
+        if _empty(v):
+            continue
+        nv = new.get(k)
+        if _empty(nv) or (isinstance(v, dict) and not isinstance(nv, dict)):
+            out.append(pre + k)
+        elif isinstance(v, dict):
+            out += _lost(nv, v, pre + k + ".")
+    return out
+
+
+def _adds_only(big, small):
+    """True when `big` carries every value of `small` unchanged (an empty value counts as absent): it only adds
+    fields, so taking it loses nothing and contradicts nothing, whatever order the two were read in. A list may
+    grow at the end and its items may gain fields the same way (followups whose fixed_in was filled in later)."""
+    if isinstance(big, dict) and isinstance(small, dict):
+        return all(_empty(v) or (k in big and _adds_only(big[k], v)) for k, v in small.items())
+    if isinstance(big, list) and isinstance(small, list):
+        return len(big) >= len(small) and all(_adds_only(b, s) for b, s in zip(big, small))
+    return _canon(big) == _canon(small)
+
+
+def _blanks(new, old):
+    """True when `new` spells out an empty value for a field `old` has a value for (clearing it by appending)."""
+    for k, v in new.items():
+        ov = old.get(k)
+        if _empty(ov):
+            continue
+        if _empty(v) or (isinstance(v, dict) and isinstance(ov, dict) and _blanks(v, ov)):
+            return True
+    return False
+
+
+def _differing(a, b):
+    return sorted(k for k in set(a) | set(b) if k not in a or k not in b or _canon(a[k]) != _canon(b[k]))
+
+
+def _settle(versions):
+    """Reconcile every line read for one record (one task of one run, one run line, one merge group).
+    versions: [(file, line_no, rec)] in read order. Returns (kept, quarantined): kept is one of the lines as
+    written (lines are never stitched together); quarantined lists the lines left out of the statistics.
+
+    Within a file the append order is the time order: a later line that keeps every value of the current one
+    is a complete revision and replaces it; a later line that drops values the record had is `partial` and is
+    quarantined. Across files there is no order: an identical copy counts once, a copy that only adds fields
+    wins, a copy whose own history already contains the other file's version wins (it moved on from it) and
+    a version another file already replaced is stale. Anything else is a `conflict`: the version read first
+    stays (the retro command lists the project's own records first), unless only the other one is complete.
+    """
+    if len(versions) == 1:  # the usual case: written once, read once
+        return versions[0] + (None,), []
+    by_file = {}
+    for f, ln, rec in versions:
+        by_file.setdefault(f, []).append((ln, rec, _canon(rec)))
+    kept, gone, out = None, set(), []
+    for f, seq in by_file.items():
+        cur, hist = seq[0], set()
+        for x in seq[1:]:
+            if x[2] == cur[2]:
+                continue
+            if _keeps(x[1], cur[1]):
+                hist.add(cur[2])
+                cur = x
+            elif _adds_only(cur[1], x[1]) and not _blanks(x[1], cur[1]):
+                continue  # repeats values the record already has: nothing to replace, nothing lost
+            else:
+                out.append({"kind": "partial", "file": f, "line": x[0], "kept_file": f, "kept_line": cur[0],
+                            "fields": _lost(x[1], cur[1])})
+        new = (f,) + cur
+        if kept is None:
+            kept = new
+        elif new[3] == kept[3] or new[3] in gone or _adds_only(kept[2], new[2]):
+            pass
+        elif kept[3] in hist or _adds_only(new[2], kept[2]):
+            gone.add(kept[3])
+            kept = new
+        else:
+            if _keeps(new[2], kept[2]) and not _keeps(kept[2], new[2]):
+                kept, new = new, kept  # a partial line never outranks the complete record
+            out.append({"kind": "conflict", "file": new[0], "line": new[1], "kept_file": kept[0], "kept_line": kept[1],
+                        "fields": _differing(kept[2], new[2])})
+        gone |= hist
+    return kept, out
+
+
+def load(files):
+    """Return (runs, corrupt). runs: ordered dict run key -> {'run': dict|None, 'tasks': [..], 'merges': [..],
+    'rid': run_id, 'quarantine': [..]}.
+
+    The same run is often read from several places (.hq/runs, .hq/runs-archive, ~/.claude/hq/runs), so every
+    record is reconciled over all the lines read for it (see _settle): a task by (run, task_id), a merge by
+    (run, batch_id, group_seq), the run line by run. Identical copies count once and a complete revision
+    appended to the same file replaces the earlier line, but a partial line, a second run line that drops what
+    the first had, or a differing copy from another file no longer replaces anything: it goes to the run's
+    'quarantine' list (kind partial / conflict, with file and line) and is reported. A merge without group_seq
+    is dropped when an identical record was already read; tasks without task_id are all kept.
+
+    Runs are told apart by project as well as run_id: when copies of two projects share a run_id they become
+    two runs keyed "<project>/<run_id>" (flagged 'collision'); otherwise the key is the run_id. The project is
+    taken per copy (one run_id in one file): its run line's `project`, else the first task's that has one, so a
+    mistyped project on a single task line does not split a run.
     Records of type "monitor" (older versions) and other types are ignored.
     """
-    runs, corrupt, seen, same = {}, 0, {}, set()
+    corrupt, raw = 0, []
+    run_proj, task_proj = {}, {}
     for f in files:
         stem = os.path.splitext(os.path.basename(f))[0]
         with open(f, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
+            for ln, line in enumerate(fh, 1):
                 if not line.strip():
                     continue
                 try:
@@ -98,30 +220,53 @@ def load(files):
                     continue
                 rid = rec.get("run_id")
                 rid = rid if isinstance(rid, str) and rid else stem
-                r = runs.setdefault(rid, {"run": None, "tasks": [], "merges": []})
-                if t == "run":
-                    r["run"] = rec
-                    continue
-                lst = r["tasks"] if t == "task" else r["merges"]
-                if t == "task":
-                    tid = rec.get("task_id")
-                    key = ("task", rid, tid) if isinstance(tid, str) and tid else None
-                else:  # v0.11.0: group merges
-                    gs, bid = num(rec.get("group_seq")), rec.get("batch_id")
-                    key = ("merge", rid, bid if isinstance(bid, str) else None, gs) if gs is not None else None
-                if key is None and t == "task":
-                    lst.append(rec)
-                elif key is None:
-                    ck = (t, rid, json.dumps(rec, sort_keys=True, ensure_ascii=False))
-                    if ck in same:
-                        continue
-                    same.add(ck)
-                    lst.append(rec)
-                elif key in seen:
-                    lst[seen[key]] = rec
-                else:
-                    seen[key] = len(lst)
-                    lst.append(rec)
+                p = rec.get("project")
+                if isinstance(p, str) and p and t != "merge":
+                    (run_proj if t == "run" else task_proj).setdefault((f, rid), p)
+                raw.append((f, ln, t, rid, rec))
+    copy_proj = lambda f, rid: run_proj.get((f, rid)) or task_proj.get((f, rid))
+    projects = {}  # run_id -> known projects of its copies, in read order
+    for f, rid in list(run_proj) + list(task_proj):
+        p = copy_proj(f, rid)
+        if p not in projects.setdefault(rid, []):
+            projects[rid].append(p)
+    runs, slots, order = {}, {}, {}
+    for f, ln, t, rid, rec in raw:
+        p, clash = copy_proj(f, rid), len(projects.get(rid, ())) > 1
+        key = "%s/%s" % (p, rid) if clash and p else rid
+        if key not in runs:
+            runs[key] = {"run": None, "tasks": [], "merges": [], "rid": rid, "quarantine": []}
+            if clash:
+                runs[key].update(collision=True, project=p)
+            slots[key], order[key] = {}, []
+        if t == "run":
+            slot = ("run",)
+        elif t == "task":
+            tid = rec.get("task_id")
+            slot = ("task", tid) if isinstance(tid, str) and tid else None
+        else:  # v0.11.0: group merges
+            gs, bid = num(rec.get("group_seq")), rec.get("batch_id")
+            # without group_seq: identical records count once (the content is the key)
+            slot = ("merge", bid if isinstance(bid, str) else None, gs) if gs is not None else ("merge=", _canon(rec))
+        if slot is None:
+            order[key].append((t, rec))
+            continue
+        if slot not in slots[key]:
+            slots[key][slot] = []
+            order[key].append(slot)
+        slots[key][slot].append((f, ln, rec))
+    for key, r in runs.items():
+        for item in order[key]:
+            if item[0] == "task" and isinstance(item[1], dict):  # a task without task_id
+                r["tasks"].append(item[1])
+                continue
+            kept, bad = _settle(slots[key][item])
+            kind = "merge" if item[0] == "merge=" else item[0]
+            if kind == "run":
+                r["run"] = kept[2]
+            else:
+                r["tasks" if kind == "task" else "merges"].append(kept[2])
+            r["quarantine"] += [dict(q, type=kind, task_id=item[1] if kind == "task" else None) for q in bad]
     return runs, corrupt
 
 
@@ -176,8 +321,24 @@ def ratio(t):
     return a / e if a is not None and e and e > 0 else None
 
 
+def attempts_of(t):
+    """`attempts` as a count (a whole number >= 1); None when it is missing, null, a boolean, text, 0 or fractional.
+    A reviewed task without a usable count is "尝试次数未知": it is neither a first pass nor a failed one (the
+    schema's own example review task has no attempts, and True == 1 in Python)."""
+    v = num(t.get("attempts"))
+    return int(v) if v is not None and v >= 1 and float(v).is_integer() else None
+
+
 def first_pass(t):
-    return t.get("attempts") == 1 and t.get("review_outcome") in ("pass", "pass_with_fixes")
+    """一次通过 (the old measure, kept as it is: ruling 4 of the 2026-12-15 review): one attempt and the review
+    passed. A task that took several cold review rounds still counts; first_round_clean() is the stricter one."""
+    return attempts_of(t) == 1 and t.get("review_outcome") in ("pass", "pass_with_fixes")
+
+
+def first_round_clean(t):
+    """首轮无返工: a first pass that was not reworked either (no rework / failed outcome and fewer than 2 cold
+    review rounds; a task without review_rounds is judged by its outcome, as in the rework rate)."""
+    return first_pass(t) and not is_rework(t)
 
 
 def reviewed(t):
@@ -224,6 +385,19 @@ def is_rework(t, rounds=True):
     return r is not None and r >= 2
 
 
+def rework_base(t, rounds=True):
+    """已审任务, the denominator of every rework rate: a review outcome, or at least one recorded cold review round.
+    An unreviewed task says nothing about rework; counting it as "no rework" made more reviewing look like worse
+    quality (A-03: review coverage 20% -> 100% read as a rising rework rate)."""
+    return reviewed(t) or (rounds and (rounds_of(t) or 0) >= 1)
+
+
+def rework_stats(ts):
+    """(rework rate over reviewed tasks, reviewed count)."""
+    base = [t for t in ts if rework_base(t)]
+    return rate(sum(1 for t in base if is_rework(t)), len(base)), len(base)
+
+
 def medium_streak(t):
     """Longest run of consecutive review rounds that still had a Medium-or-above finding."""
     best = cur = 0
@@ -241,10 +415,16 @@ def verified_unreviewed(t):
 
 def fp_stats(ts):
     """First-pass rate counted over reviewed tasks only (v0.11.2): tasks without a review_outcome are
-    listed as unreviewed instead of being counted as not passed."""
+    listed as unreviewed instead of being counted as not passed. Reviewed tasks without a usable `attempts` are
+    listed as attempts_unknown_n and left out of the denominator (first_pass_n) as well.
+    first_round_clean_*: 首轮无返工 over the same denominator (ruling 4: shown next to the old rate)."""
     rev = [t for t in ts if reviewed(t)]
-    k = sum(1 for t in rev if first_pass(t))
-    return {"first_pass_rate": rate(k, len(rev)), "first_pass_k": k, "reviewed_n": len(rev),
+    known = [t for t in rev if attempts_of(t) is not None]
+    k = sum(1 for t in known if first_pass(t))
+    c = sum(1 for t in known if first_round_clean(t))
+    return {"first_pass_rate": rate(k, len(known)), "first_pass_k": k, "first_pass_n": len(known),
+            "first_round_clean_rate": rate(c, len(known)), "first_round_clean_k": c,
+            "reviewed_n": len(rev), "attempts_unknown_n": len(rev) - len(known),
             "unreviewed_n": len(ts) - len(rev), "verified_unreviewed_n": sum(1 for t in ts if verified_unreviewed(t))}
 
 
@@ -259,36 +439,46 @@ def found_issues(t):
     return [x for x in fi if isinstance(x, dict)] if isinstance(fi, list) else []
 
 
-def attribute(tasks):
+def attribute_detail(tasks):
     """Attribute review tasks' found_issues to their origin tasks within one run.
 
-    Returns (extra, unattributed): extra maps id(origin task) -> {"n": count, "major": bool};
+    Returns (extra, unattributed, majors): extra maps id(origin task) -> {"n": count, "major": bool};
     unattributed counts found issues whose origin_task_id is missing, not a task of this run, or the
-    review task itself (a review task's own findings are never counted on itself).
+    review task itself (a review task's own findings are never counted on itself); majors lists the unattributed
+    ones of severity major ({task_id of the review task, origin_task_id}), which no per-task count can show.
     """
     by_id = {t["task_id"]: t for t in tasks if isinstance(t.get("task_id"), str) and t["task_id"]}
-    extra, unattributed = {}, 0
+    extra, unattributed, majors = {}, 0, []
     for t in tasks:
         for x in found_issues(t):
             oid = x.get("origin_task_id")
             o = by_id.get(oid) if isinstance(oid, str) else None
             if o is None or o is t:
                 unattributed += 1
+                if x.get("severity") == "major":
+                    majors.append({"task_id": t.get("task_id") if isinstance(t.get("task_id"), str) else None,
+                                   "origin_task_id": oid if isinstance(oid, str) and oid else None})
                 continue
             e = extra.setdefault(id(o), {"n": 0, "major": False})
             e["n"] += 1
             e["major"] = e["major"] or x.get("severity") == "major"
-    return extra, unattributed
+    return extra, unattributed, majors
+
+
+def attribute(tasks):
+    """(extra, unattributed) of attribute_detail()."""
+    return attribute_detail(tasks)[:2]
 
 
 def attribute_runs(runs):
-    """attribute() over every run: (merged extra, {run_id: unattributed})."""
-    extra, un = {}, {}
+    """attribute_detail() over every run: (merged extra, {run_id: unattributed}, {run_id: unattributed majors})."""
+    extra, un, maj = {}, {}, {}
     for rid, r in runs.items():
-        e, u = attribute(r["tasks"])
+        e, u, m = attribute_detail(r["tasks"])
         extra.update(e)
         un[rid] = u
-    return extra, un
+        maj[rid] = m
+    return extra, un, maj
 
 
 def integ(t, extra):
@@ -301,12 +491,56 @@ def is_major(t, extra=None):
         (extra or {}).get(id(t), {}).get("major", False)
 
 
-def quality(tasks, runs, extra=None, unattributed=0):
-    """extra/unattributed: from attribute(); found_issues are counted on their origin task's integration column."""
+STAGES = ("review", "integration", "user")  # where a problem was found: issues.<stage> counts it
+SEV_RANK = {"none": 0, "minor": 1, "major": 2}
+
+
+def stage_severity(t):
+    """issues.severity_by_stage as {stage: none/minor/major} (valid stages only); None when not recorded."""
+    i = t.get("issues")
+    s = i.get("severity_by_stage") if isinstance(i, dict) else None
+    if not isinstance(s, dict):
+        return None
+    out = {k: s[k] for k in STAGES if s.get(k) in SEV_RANK}
+    return out or None
+
+
+def escaped_major(t, extra=None):
+    """Did a major get past review, i.e. was one found at integration or by the user? True / False, or None when
+    the record cannot tell. A found issue of severity major attributed from a review task counts as integration.
+    issues.severity_by_stage says it directly. Without it, severity_max is the worst problem of the whole task:
+    it is placed when only one side has problems (none found after review -> the major was in review; none found
+    in review -> it came later); a task with problems both in review and later, or with a major and no counts at
+    all, is unknown (CX-D8: a major caught in review plus a minor from the user used to count as a major that
+    escaped to the user)."""
+    if (extra or {}).get(id(t), {}).get("major"):
+        return True
+    i = t.get("issues") if isinstance(t.get("issues"), dict) else {}
+    ss = stage_severity(t)
+    if ss is not None:
+        if ss.get("integration") == "major" or ss.get("user") == "major":
+            return True
+        if all(k in ss for k in ("integration", "user") if issue(t, k) > 0):
+            return False
+    if i.get("severity_max") != "major":
+        return False
+    later, rev = issue(t, "integration") + issue(t, "user"), issue(t, "review")
+    if later > 0 and rev <= 0:
+        return True
+    if later <= 0 and rev > 0:
+        return False
+    return None
+
+
+def quality(tasks, runs, extra=None, unattributed=0, unattributed_major=0):
+    """extra/unattributed: from attribute(); found_issues are counted on their origin task's integration column.
+    unattributed_major: how many of the unattributed found issues are major (they reach no task's major count)."""
     extra = extra or {}
     n = len(tasks)
     ip = [r["integration_pass"] for r in runs if isinstance((r or {}).get("integration_pass"), bool)]
     attributed = sum(extra[id(t)]["n"] for t in tasks if id(t) in extra)
+    rw, rwn = rework_stats(tasks)
+    esc_ = [escaped_major(t, extra) for t in tasks]
     return {
         "n": n,
         "insufficient": n < MIN_N,
@@ -318,10 +552,17 @@ def quality(tasks, runs, extra=None, unattributed=0):
         "avg_issues_integration": rate(sum(integ(t, extra) for t in tasks), n),
         "attributed_issues": attributed,
         "unattributed_found_issues": unattributed,
+        "unattributed_major": unattributed_major,
         "has_found_issues": any(found_issues(t) for t in tasks),
         "avg_issues_user": rate(sum(issue(t, "user") for t in tasks), n),
         "major_issues": sum(1 for t in tasks if is_major(t, extra)),
-        "rework_rate": rate(sum(1 for t in tasks if is_rework(t)), n),
+        # majors found after review (integration / user); unknown: the record cannot place its major
+        "escaped_major": sum(1 for x in esc_ if x is True),
+        "escaped_major_unknown": sum(1 for x in esc_ if x is None),
+        # rework over reviewed tasks (a review outcome or a recorded cold review round); review_coverage = rework_n / n
+        "rework_rate": rw,
+        "rework_n": rwn,
+        "review_coverage": rate(rwn, n),
         # v0.24.6: tasks that needed >= 3 cold review rounds; review_rounds coverage over reviewed tasks
         "multi_round_n": sum(1 for t in tasks if (rounds_of(t) or 0) >= 3),
         "has_review_rounds": any(rounds_of(t) is not None for t in tasks),
@@ -333,7 +574,7 @@ def quality(tasks, runs, extra=None, unattributed=0):
         "unreviewed_n": sum(1 for t in tasks if not reviewed(t)),
         "verified_unreviewed_n": sum(1 for t in tasks if verified_unreviewed(t)),
         # coverage of the key fields the quality columns are computed from (verify rate, issues, rework rate)
-        "key_coverage": {k: cov_frac(tasks, (k,)) for k in QUALITY_FIELDS},
+        "key_coverage": key_coverage(tasks),
     }
 
 
@@ -374,7 +615,32 @@ VALID = {
     "independent_review": lambda t: ir_rec(t) is not None,
     "review_wait_min": lambda t: num(t.get("review_wait_min")) is not None and t["review_wait_min"] >= 0,
     "review_rounds": lambda t: rounds_of(t) is not None,
+    "tokens_incl_cache_read": lambda t: tokens_incl_cache_read(t)[0] is not None,
 }
+
+
+# old A-channel records keep the total in notes: "subagent_tokens=208636+225464+237978" (one number per attempt)
+NOTE_TOKENS_RE = re.compile(r"(?<![A-Za-z0-9_])subagent_tokens=(\d+(?:\+\d+)*)")
+
+
+def tokens_incl_cache_read(t):
+    """(total tokens including cache reads, taken_from_notes). This is a different measure from `tokens` (input +
+    output + cache_write) and is never added to it: the A channel only reports this total. The field
+    tokens_incl_cache_read when it is a whole number >= 0; when the field is absent or null, a
+    `subagent_tokens=N[+N...]` in notes (the way older records kept it); otherwise (None, False)."""
+    v = t.get("tokens_incl_cache_read")
+    if v is not None:
+        x = num(v)
+        return (x, False) if x is not None and x >= 0 and float(x).is_integer() else (None, False)
+    m = NOTE_TOKENS_RE.search(t["notes"]) if isinstance(t.get("notes"), str) else None
+    return (sum(int(p) for p in m.group(1).split("+")), True) if m else (None, False)
+
+
+def usage_incl_cache_read(tasks):
+    vals = [tokens_incl_cache_read(t) for t in tasks]
+    got = [v for v in vals if v[0] is not None]
+    return {"n": len(got), "tasks": len(tasks), "sum": sum(v for v, _ in got) if got else None,
+            "from_notes": sum(1 for _, nt in got if nt)}
 
 
 # v0.11.2: key fields. Below SPARSE_BELOW coverage, signals that depend on one of them are not output
@@ -386,6 +652,12 @@ QUALITY_FIELDS = ("verify_evidence", "issues", "review_outcome")
 def cov_frac(ts, fields):
     """Share of tasks that have a usable value for every one of `fields`; None when there are no tasks."""
     return rate(sum(1 for t in ts if all(VALID[k](t) for k in fields)), len(ts))
+
+
+def key_coverage(ts):
+    """Coverage of the fields the quality rates are computed from (the md tables write 数据不足 below 50%,
+    and a 验收判定 on such a rate cannot be judged 达到)."""
+    return {k: cov_frac(ts, (k,)) for k in QUALITY_FIELDS}
 
 
 def coverage(tasks):
@@ -415,6 +687,15 @@ def normalized_ratios(runs, skip=frozenset()):
     return out
 
 
+def downgrade_eligible(t, norm):
+    """A risk=low task the downgrade hint may use: it has a run-normalized actual/est (time), a usable attempts
+    count, a review outcome and a verification result (verify_pass true / false / "partial"). C3 of the 2026-12-15
+    review: the hint used to combine the time of some tasks with the review of others (an intersection of zero gave
+    a strong hint); now its sample is the tasks that carry all four."""
+    return (t.get("risk") == "low" and norm.get(id(t)) is not None and attempts_of(t) is not None and reviewed(t)
+            and VALID["verify_pass"](t))
+
+
 def group(tasks, keyf, skip=frozenset(), norm=None):
     """skip: id()s of tasks from runs with contradictory time data; left out of actual/est only.
     norm: normalized_ratios(); fills the risk=low / run-normalized actual/est fields."""
@@ -427,25 +708,40 @@ def group(tasks, keyf, skip=frozenset(), norm=None):
         ts = g[k]
         n = len(ts)
         toks = [num(t.get("tokens")) for t in ts if num(t.get("tokens")) is not None]
+        ctoks = [v for v, _ in (tokens_incl_cache_read(t) for t in ts) if v is not None]
         cost = [num(t.get("cost_usd")) for t in ts if num(t.get("cost_usd")) is not None]
         rs = [ratio(t) for t in ts if id(t) not in skip and ratio(t) is not None]
         fp = fp_stats(ts)
         low = [t for t in ts if t.get("risk") == "low"]
         low_norm = [norm[id(t)] for t in low if norm.get(id(t)) is not None]
         lfp = fp_stats(low)
+        elig = [t for t in low if downgrade_eligible(t, norm)]
+        moves = [tier_moves(t) for t in ts]
         out.append(dict(fp, **{
             "key": k, "n": n, "insufficient": n < MIN_N,
             "cost_n": len(cost), "tokens_n": len(toks),
-            "first_pass_ci": wilson(fp["first_pass_k"], fp["reviewed_n"]),
+            "first_pass_ci": wilson(fp["first_pass_k"], fp["first_pass_n"]),
             "low_n": len(low), "low_reviewed_n": lfp["reviewed_n"], "low_first_pass_k": lfp["first_pass_k"],
-            "low_first_pass_rate": lfp["first_pass_rate"],
+            "low_first_pass_n": lfp["first_pass_n"], "low_first_pass_rate": lfp["first_pass_rate"],
             "low_norm_ratio_median": med(low_norm), "low_norm_ratio_n": len(low_norm),
+            # the downgrade hint's sample (C3): risk=low tasks with time, attempts, review outcome and verify result
+            "low_eligible_n": len(elig),
+            "low_eligible_first_pass_k": sum(1 for t in elig if first_pass(t)),
+            "low_eligible_clean_k": sum(1 for t in elig if first_round_clean(t)),
+            "low_eligible_verified_k": sum(1 for t in elig if t.get("verify_pass") is True),
+            "low_eligible_ok_k": sum(1 for t in elig if first_round_clean(t) and t.get("verify_pass") is True),
+            "low_eligible_norm_ratio_median": med([norm[id(t)] for t in elig]),
+            "low_eligible_rounds_cov": cov_frac(elig, ("review_rounds",)),
             "cov_time": cov_frac(ts, ("est_min", "actual_min")),
             "cov_first_pass": cov_frac(ts, ("attempts", "review_outcome")),
             "cov_review": cov_frac(ts, ("review_outcome",)),
-            "escalation_rate": rate(sum(1 for t in ts if isinstance(t.get("tier_changes"), list) and t["tier_changes"]), n),
+            # tier changes by direction (A-08): only a move to a higher tier is an escalation
+            "escalation_rate": rate(sum(1 for m in moves if "up" in m), n),
+            "downgrade_rate": rate(sum(1 for m in moves if "down" in m), n),
             "handoff_rate": rate(sum(1 for t in ts if cnt(t.get("handoffs")) > 0), n),
             "avg_cost_usd": mean(cost), "avg_tokens": mean(toks),
+            # total including cache reads: a different measure from tokens, never mixed into avg_tokens (C8)
+            "avg_tokens_incl_cache_read": mean(ctoks), "tokens_incl_cache_read_n": len(ctoks),
             "ratio_median": med(rs), "ratio_n": len(rs),
             "ratio_excluded": sum(1 for t in ts if id(t) in skip and ratio(t) is not None),
         }))
@@ -461,11 +757,13 @@ def cost_by_kind(tasks):
     for k in sorted(g):
         ts = g[k]
         toks = [num(t.get("tokens")) for t in ts if num(t.get("tokens")) is not None]
+        ctoks = [v for v, _ in (tokens_incl_cache_read(t) for t in ts) if v is not None]
         both = [(num(t["cost_usd"]), num(t["est_min"])) for t in ts
                 if num(t.get("cost_usd")) is not None and num(t.get("est_min")) and num(t["est_min"]) > 0]
         est = sum(e for _, e in both)
         out.append({"key": k, "n": len(ts), "insufficient": len(ts) < MIN_N, "avg_tokens": mean(toks),
                     "tokens_n": len(toks), "cost_n": len(both),
+                    "avg_tokens_incl_cache_read": mean(ctoks), "tokens_incl_cache_read_n": len(ctoks),
                     "cost_per_est_min": (sum(c for c, _ in both) / est) if est else None})
     return out
 
@@ -473,11 +771,41 @@ def cost_by_kind(tasks):
 SPEEDUP_TOL = 1.1  # allowed slack over max_concurrency (rounding of minutes)
 
 
+def record_check(run, ts, ids=None):
+    """Recorded task lines against what the run should have, in both directions.
+    ids: an independent list of task ids (ledger / dispatch plan) -> compared by task_id (basis "ids");
+    otherwise the run line's `tasks` count (basis "count", a self-declared number); neither -> basis None and
+    every line is `unknown` (it cannot be told whether lines are missing). missing / extra are counts (None when
+    unknown); missing_ids / extra_ids are only known on basis "ids"."""
+    n = len(ts)
+    if ids is not None:
+        want = list(dict.fromkeys(ids))
+        have = [t["task_id"] for t in ts if isinstance(t.get("task_id"), str) and t["task_id"]]
+        hs, ws = set(have), set(want)
+        miss, extra = [i for i in want if i not in hs], [i for i in have if i not in ws]
+        return {"basis": "ids", "declared": len(want), "recorded": n, "missing": len(miss), "extra": len(extra),
+                "unknown": n - len(have), "missing_ids": miss, "extra_ids": extra}
+    d = num((run or {}).get("tasks"))
+    if d is None:
+        return {"basis": None, "declared": None, "recorded": n, "missing": None, "extra": None, "unknown": n,
+                "missing_ids": None, "extra_ids": None}
+    return {"basis": "count", "declared": d, "recorded": n, "missing": max(0, d - n), "extra": max(0, n - d),
+            "unknown": 0, "missing_ids": None, "extra_ids": None}
+
+
+def record_issue_text(e):
+    """'缺 2 条、隔离 1 条' for an efficiency row with record_issues."""
+    return "、".join(x for x in ("缺 %s 条" % f(e["missing_records"], "d") if e.get("missing_records") else "",
+                                 "多 %s 条" % f(e["extra_records"], "d") if e.get("extra_records") else "",
+                                 "隔离 %d 条" % e["quarantined_records"] if e.get("quarantined_records") else "") if x)
+
+
 def efficiency(rid, r):
     run, ts = r["run"] or {}, r["tasks"]
     wall, crit = num(run.get("wall_min")), num(run.get("critical_path_min"))
     acts = [num(t.get("actual_min")) for t in ts if num(t.get("actual_min")) is not None]
-    declared = num(run.get("tasks"))
+    rc = record_check(run, ts)
+    quarantined = len(r.get("quarantine") or [])
     conc = num(run.get("max_concurrency"))
     speedup = sum(acts) / wall if acts and wall else None
     # Impossible combinations mean actual_min was measured differently (e.g. including review/merge waits)
@@ -489,9 +817,16 @@ def efficiency(rid, r):
     waits = [t["review_wait_min"] for t in ts if VALID["review_wait_min"](t)]
     return {
         "run_id": rid, "tasks": len(ts),
-        "actual_cov": rate(len(acts), len(ts)),
+        # lines the run declared but nobody recorded count as "no actual_min" (they used to be left out,
+        # so a run with 2 of 6 lines missing still showed 100%)
+        "actual_cov": rate(len(acts), max(len(ts), rc["declared"] or 0)),
         "wait_n": len(waits), "wait_median": med(waits), "wait_max": max(waits) if waits else None,
-        "missing_records": max(0, declared - len(ts)) if declared is not None else None,
+        "declared_tasks": rc["declared"], "record_basis": rc["basis"],
+        "missing_records": rc["missing"], "extra_records": rc["extra"], "unknown_records": rc["unknown"],
+        "quarantined_records": quarantined,
+        # broken records: the ratios below are computed from what was recorded and must not be used to calibrate
+        "record_issues": (["missing_records"] if rc["missing"] else []) + (["extra_records"] if rc["extra"] else [])
+                         + (["quarantined_records"] if quarantined else []),
         "wall_over_critical": wall / crit if wall is not None and crit else None,
         "speedup": speedup,
         # best speedup the task graph allowed: total work / critical path
@@ -502,10 +837,28 @@ def efficiency(rid, r):
     }
 
 
+def tier_moves(t):
+    """Directions in tier_changes: "up" (to a higher tier), "down", "unknown" (from / to missing or not a tier).
+    A change within the same tier (an assist handed back to the host at the same tier) is neither."""
+    out = set()
+    for c in t.get("tier_changes") if isinstance(t.get("tier_changes"), list) else []:
+        a, b = (c.get("from"), c.get("to")) if isinstance(c, dict) else (None, None)
+        if a in TIER_ORDER and b in TIER_ORDER:
+            d = TIER_ORDER.index(b) - TIER_ORDER.index(a)
+            if d:
+                out.add("up" if d > 0 else "down")
+        else:
+            out.add("unknown")
+    return out
+
+
 def adjust(tasks):
-    esc = [t for t in tasks if isinstance(t.get("tier_changes"), list) and t["tier_changes"]]
+    moves = [(t, tier_moves(t)) for t in tasks]
+    esc = [t for t, m in moves if "up" in m]
     return {
         "escalated": len(esc),
+        "downgraded": sum(1 for _, m in moves if "down" in m),
+        "tier_change_unknown": sum(1 for _, m in moves if "unknown" in m),
         "escalated_after_checkpoint_rate": rate(sum(1 for t in esc if cnt(t.get("checkpoints")) > 0), len(esc)),
         "checkpoints": sum(cnt(t.get("checkpoints")) for t in tasks),
         "handoffs": sum(cnt(t.get("handoffs")) for t in tasks),
@@ -659,6 +1012,7 @@ def scale_signals(sc, add):
 
 FULL_PASS_FLOOR = 0.8  # "一次通过率 100%" counts as strong only when the interval's lower bound is above this
 DOWNGRADE_RATIO = 0.7  # downgrade hint: run-normalized actual/est median of risk=low tasks below this
+PESSIMISTIC_RATIO = 0.5  # actual/est median below this: estimates are too long (A-21: only "偏乐观" existed)
 
 
 def make_add(out):
@@ -690,22 +1044,32 @@ def signals(tiers, models, overall_ratio, effs, plan=None, scale=None, cov=None)
     jt = (cov or {}).get("joint", {})
     for label, groups in (("tier", tiers), ("model/effort", models)):
         for g in groups:
-            fp, rn, rm = g["first_pass_rate"], g.get("reviewed_n", g["n"]), g["ratio_median"]
+            fp, rn, rm = g["first_pass_rate"], g.get("first_pass_n", g.get("reviewed_n", g["n"])), g["ratio_median"]
             sc = "%s %s" % (label, g["key"])
             d_fp = [("review_outcome", g.get("cov_review")), ("attempts+review_outcome", g.get("cov_first_pass"))]
             d_tm = [("est_min+actual_min", g.get("cov_time"))]
-            # denominator = reviewed tasks only; unreviewed ones are not counted as failures
+            # denominator = reviewed tasks with a usable attempts count; unreviewed ones and reviewed ones without
+            # attempts are not counted as failures
             if rn >= 3 and fp is not None and fp < 0.6:
-                add(sc, "一次通过率 %.0f%% (<60%%，已审核 %d 条)" % (fp * 100, rn), rn,
+                unk = g.get("attempts_unknown_n") or 0
+                add(sc, "一次通过率 %.0f%% (<60%%，已审核 %d 条%s)"
+                    % (fp * 100, rn, "，另有尝试次数未知 %d 条不计" % unk if unk else ""), rn,
                     prop=(g["first_pass_k"], rn, 0.6, "below"), deps=d_fp)
             # 降档（v0.3.3）：只看 risk=low 的任务；actual/est 先除以所在 run 全部任务的中位数做归一化，
             # 避免把“整次运行估时偏保守”读成“档位过高”。1e-9：恰好 0.7 的浮点误差不算触发
-            ln, lk, lnn, lrm = g.get("low_reviewed_n", g["low_n"]), g["low_first_pass_k"], g["low_norm_ratio_n"], g["low_norm_ratio_median"]
-            if lnn >= 5 and ln and lk == ln and lrm is not None and lrm < DOWNGRADE_RATIO - 1e-9:
-                add(sc, "risk=low 任务一次通过率 100%%，归一化 actual/est 中位数 %.2f (<0.7)，可能存在降档空间" % lrm, ln,
-                    prop=(lk, ln, FULL_PASS_FLOOR, "above"), deps=d_fp + d_tm)
+            # C3（2026-12-15）：样本是同时有用时、尝试次数、审核结论和验证结果的任务（交集），要求一次通过、
+            # 首轮无返工（冷审不到 2 轮）且验证通过，样本量按交集算
+            ln, lrm = g.get("low_eligible_n", 0), g.get("low_eligible_norm_ratio_median")
+            if ln >= 5 and g.get("low_eligible_ok_k") == ln and lrm is not None and lrm < DOWNGRADE_RATIO - 1e-9:
+                add(sc, "risk=low 任务一次通过、首轮无返工、验证通过均为 100%%（%d 条同时有用时、尝试次数、审核和验证结果），"
+                    "归一化 actual/est 中位数 %.2f (<0.7)，可能存在降档空间" % (ln, lrm), ln,
+                    prop=(ln, ln, FULL_PASS_FLOOR, "above"),
+                    deps=d_fp + d_tm + [("review_rounds", g.get("low_eligible_rounds_cov"))])
             if rm is not None and g["ratio_n"] >= 3 and rm > 1.5:
                 add(sc, "actual/est 用时比中位数 %.2f (>1.5)，估时偏乐观" % rm, g["ratio_n"], deps=d_tm)
+            if rm is not None and g["ratio_n"] >= 3 and rm < PESSIMISTIC_RATIO - 1e-9:
+                add(sc, "actual/est 用时比中位数 %.2f (<%.1f)，估时偏保守：预估普遍偏长" % (rm, PESSIMISTIC_RATIO),
+                    g["ratio_n"], deps=d_tm)
     if plan and plan["n"] >= 5:
         if plan["under_rate"] is not None and plan["under_rate"] > 0.3:
             add("plan", "%.0f%% 的计划任务实际用了比预估更高的档位 (>30%%)，/hq-plan 打分偏低" % (plan["under_rate"] * 100), plan["n"],
@@ -717,7 +1081,19 @@ def signals(tiers, models, overall_ratio, effs, plan=None, scale=None, cov=None)
     if om is not None and on >= 3 and om > 1.5:
         add("overall", "actual/est 用时比中位数 %.2f (>1.5)，估时偏乐观" % om, on,
             deps=[("est_min+actual_min", jt.get("est_min+actual_min"))])
+    if om is not None and on >= 3 and om < PESSIMISTIC_RATIO - 1e-9:
+        add("overall", "actual/est 用时比中位数 %.2f (<%.1f)，估时偏保守：预估普遍偏长" % (om, PESSIMISTIC_RATIO), on,
+            deps=[("est_min+actual_min", jt.get("est_min+actual_min"))])
+    bad = set()
     for e in effs:
+        if e.get("record_issues"):
+            # a fact about the records, not an estimate: stated once per run, and the run's speedup / shard
+            # ratios produce no calibration signal until the records are corrected
+            bad.add(e["run_id"])
+            add("run %s" % e["run_id"], "记录异常（已记录 %d 条%s：%s）：该 run 的加速比、耗时覆盖率、分片比率不用于校准，先改正记录"
+                % (e["tasks"], "，应有 %s 条" % f(e["declared_tasks"], "d") if e.get("declared_tasks") is not None else "",
+                   record_issue_text(e)), e["tasks"], conf="strong")
+            continue
         if e["tasks"] < 3:
             continue
         if e["inconsistent"]:
@@ -729,7 +1105,7 @@ def signals(tiers, models, overall_ratio, effs, plan=None, scale=None, cov=None)
                 and e["speedup_ceiling"] is not None and e["speedup_ceiling"] >= 1.3):
             add("run %s" % e["run_id"], "并行加速比 %.2f (<1.3)，而任务图允许的上限为 %.2f"
                 % (e["speedup"], e["speedup_ceiling"]), e["tasks"], deps=[("actual_min", e.get("actual_cov"))])
-    scale_signals(scale or [], add)
+    scale_signals([x for x in scale or [] if x["run_id"] not in bad], add)
     return s
 
 
@@ -758,6 +1134,61 @@ def run_version(r):
         if vtuple(v):
             return v
     return vals[0] if vals else None
+
+
+RUN_ID_TIME_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})(?:[-_T]?(\d{2})(\d{2})(?!\d))?")
+
+
+def run_time(r):
+    """When a run happened: its run line's started_at, else ended_at, else the date (and HHMM) a run id like
+    20261203-1520-x starts with. None when there is nothing to go by (A-07: such runs used to sort as the
+    oldest, so --last dropped a newest batch that crashed before its run line was written)."""
+    run = r["run"] or {}
+    for k in ("started_at", "ended_at"):
+        d = parse_ts(run.get(k))
+        if d:
+            return d
+    m = RUN_ID_TIME_RE.match(r.get("rid") or "") if isinstance(r.get("rid"), str) else None
+    if m:
+        try:
+            return datetime(*(int(x) for x in m.groups(default="0")), tzinfo=timezone.utc)
+        except ValueError:
+            return None
+    return None
+
+
+def last_runs(runs, n):
+    """(runs kept by --last n, untimed run ids). The n latest runs by run_time(); runs without any time cannot be
+    placed and are kept as well (listed, never dropped silently)."""
+    timed = [k for k in runs if run_time(runs[k]) is not None]
+    untimed = [k for k in runs if run_time(runs[k]) is None]
+    timed.sort(key=lambda k: run_time(runs[k]))  # stable: equal times keep file order
+    keep = (timed[-n:] if n > 0 else []) + untimed
+    return {k: runs[k] for k in keep}, untimed
+
+
+def unversioned(runs):
+    return [k for k, r in runs.items() if (r["run"] is not None or r["tasks"]) and vtuple(run_version(r)) is None]
+
+
+def unplaced_runs(runs, sub, before=None):
+    """Runs without a version that may belong to the version range `sub` was cut for: no time at all, or not
+    older than the earliest run of the range (and, with `before`, older than the first run at or after it).
+    A batch that died before its run line (no version) is usually the newest one: judging the range without it
+    would read 达到 on the batches that went well (A-07)."""
+    seg = [run_time(r) for r in sub.values() if run_time(r) is not None]
+    lo = min(seg) if seg else None
+    hi = None
+    if before:
+        later = [run_time(r) for r in runs.values() if vtuple(run_version(r)) and vtuple(run_version(r)) >= vtuple(before)
+                 and run_time(r) is not None]
+        hi = min(later) if later else None
+    out = []
+    for k in unversioned(runs):
+        t = run_time(runs[k])
+        if t is None or ((lo is None or t >= lo) and (hi is None or t < hi)):
+            out.append(k)
+    return out
 
 
 def filter_versions(runs, since=None, before=None):
@@ -794,9 +1225,11 @@ def by_version(runs, extra=None, skip=frozenset()):
         cost = [num(t.get("cost_usd")) for t in ts if num(t.get("cost_usd")) is not None]
         rows.append({"key": v, "runs": len(rs), "n": len(ts), "insufficient": len(ts) < MIN_N,
                      **fp_stats(ts),
-                     "rework_rate": q["rework_rate"], "drift_rate": q["drift_rate"], "verify_rate": q["verify_rate"],
+                     "rework_rate": q["rework_rate"], "rework_n": q["rework_n"], "review_coverage": q["review_coverage"],
+                     "drift_rate": q["drift_rate"], "verify_rate": q["verify_rate"],
                      "verify_partial": q["verify_partial"],
                      "escaped_per_task": rate(sum(integ(t, extra) + issue(t, "user") for t in ts), len(ts)),
+                     "key_coverage": q["key_coverage"],
                      "ratio_median": med(rr), "ratio_n": len(rr), "avg_cost_usd": mean(cost), "cost_n": len(cost)})
     return rows
 
@@ -858,18 +1291,23 @@ def by_flag(tasks):
         ts = g[k]
         n = len(ts)
         cost = [num(t.get("cost_usd")) for t in ts if num(t.get("cost_usd")) is not None]
+        rw, rwn = rework_stats(ts)
         rows.append({"key": k, "n": n, "insufficient": n < MIN_N, **fp_stats(ts),
                      "cov_first_pass": cov_frac(ts, ("attempts", "review_outcome")),
                      "cov_review": cov_frac(ts, ("review_outcome",)),
-                     "rework_rate": rate(sum(1 for t in ts if is_rework(t)), n),
-                     "escalation_rate": rate(sum(1 for t in ts if isinstance(t.get("tier_changes"), list) and t["tier_changes"]), n),
+                     "key_coverage": key_coverage(ts),
+                     "rework_rate": rw, "rework_n": rwn, "review_coverage": rate(rwn, n),
+                     "escalation_rate": rate(sum(1 for t in ts if "up" in tier_moves(t)), n),
+                     "downgrade_rate": rate(sum(1 for t in ts if "down" in tier_moves(t)), n),
                      "avg_cost_usd": mean(cost)})
     return rows
 
 
 def by_verify_level(tasks, extra=None):
     """Problems that got past a verification level: found at integration or by the user
-    (integration includes issues review tasks attributed to the task via found_issues)."""
+    (integration includes issues review tasks attributed to the task via found_issues).
+    escaped_major: tasks with a major found after review (escaped_major()); escaped_major_unknown: tasks whose
+    record cannot tell where their major was found (problems both in review and later, no severity_by_stage)."""
     g = {}
     for t in tasks:
         g.setdefault(t["verify_level"] if isinstance(t.get("verify_level"), str) else "unknown", []).append(t)
@@ -877,16 +1315,19 @@ def by_verify_level(tasks, extra=None):
     for k in sorted(g):
         ts = g[k]
         n = len(ts)
+        esc_ = [escaped_major(t, extra) for t in ts]
+        rw, rwn = rework_stats(ts)
         rows.append({"key": k, "n": n, "insufficient": n < MIN_N,
                      "verify_rate": rate(sum(1 for t in ts if t.get("verify_evidence") and t.get("verify_pass") is True), n),
                      "cov_issues": cov_frac(ts, ("issues",)),
+                     "key_coverage": key_coverage(ts),
                      "verify_partial": sum(1 for t in ts if t.get("verify_pass") == "partial"),
                      "escaped_integration": rate(sum(integ(t, extra) for t in ts), n),
                      "escaped_user": rate(sum(issue(t, "user") for t in ts), n),
                      "escaped_per_task": rate(sum(integ(t, extra) + issue(t, "user") for t in ts), n),
-                     "escaped_major": sum(1 for t in ts if is_major(t, extra)
-                                          and integ(t, extra) + issue(t, "user") > 0),
-                     "rework_rate": rate(sum(1 for t in ts if is_rework(t)), n)})
+                     "escaped_major": sum(1 for x in esc_ if x is True),
+                     "escaped_major_unknown": sum(1 for x in esc_ if x is None),
+                     "rework_rate": rw, "rework_n": rwn, "review_coverage": rate(rwn, n)})
     return rows
 
 
@@ -925,7 +1366,7 @@ def fp_deps(g):
 
 def extra_signals(add, flags, levels, rec):
     for g in flags:
-        rn = g.get("reviewed_n", g["n"])
+        rn = g.get("first_pass_n", g.get("reviewed_n", g["n"]))
         if rn >= 5 and g["key"].startswith("bias:+1") and g["first_pass_rate"] == 1 and (g["rework_rate"] or 0) == 0:
             add("flag %s" % g["key"], "规则 9 上调的任务一次通过率 100%%、返工 0：可以小范围实验不上调", rn,
                 prop=(g["first_pass_k"], rn, FULL_PASS_FLOOR, "above"), deps=fp_deps(g))
@@ -938,6 +1379,11 @@ def extra_signals(add, flags, levels, rec):
             add("verify %s" % g["key"], "%.2f 个问题/任务漏到合并或用户环节 (>0.3)：考虑加严这一级的子会话验证" % g["escaped_per_task"], g["n"], deps=d_is)
         if g["escaped_major"]:
             add("verify %s" % g["key"], "%d 个 major 问题漏过了这一级的验证" % g["escaped_major"], g["n"], deps=d_is)
+        if g.get("escaped_major_unknown"):
+            add("verify %s" % g["key"], "%d 个任务整体最高是 major，但审核和之后都发现了问题（或没记各环节计数），又没记 "
+                "issues.severity_by_stage，看不出 major 是在审核里拦住的还是漏到了合并/用户：按发现环节补记严重度"
+                % g["escaped_major_unknown"], g["n"],
+                deps=d_is)
     if rec["offered"] >= 5 and rec["acceptance_rate"] is not None and rec["acceptance_rate"] < 0.3:
         add("standing", "推荐被采纳 %.0f%% (<30%%)：推荐的来源或排序不贴合用户" % (rec["acceptance_rate"] * 100), rec["offered"],
             prop=(rec["accepted"], rec["offered"], 0.3, "below"))
@@ -953,16 +1399,30 @@ AGG = {"median": med, "mean": mean, "max": lambda xs: max(xs) if xs else None,
        "min": lambda xs: min(xs) if xs else None, "sum": lambda xs: sum(xs) if xs else None}
 SEG_RE = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?:\[(?P<sel>[^\]]+)\])?$")
 # sample size of a selected value: the count that value was computed from, else the row's own size
-N_FIELD = {"ratio_median": "ratio_n", "avg_cost_usd": "cost_n", "avg_tokens": "tokens_n", "cost_per_est_min": "cost_n",
-           "low_norm_ratio_median": "low_norm_ratio_n", "low_first_pass_rate": "low_reviewed_n",
-           "first_pass_rate": "reviewed_n", "rate": "tasks", "review_rounds_coverage": "reviewed_n",
+N_FIELD = {"missing_task_records": "checked_task_records", "extra_task_records": "checked_task_records",
+           "ratio_median": "ratio_n", "avg_cost_usd": "cost_n", "avg_tokens": "tokens_n", "cost_per_est_min": "cost_n",
+           "low_norm_ratio_median": "low_norm_ratio_n", "low_first_pass_rate": "low_first_pass_n",
+           "low_eligible_norm_ratio_median": "low_eligible_n",
+           # first-pass rates are over reviewed tasks with a usable attempts count; rework over reviewed tasks
+           "first_pass_rate": "first_pass_n", "first_round_clean_rate": "first_pass_n", "rework_rate": "rework_n",
+           "avg_tokens_incl_cache_read": "tokens_incl_cache_read_n",
+           "rate": "tasks", "review_rounds_coverage": "reviewed_n",
            "unit_est_error_median": "unit_est_n", "unit_est_bias_median": "unit_est_n",
            "wait_median": "wait_n", "wait_max": "wait_n", "acceptance_rate": "offered"}
 N_KEYS = ("n", "tasks", "shards", "offered")
+# a rate read by a 验收判定 -> the key field it is computed from. A missing field counts as "no problem", so
+# when that field covers < 50% of the object the rate was read from (its key_coverage, the same rule that makes
+# the md tables write 数据不足) the criterion cannot be judged 达到.
+EXPR_DEPS = {"verify_rate": "verify_evidence", "rework_rate": "review_outcome", "major_issues": "issues",
+             "avg_issues_review": "issues", "avg_issues_integration": "issues", "avg_issues_user": "issues",
+             "escaped_integration": "issues", "escaped_user": "issues", "escaped_per_task": "issues",
+             "escaped_major": "issues"}
+BLOCK_LIST_MAX = 5  # runs spelled out in a criterion's note
 
 
 def _walk(node, segs):
-    """Returns (values, n). A [*] segment fans out; [key=val] picks the element whose key (or run_id) matches."""
+    """Returns (values, n, parents). A [*] segment fans out; [key=val] picks the element whose key (or run_id)
+    matches; parents are the objects the values were read from."""
     cur = [(node, None)]
     leaf = None
     for seg in segs:
@@ -991,7 +1451,86 @@ def _walk(node, segs):
         p = parents[0]
         keys = ((N_FIELD[leaf],) if leaf in N_FIELD else ()) + N_KEYS
         n = next((p[k] for k in keys if num(p.get(k)) is not None), None)
-    return vals, n
+    return vals, n, parents
+
+
+def _template_runs():
+    """Made-up records that fill every section of the report, so a 验收判定 path can be checked for misspelled
+    fields even when the real data leaves that section empty. Never shown or counted."""
+    score = {d: 1 for d in SCORE_DIMS}
+    base = {"type": "task", "run_id": "tpl", "kind": "code", "risk": "low", "tier": "T2", "plan_tier": "T2",
+            "host": "claude-code", "channel": "B", "model": "sonnet", "effort": "medium", "est_min": 10, "actual_min": 8,
+            "tokens": 10, "cost_usd": 0.1, "tokens_incl_cache_read": 100, "attempts": 1, "handoffs": 1,
+            "derived_tasks": 0, "checkpoints": 1, "user_corrections": 0, "user_manual_adjust": False,
+            "scope_violation": False, "drift": False, "verify_level": "code", "verify_evidence": "ok",
+            "verify_pass": True, "review_outcome": "pass", "review_rounds": 3, "severity_by_round": "M1>M1>M1",
+            "review_wait_min": 5, "tier_score": 5, "score": score, "flags": ["rate_limited"], "assist": "codex",
+            "independent_review": {"ran": True, "trigger": "high", "findings": 1, "major": 0},
+            "issues": {"review": 1, "integration": 0, "user": 0, "severity_max": "minor"},
+            "tier_changes": [{"from": "T1", "to": "T2", "reason": "x"}], "followups": [{"desc": "x", "fixed_in": None}],
+            "shard_group": "g", "units_planned": 2, "units_actual": 2, "unit_min_est": 3, "overhead_min": 1,
+            "test_scope": "full", "test_min": 2, "resplit": False}
+    tasks = [dict(base, task_id="a"), dict(base, task_id="b", kind="review", verify_pass="partial",
+                                            found_issues=[{"severity": "major", "origin_task_id": "a"},
+                                                          {"severity": "minor", "origin_task_id": None}])]
+    run = {"type": "run", "run_id": "tpl", "project": "p", "tasks": 2, "wall_min": 10, "critical_path_min": 8,
+           "max_concurrency": 2, "concurrency_limit": 4, "throttle_events": 0, "autonomy_stops": 0, "decisions": 1,
+           "integration_pass": True, "standing_seq": 1, "recommended_next": 1, "started_at": "2026-01-01T00:00:00Z",
+           "ended_at": "2026-01-01T00:10:00Z", "plugin_version_at_start": "0.1.0", "plugin_version": "0.1.0",
+           "capability_gaps": [{"kind": "network", "task_id": "a", "remedy": "degrade", "resolved_by": "degraded",
+                                "degraded": True, "user_accepted": False}]}
+    run2 = dict(run, run_id="tpl2", standing_seq=2, from_recommendation=True, started_at="2026-01-02T00:00:00Z",
+                ended_at="2026-01-02T00:10:00Z")
+    merge = {"type": "merge", "run_id": "tpl", "group_seq": 1, "shards": ["a"], "verify_runs": 1, "full_test": True,
+             "full_test_min": 2}
+    return {"tpl": {"run": run, "tasks": tasks, "merges": [merge], "rid": "tpl", "quarantine": []},
+            "tpl2": {"run": run2, "tasks": [dict(t, run_id="tpl2") for t in tasks], "merges": [], "rid": "tpl2",
+                     "quarantine": []}}
+
+
+_TEMPLATE = []
+
+
+def report_template():
+    if not _TEMPLATE:
+        _TEMPLATE.append(build(_template_runs(), 0))
+    return _TEMPLATE[0]
+
+
+def path_problem(segs):
+    """Why a 验收判定 path cannot name a number in any report: a field that does not exist (misspelled), a
+    selector key the rows do not have, or a leaf that is not a number. Checked against the template report (every
+    section filled), because the real one leaves sections empty when there is no data: a path that names nothing
+    there is a typo, not a small sample (A-19). None when the path is fine or cannot be checked (a list that is
+    empty even in the template)."""
+    cur, done = [report_template()], []
+    for seg in segs:
+        m = SEG_RE.match(seg)
+        name, sel = m.group("name"), m.group("sel")
+        done.append(seg)
+        ds = [x for x in cur if isinstance(x, dict)]
+        if not ds:
+            return None  # nothing to look into
+        if not any(name in x for x in ds):
+            return "未知字段 %s（%s 下没有这个字段）" % (name, ".".join(done[:-1]) or "报告顶层")
+        vals = [x[name] for x in ds if name in x]
+        if sel is None:
+            cur = vals
+            continue
+        lists = [v for v in vals if isinstance(v, list)]
+        if not lists:
+            return "%s 不是列表，不能用 [%s] 选取" % (name, sel)
+        items = [e for v in lists for e in v]
+        if sel != "*":
+            k = sel.partition("=")[0]
+            es = [e for e in items if isinstance(e, dict)]
+            if es and not any(k in e for e in es):
+                return "选择器 [%s] 的键 %s 不存在（%s 的行里没有这个字段）" % (sel, k, name)
+        cur = items
+    leaf = [v for v in cur if v is not None]
+    if leaf and not any(num(v) is not None for v in leaf):
+        return "%s 不是数值" % ".".join(segs)
+    return None
 
 
 def split_path(path):
@@ -1019,8 +1558,9 @@ def eval_expr(expr, rep):
     am = re.match(r"^(\w+)\((.+)\)$", path)
     if am and am.group(1) in AGG:
         agg, path = am.group(1), am.group(2)
+    segs = split_path(path)
     try:
-        vals, n = _walk(rep, split_path(path))
+        vals, n, parents = _walk(rep, segs)
     except ValueError as e:
         return {"expr": expr, "verdict": "无法解析", "error": str(e)}
     if agg:
@@ -1032,12 +1572,61 @@ def eval_expr(expr, rep):
     need = re.search(r"n>=(\d+)", m.group("opts"))
     need = int(need.group(1)) if need else MIN_N
     res = {"expr": expr, "value": value, "n": n, "need_n": need}
+    if not vals:
+        err = path_problem(segs)
+        if err:
+            return dict(res, verdict="无法解析", error=err)
+        sels = [x for x in segs if SEG_RE.match(x).group("sel") not in (None, "*")]
+        base = N_FIELD.get(SEG_RE.match(segs[-1]).group("name"))
+        if sels and not parents:
+            res["note"] = "数据里选不到 %s 的行" % "、".join("[%s]" % SEG_RE.match(x).group("sel") for x in sels)
+        elif base and any(num(p.get(base)) == 0 for p in parents):
+            res["note"] = "数据不足：%s=0，没有能算这个值的任务" % base
     if value is None or n is None or n < need:
         return dict(res, verdict="样本不足")
-    return dict(res, verdict="达到" if OPS[op](value, want) else "未达到")
+    if not OPS[op](value, want):
+        return dict(res, verdict="未达到")
+    # 达到 needs evidence that can carry it; 未达到 above is never softened
+    notes = []
+    dep = EXPR_DEPS.get(SEG_RE.match(segs[-1]).group("name"))
+    low = [p["key_coverage"][dep] for p in parents if dep and isinstance(p.get("key_coverage"), dict)
+           and num(p["key_coverage"].get(dep)) is not None and p["key_coverage"][dep] < SPARSE_BELOW]
+    if low:
+        res.update(data="sparse", data_field=dep, data_coverage=min(low))
+        notes.append("数据不足：%s 覆盖 %.0f%%（< 50%%），没记录的任务被当成没有问题" % (dep, min(low) * 100))
+    leaf = SEG_RE.match(segs[-1]).group("name")
+    if leaf == "escaped_major":  # C5: a major the record cannot place may be an escape
+        unk = sum(cnt(p.get("escaped_major_unknown")) for p in parents)
+        if unk:
+            res["escaped_major_unknown"] = unk
+            notes.append("%d 个任务整体最高是 major，没记 issues.severity_by_stage，审核和之后都发现了问题"
+                         "（或没记各环节计数），看不出 major 是否漏网" % unk)
+    if leaf in ("escaped_major", "major_issues"):
+        um = cnt(((rep.get("quality") or {}).get("overall") or {}).get("unattributed_major"))
+        if um:
+            res["unattributed_major"] = um
+            notes.append("%d 个 major 问题归不到来源任务（origin_task_id 缺失、不在本 run 或指向审核任务自己），"
+                         "没有计进任何任务，可能就是漏网的" % um)
+    bad = [e for e in rep.get("efficiency") or [] if isinstance(e, dict) and e.get("record_issues")]
+    if bad:
+        res["record_issues"] = [e["run_id"] for e in bad]
+        listed = "；".join("%s %s" % (e["run_id"], record_issue_text(e)) for e in bad[:BLOCK_LIST_MAX])
+        notes.append("记录异常：%s%s，改正记录前不判“达到”" % (listed, " 等共 %d 个 run" % len(bad) if len(bad) > BLOCK_LIST_MAX else ""))
+    if notes:
+        return dict(res, verdict="样本不足", note="；".join(notes))
+    return dict(res, verdict="达到")
 
 
 STATUS_RE = re.compile(r"^(待验证|已验证|已撤回)(?:$|[（(\s，；,;:：])")
+# E1 (wave 3): how an entry is verified. 回归 = fixed regression tests cover every condition and ran green: closed
+# on merge; 指标 = waits for run data; 观察 = can only be observed: past its due point it is parked as
+# 待验证（未观测、暂缓）, never 已验证 (no incident is no proof, 裁决 5)
+METHODS = ("回归", "指标", "观察")
+PARKED = "未观测、暂缓"
+# a 验收指标 condition that waits for later data or observation: tests alone cannot close it
+WAIT_RE = re.compile(r"之后的复盘|复盘里|复盘时|观察|不再出现|有样本后|有记录后|等数据|样本够")
+TEST_REF_RE = re.compile(r"tests/[\w./-]+")
+DUE_RE = re.compile(r"到期[:：\s]*(\d{4}-\d{2}-\d{2}|v?\d+\.\d+\.\d+)")
 OP_CHARS = re.compile(r"<|>|==|!=")
 FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
@@ -1057,11 +1646,16 @@ def parse_changelog(text):
     """Entries under `### ` headings with their version (`## vX.Y.Z` or `## [X.Y.Z]`; None under 未发布 or an
     unparseable heading), status and 验收判定 expressions (a 验收判定 may continue on following lines up to
     the next `- **`, heading or blank line). Lines inside ``` / ~~~ fences are ignored."""
-    entries, ver, cur, fence, judge = [], None, None, None, None
+    entries, ver, cur, fence, judge, crit = [], None, None, None, None, None
 
     def flush(cur, judge):
         if cur is not None and judge is not None:
             cur["exprs"] += judge_exprs(judge)
+
+    def flush_crit(cur, crit):
+        if cur is not None and crit is not None:
+            cur["manual"] += manual_conditions(crit)
+            cur["crit_text"] += " ".join(crit)
 
     for line in text.splitlines():
         fm = FENCE_RE.match(line)
@@ -1073,14 +1667,16 @@ def parse_changelog(text):
             continue
         if line.startswith("## ") or line.startswith("### ") or line.startswith("- **") or not line.strip():
             flush(cur, judge)
-            judge = None
+            flush_crit(cur, crit)
+            judge = crit = None
         if line.startswith("## "):
             m = VER_RE.match(line[3:].strip())
             ver = ".".join(m.groups()) if m else None
             ver = vnorm(ver) if ver else None
             cur = None
         elif line.startswith("### "):
-            cur = {"title": line[4:].strip(), "version": ver, "status": None, "exprs": []}
+            cur = {"title": line[4:].strip(), "version": ver, "status": None, "exprs": [], "manual": [],
+                   "method": None, "crit_text": "", "parked": False}
             entries.append(cur)
         elif cur is not None:
             st = re.match(r"^- \*\*状态\*\*[:：]\s*(.*)$", line)
@@ -1088,18 +1684,53 @@ def parse_changelog(text):
                 v = st.group(1).replace("*", "").strip()
                 sm = STATUS_RE.match(v)
                 cur["status"] = sm.group(1) if sm else (v.split()[0] if v.split() else None)
+                cur["parked"] = PARKED in v
+            vm = re.match(r"^- \*\*验证方式\*\*[:：]?\s*(.*)$", line)
+            if vm:
+                cur["method"] = vm.group(1).replace("**", "").strip()
             jm = re.match(r"^- \*\*验收判定\*\*(.*)$", line)
+            cm = re.match(r"^- \*\*验收指标\*\*[:：]?(.*)$", line)
             if jm:
                 judge = jm.group(1)
+            elif cm:
+                crit = [cm.group(1)]
             elif judge is not None:  # continuation line of a multi-line 验收判定
                 judge += " " + line
+            elif crit is not None:  # a sub-bullet starts a new condition, other lines continue the last one
+                if re.match(r"^\s+[-*]\s", line):
+                    crit.append(re.sub(r"^\s+[-*]\s+", "", line))
+                else:
+                    crit[-1] += " " + line.strip()
     flush(cur, judge)
+    flush_crit(cur, crit)
     return entries
 
 
+# a 验收指标 condition that says it needs a person: the machine verdict cannot close it (CX-D9)
+MANUAL_RE = re.compile(r"人工|无法机器判定|不能机器判定|机器判不了|机器无法判定|手工核对|手动核对")
+
+
+def manual_conditions(parts):
+    """The conditions of a 验收指标 text (its first line and each sub-bullet) that call for a manual check."""
+    return [re.sub(r"\s+", " ", x).strip() for x in parts if x.strip() and MANUAL_RE.search(x)]
+
+
 def rework_k(runs, rounds=True):
+    """(reworked, reviewed, all tasks) over the runs: the guard's rate is over reviewed tasks (rework_base)."""
     ts = [t for r in runs.values() for t in r["tasks"]]
-    return sum(1 for t in ts if is_rework(t, rounds)), len(ts)
+    base = [t for t in ts if rework_base(t, rounds)]
+    return sum(1 for t in base if is_rework(t, rounds)), len(base), len(ts)
+
+
+GUARD_ALPHA = 0.1  # one-sided Fisher exact p below this: the rise of the rework rate is taken as shown
+
+
+def fisher_greater(k1, n1, k2, n2):
+    """One-sided Fisher exact p that the second group's rate is not higher than the first's: P(X >= k2) for the
+    reworked count of group 2 given the margins (hypergeometric)."""
+    n, k = n1 + n2, k1 + k2
+    den = math.comb(n, n2)
+    return sum(math.comb(k, x) * math.comb(n - k, n2 - x) for x in range(k2, min(k, n2) + 1)) / den
 
 
 def has_rounds(runs):
@@ -1107,28 +1738,99 @@ def has_rounds(runs):
 
 
 def quality_guard(runs, since, before):
-    """Rework rate of runs in [since, before) vs runs < since. Fires when both sides have >= 5 tasks and the
-    rate rose by MORE than 5 percentage points (exactly +5pp does not fire); compared in integers.
+    """Rework rate of runs in [since, before) vs runs < since, over reviewed tasks on both sides (rework_base: an
+    unreviewed task says nothing about rework, and counting it as "no rework" made more reviewing look like worse
+    quality, A-03). None unless both sides have >= 5 reviewed tasks and the rate rose by MORE than 5 percentage
+    points (exactly +5pp does not fire; compared in integers). Otherwise {"text", "strong", "p", ...}: strong when
+    the one-sided Fisher exact p < GUARD_ALPHA (the rise is unlikely to be chance: the entry is 未达到); a weaker
+    rise (1 rework in 5 against 0 in 5, AG-08) only keeps the entry from 达到.
     review_rounds >= 2 counts as rework only when both sides recorded review_rounds: a side without the field
     would otherwise look better only because its multi-round fixes were not recorded."""
     pre, post = filter_versions(runs, None, since), filter_versions(runs, since, before)
     both = has_rounds(pre) and has_rounds(post)
-    pk, pn = rework_k(pre, both)
-    qk, qn = rework_k(post, both)
+    pk, pn, pall = rework_k(pre, both)
+    qk, qn, qall = rework_k(post, both)
     if pn >= 5 and qn >= 5 and (qk * pn - pk * qn) * 100 > 5 * pn * qn:
-        return "返工率 %.0f%% → %.0f%%" % (pk / pn * 100, qk / qn * 100)
+        p = fisher_greater(pk, pn, qk, qn)
+        return {"text": "返工率 %.0f%% → %.0f%%（已审 %d/%d → %d/%d，单侧 Fisher p=%.2f）"
+                        % (pk / pn * 100, qk / qn * 100, pn, pall, qn, qall, p),
+                "strong": p < GUARD_ALPHA, "p": p, "before": [pk, pn, pall], "after": [qk, qn, qall]}
     return None
 
 
-def check_changelog(path, runs, corrupt):
+def method_of(text):
+    """The declared 验证方式 (回归 / 指标 / 观察), 未知 for another word, None when the entry has no such line."""
+    if text is None:
+        return None
+    t = re.sub(r"^[\s:：*`]+", "", text)
+    return next((m for m in METHODS if t.startswith(m)), "未知")
+
+
+def due_passed(due, released, today=None):
+    """Whether an 观察 entry's due point has passed: a date is compared with today, a version with the newest
+    released version of the CHANGELOG (released >= due)."""
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", due):
+        return due <= (today or datetime.now().date().isoformat())
+    v = vtuple(due)
+    return released is not None and v is not None and released >= v
+
+
+def by_method(e, machine, manual, released):
+    """(verdict, note, due) of an entry by its 验证方式; machine is the expressions' verdict (None without any).
+    A failing machine verdict is never softened."""
+    method, text, notes = method_of(e["method"]), e["method"] or "", []
+    if method is None:  # an old entry without 验证方式: judged as before
+        return ("待人工核对" if machine == "达到" and manual else machine), None, None
+    if method == "回归":
+        if not (TEST_REF_RE.search(text) and "通过" in text):
+            notes.append("验证方式写回归，但没写是哪些回归测试（tests/…）和实跑通过的结果：补上才能合入即结案")
+        waits = [x for x in re.split(r"[；;]", e["crit_text"]) if WAIT_RE.search(x)]
+        if machine is not None:
+            notes.append("验证方式写回归，但还有验收判定表达式（要等运行数据）：按表达式判定，不能合入即结案")
+        if manual:
+            notes.append("验证方式写回归，但验收指标里有要人工核对的条件，回归测试覆盖不了")
+        if waits:
+            notes.append("验证方式写回归，但验收指标里有要等数据或观察的条件：%s" % "；".join(x.strip() for x in waits))
+        if not notes:
+            return "可结案", None, None
+        if machine is not None:
+            return ("待人工核对" if machine == "达到" else machine), "；".join(notes), None
+        return "待人工核对", "；".join(notes), None
+    if method == "指标":
+        if machine is None:
+            return "人工判定", "没有验收判定表达式：用 --since-version / --before-version 出改动前后的报告人工对比", None
+        return ("待人工核对" if machine == "达到" and manual else machine), None, None
+    if method == "观察":
+        if machine == "未达到":
+            return "未达到", None, None
+        m = DUE_RE.search(text)
+        if not m:
+            return "观察中", "观察类没写到期（到期 <日期或版本>）：补上，到期仍没观察到才能暂缓", None
+        due = m.group(1)
+        if e.get("parked") or due_passed(due, released):
+            return PARKED, "到期 %s，仍没观察到：标“%s”，不算已验证" % (due, PARKED), due
+        return "观察中", None, due
+    return "待人工核对", "验证方式“%s”不认识：只认回归、指标、观察" % text, None
+
+
+PROPOSED = {"可结案": "已验证", "达到": "已验证", "未达到": "已撤回", PARKED: "待验证（%s）" % PARKED}
+
+
+def check_changelog(path, runs, corrupt, stats=None):
     try:
         with open(path, encoding="utf-8") as fh:
-            entries = parse_changelog(fh.read())
+            text = fh.read()
     except OSError as e:
         sys.exit("metrics.py: cannot read %s: %s" % (path, e))
-    out = []
+    entries = parse_changelog(text)
+    released = max((vtuple(m.group(1)) for m in re.finditer(r"^## \[?v?(\d+\.\d+\.\d+)", text, re.M)),
+                   default=None)
+    out, unmarked = [], 0
     for e in entries:
-        if e["status"] != "待验证" or not e["exprs"]:
+        if e["status"] != "待验证":
+            continue
+        if not e["exprs"] and not e["method"]:
+            unmarked += 1
             continue
         rows, bounds = [], []
         for x in e["exprs"]:
@@ -1149,39 +1851,80 @@ def check_changelog(path, runs, corrupt):
                 continue
             r = eval_expr(x, build(sub, corrupt))
             r["since"] = since
+            loose = unplaced_runs(runs, sub, before) if m else []
+            if loose:
+                r["unplaced_runs"] = loose
+                if r["verdict"] == "达到":  # 未达到 is never softened
+                    listed = "、".join(loose[:BLOCK_LIST_MAX]) + (" 等共 %d 个" % len(loose) if len(loose) > BLOCK_LIST_MAX else "")
+                    r["note"] = "；".join(y for y in (r.get("note"), "版本未知的批次 %s 时间上可能属于这一段（没有 run 行或版本字段），"
+                                                       "不含它们的结果不判“达到”：补上它们的版本（--check-run … --fill-version）" % listed) if y)
+                    r["verdict"] = "样本不足"
             rows.append(r)
             if m and (since, before) not in bounds:
                 bounds.append((since, before))
         # quality guard: rework rate after the change must not rise against the runs before it,
         # checked for every distinct since/before pair of the entry's criteria
-        guards = []
+        guards, watch = [], []
         for sb in bounds:
             g = quality_guard(runs, *sb)
             if g:
-                guards.append(g if len(bounds) == 1 else "%s（since %s）" % (g, sb[0]))
-        guard = "；".join(guards) or None
+                txt = g["text"] if len(bounds) == 1 else "%s（since %s）" % (g["text"], sb[0])
+                (guards if g["strong"] else watch).append(txt)
+        guard, watch = "；".join(guards) or None, "；".join(watch) or None
         vs = [r["verdict"] for r in rows]
-        verdict = ("未达到" if guard or "未达到" in vs else "无法解析" if "无法解析" in vs
-                   else "达到" if all(v == "达到" for v in vs) else "样本不足")
-        out.append({"title": e["title"], "version": e["version"], "verdict": verdict, "quality_guard": guard,
-                    "criteria": rows})
+        # a rise that may be chance (watch) does not fail the entry, but the entry is not 达到 with it either
+        machine = None if not rows else (
+            "未达到" if guard or "未达到" in vs else "无法解析" if "无法解析" in vs
+            else "达到" if all(v == "达到" for v in vs) and not watch else "样本不足")
+        manual = e.get("manual") or []
+        verdict, why, due = by_method(e, machine, manual, released)
+        current = "待验证（%s）" % PARKED if e.get("parked") else "待验证"
+        proposed = PROPOSED.get(verdict, current)
+        out.append({"title": e["title"], "version": e["version"],
+                    # machine_verdict: the 验收判定 lines and the guard (None without any); manual_conditions:
+                    # 验收指标 conditions that need a person; verdict: the entry as a whole, by its 验证方式
+                    # (method; None for old entries without one: machine 达到 with open manual ones -> 待人工核对)
+                    "machine_verdict": machine, "manual_conditions": manual, "verdict": verdict,
+                    "method": method_of(e["method"]), "note": why, "due": due,
+                    # E2: the status the retro proposes to write back, and whether that is a change
+                    "status": current, "proposed_status": proposed, "status_changed": proposed != current,
+                    "quality_guard": guard, "quality_watch": watch, "criteria": rows})
+    if stats is not None:
+        stats["unmarked"] = unmarked
     return out
 
 
-def render_check(res):
+def render_check(res, unmarked=0):
     L = ["# CHANGELOG 验收判定", ""]
+    tail = (["", "另有 %d 条待验证条目没写验证方式、也没有验收判定表达式：按旧办法用验收指标人工判定"
+                 "（不由脚本重新分类）。" % unmarked] if unmarked else [])
     if not res:
-        return "\n".join(L + ["没有带“验收判定”的待验证条目。"]) + "\n"
-    L += table(["条目", "版本", "判定", "依据"], [[r["title"], r["version"] or "未发布", r["verdict"],
-                "；".join("%s → %s (值 %s, n=%s, since %s)" % (c["expr"], c["verdict"], f(c.get("value")),
-                          c.get("n") if c.get("n") is not None else "-", c.get("since") or "-") for c in r["criteria"])
-                + ("；质量变差：" + r["quality_guard"] if r["quality_guard"] else "")] for r in res])
-    return "\n".join(L) + "\n"
+        return "\n".join(L + ["没有带“验收判定”或“验证方式”的待验证条目。"] + tail) + "\n"
+    cell = lambda x: x.replace("|", "/")
+    L += table(["条目", "版本", "机器判定", "待人工核对", "整项结论", "依据", "验证方式", "建议状态"], [[
+        r["title"], r["version"] or "未发布", r.get("machine_verdict") or "-",
+        "需人工核对 %d 项（见下）" % len(r["manual_conditions"]) if r.get("manual_conditions") else "-", r["verdict"],
+        cell("；".join("%s → %s (值 %s, n=%s, since %s%s)" % (c["expr"], c["verdict"], f(c.get("value")),
+                       c.get("n") if c.get("n") is not None else "-", c.get("since") or "-",
+                       "；" + c["note"] if c.get("note") else "") for c in r["criteria"])
+             + ("；质量变差：" + r["quality_guard"] if r["quality_guard"] else "")
+             + ("；返工率上升（样本不足以判定变差，不判“达到”）：" + r["quality_watch"] if r.get("quality_watch") else "")
+             + ("；" + r["note"] if r.get("note") else "")).lstrip("；") or "-",
+        r.get("method") or "未标", r.get("proposed_status", "-") + ("" if r.get("status_changed") else "（不变）")]
+        for r in res])
+    todo = [r for r in res if r.get("manual_conditions")]
+    if todo:
+        L += ["", "机器判定只覆盖“验收判定”的表达式；下面这些“验收指标”写明要人工核对，机器结果不能替它们下结论"
+              "（机器判定“达到”而有待核对项时，整项结论是“待人工核对”）："]
+        for r in todo:
+            L += ["", "- %s（%s）：" % (r["title"], r["version"] or "未发布")] + ["  - " + x for x in r["manual_conditions"]]
+    return "\n".join(L + tail) + "\n"
 
 
 # ---------- v0.12: score dimensions, independent review, review wait ----------
 def esc(t):
-    return isinstance(t.get("tier_changes"), list) and bool(t["tier_changes"])
+    """An escalation: a tier change to a higher tier (A-08: a downgrade used to count as one)."""
+    return "up" in tier_moves(t)
 
 
 def by_score(tasks):
@@ -1196,7 +1939,7 @@ def by_score(tasks):
             n = len(ts)
             fp, ek = fp_stats(ts), sum(1 for t in ts if esc(t))
             rows.append({"value": v, "n": n, "insufficient": n < MIN_N, **fp,
-                         "first_pass_ci": wilson(fp["first_pass_k"], fp["reviewed_n"]),
+                         "first_pass_ci": wilson(fp["first_pass_k"], fp["first_pass_n"]),
                          "escalation_rate": rate(ek, n), "escalation_k": ek, "escalation_ci": wilson(ek, n)})
         if rows:
             out[d] = rows
@@ -1264,6 +2007,17 @@ def review_divergence(runs):
                 out.append({"run_id": rid, "task_id": t.get("task_id") if isinstance(t.get("task_id"), str) else None,
                             "rounds": rounds_of(t), "streak": k, "severity_by_round": t["severity_by_round"].strip()})
     return out
+
+
+def unattributed_signals(add, majors):
+    """C5: a major found by a review task that cannot be attributed to the task that introduced it reaches no
+    task's major count and no escaped-major count. It is a fact about the records, stated per run."""
+    for rid, ms in majors.items():
+        if ms:
+            listed = "、".join("%s→%s" % (m["task_id"] or "?", m["origin_task_id"] or "未写来源") for m in ms[:GAP_LIST_MAX])
+            add("run %s" % rid, "%d 个 major 问题归不到来源任务（%s%s）：origin_task_id 缺失、不在本 run 的记录里或指向审核任务自己，"
+                "major 数和漏网 major 都没有计入它们；补上来源任务的 task 行或改正 origin_task_id"
+                % (len(ms), listed, " 等" if len(ms) > GAP_LIST_MAX else ""), len(ms), conf="strong")
 
 
 def divergence_signals(add, div):
@@ -1350,6 +2104,87 @@ def capability_signals(add, cap):
         % (cap["degraded_unapproved"], listed), cap["degraded_unapproved"], conf="strong")
 
 
+# ---------- E3 (wave 3): stage runs by blueprint id ----------
+STAGE_MODES = ("create", "complete", "review_only")
+FINDING_KEYS = ("blocker", "major", "minor", "accepted", "rejected", "deferred", "unresolved")
+STAGE_FIELDS = ("stage_mode", "review_rounds", "review_findings", "open_assumptions")
+
+
+def stage_field(r, k):
+    """A stage run's field when it holds a usable value, else None (an invalid value counts as missing)."""
+    v = r.get(k)
+    if k == "stage_mode":
+        return v if v in STAGE_MODES else None
+    if k == "review_findings":
+        return {x: cnt(v.get(x)) for x in FINDING_KEYS} if isinstance(v, dict) else None
+    n = num(v)
+    return n if n is not None and n >= 0 else None
+
+
+def stage_runs(runs):
+    """Stage skills' run records (`stage` set) grouped by blueprint id: a run `<bp>-<stage>` belongs to the
+    blueprint run `<bp>` (stage: blueprint; the longest matching id wins), others to None. Sums and missing rates
+    of the fields they already write (stages/common.md section 8); per-stage medians and signals only from
+    MIN_N stage runs on -- below that only observations. None when no run has `stage`."""
+    recs = [(k, r["run"]) for k, r in runs.items() if isinstance((r["run"] or {}).get("stage"), str)]
+    if not recs:
+        return None
+    bps = {r.get("run_id") or k: r for k, r in recs if r["stage"] == "blueprint"}
+    st = [(k, r) for k, r in recs if r["stage"] != "blueprint"]
+    groups = {b: [] for b in bps}
+    for k, r in st:
+        rid = r.get("run_id") or k
+        owner = max((b for b in bps if rid.startswith(b + "-")), key=len, default=None)
+        groups.setdefault(owner, []).append(r)
+
+    def total(rs):
+        fs = [stage_field(r, "review_findings") for r in rs]
+        return {"review_rounds": sum(stage_field(r, "review_rounds") or 0 for r in rs),
+                "review_findings": {x: sum(f_[x] for f_ in fs if f_) for x in FINDING_KEYS},
+                "open_assumptions": sum(stage_field(r, "open_assumptions") or 0 for r in rs)}
+
+    blueprints, planned, absent = [], 0, 0
+    for b, rs in groups.items():
+        run_ = bps.get(b) or {}
+        plan_ = [x for x in run_.get("stages_run") or [] if isinstance(x, str)] if isinstance(run_.get("stages_run"), list) else []
+        have = {r["stage"] for r in rs}
+        miss = [x for x in plan_ if x not in have]
+        planned, absent = planned + len(plan_), absent + len(miss)
+        blueprints.append(dict({"blueprint": b, "stages_run": plan_, "missing_stages": miss,
+                                "stages": [dict({"run_id": r.get("run_id"), "stage": r["stage"]},
+                                                **{x: stage_field(r, x) for x in STAGE_FIELDS}) for r in rs]}, **total(rs)))
+    n = len(st)
+    missing = {x: round(sum(1 for _, r in st if stage_field(r, x) is None) / n, 4) if n else None for x in STAGE_FIELDS}
+    missing["stage_records"] = round(absent / planned, 4) if planned else None
+    obs, by_stage = [], None
+    if n < MIN_N:
+        obs.append("阶段运行 %d 条（不足 %d 条），样本不足：只列观察，不出按阶段的汇总和信号" % (n, MIN_N))
+    else:
+        by_stage = []
+        for name in sorted({r["stage"] for _, r in st}):
+            rs = [r for _, r in st if r["stage"] == name]
+            rounds = [stage_field(r, "review_rounds") for r in rs if stage_field(r, "review_rounds") is not None]
+            by_stage.append(dict({"stage": name, "n": len(rs), "review_rounds_median": med(rounds)}, **{
+                k: v for k, v in total(rs).items() if k != "review_rounds"}))
+    if absent:
+        obs.append("蓝图列了 %d 个阶段，其中 %d 个没有阶段 run 记录" % (planned, absent))
+    obs += ["%s 缺失 %d/%d" % (x, round(missing[x] * n), n) for x in STAGE_FIELDS if n and missing[x]]
+    return {"runs": n, "sample": "enough" if n >= MIN_N else "insufficient", "blueprints": blueprints,
+            "by_stage": by_stage, "missing": missing, "observations": obs}
+
+
+def stage_signals(add, stg):
+    """A stage field present in fewer than half of the stage runs: record it before reading anything into it."""
+    if not stg or stg["sample"] != "enough":
+        return
+    n = stg["runs"]
+    for x in STAGE_FIELDS:
+        m = stg["missing"][x]
+        if m is not None and 1 - m < SPARSE_BELOW:
+            add("stages", "阶段运行的 %s 缺失 %d/%d（%.0f%%）：阶段技能收尾时补记（stages/common.md 第 8 节），"
+                "补齐前不据此比较各阶段" % (x, round(m * n), n, m * 100), n, deps=[(x, 1 - m)])
+
+
 def build(runs, corrupt):
     ids = list(runs)
     tasks = [t for i in ids for t in runs[i]["tasks"]]
@@ -1369,12 +2204,18 @@ def build(runs, corrupt):
                                                t["effort"] if isinstance(t.get("effort"), str) else "unknown"), skip, norm)
     s_ = lambda t, k: t[k] if isinstance(t.get(k), str) else "unknown"
     hosts = group(tasks, lambda t: "%s/%s" % (s_(t, "host"), s_(t, "channel")), skip, norm)
-    extra, unattr = attribute_runs(runs)
+    extra, unattr, unattr_major = attribute_runs(runs)
     # 辅助执行者（v0.5.0 可选字段 assist）：null/缺失记为 main（主宿主自己的模型）
     assist = group(tasks, lambda t: "assist:%s/%s" % (t["assist"], s_(t, "tier")) if isinstance(t.get("assist"), str) and t["assist"]
                    else "main/%s" % s_(t, "tier"), skip)
     rs = [ratio(t) for t in tasks if id(t) not in skip and ratio(t) is not None]
     miss = [e["missing_records"] for e in effs if e["missing_records"] is not None]
+    more = [e["extra_records"] for e in effs if e["extra_records"] is not None]
+    quarantine = [dict(q, run_id=i) for i in ids for q in runs[i].get("quarantine") or []]
+    clash = {}
+    for i in ids:
+        if runs[i].get("collision"):
+            clash.setdefault(runs[i].get("rid", i), []).append(runs[i].get("project"))
     plan = plan_accuracy(tasks)
     sc = [x for x in (scale_out(i, runs[i]) for i in ids) if x]
     flags, levels, rec = by_flag(tasks), by_verify_level(tasks, extra), recommendations(runs)
@@ -1388,17 +2229,39 @@ def build(runs, corrupt):
     capability_signals(add, cap)
     div = review_divergence(runs)
     divergence_signals(add, div)
+    unattributed_signals(add, unattr_major)
+    stg = stage_runs(runs)
+    stage_signals(add, stg)
     suppressed = [s for s in sig if s.get("suppressed")]
     sig = [s for s in sig if not s.get("suppressed")]
     return {
         "overview": {"runs": len(ids), "tasks": len(tasks), "corrupt_lines": corrupt,
+                     # recorded task lines vs what each run declared, both directions; `unknown` are the lines
+                     # of runs that declared nothing (no run line, or no `tasks`); `checked` is how many lines the
+                     # comparison covered (per run the larger of recorded and declared), the sample size of the two
                      "missing_task_records": sum(miss) if miss else None,
+                     "extra_task_records": sum(more) if more else None,
+                     "unknown_task_records": sum(e["unknown_records"] for e in effs),
+                     "checked_task_records": sum(max(e["tasks"], e["declared_tasks"]) for e in effs if e["record_basis"]),
+                     "runs_with_record_issues": [e["run_id"] for e in effs if e["record_issues"]],
+                     # partial / conflicting lines left out of the statistics (listed under `quarantine`)
+                     "quarantined_records": len(quarantine),
                      # runs with task records but no run record (the batch was not closed with a run line)
                      "runs_without_run_record": [i for i in ids if runs[i]["run"] is None and runs[i]["tasks"]],
+                     # no parseable version in effect: left out of every by-version comparison
+                     "runs_without_version": [i for i in ids if (runs[i]["run"] is not None or runs[i]["tasks"])
+                                              and vtuple(run_version(runs[i])) is None],
+                     # one run_id used by several projects (kept apart as "<project>/<run_id>")
+                     "run_id_collisions": [{"run_id": k, "projects": sorted(x for x in v if x)}
+                                           for k, v in clash.items() if len(v) > 1],
                      "time_from": min(stamps)[1] if stamps else None, "time_to": max(stamps)[1] if stamps else None},
-        "quality": {"overall": quality(tasks, rr, extra, sum(unattr.values())),
-                    "per_run": [dict(quality(runs[i]["tasks"], [runs[i]["run"] or {}], extra, unattr[i]), run_id=i)
+        "quarantine": quarantine,
+        "quality": {"overall": quality(tasks, rr, extra, sum(unattr.values()), sum(len(v) for v in unattr_major.values())),
+                    "per_run": [dict(quality(runs[i]["tasks"], [runs[i]["run"] or {}], extra, unattr[i],
+                                             len(unattr_major[i])), run_id=i)
                                 for i in ids]},
+        # total tokens including cache reads (tokens_incl_cache_read, or subagent_tokens= in notes): its own measure
+        "usage_incl_cache_read": usage_incl_cache_read(tasks),
         "by_tier": tiers, "by_model": models, "by_host_channel": hosts, "by_assist": assist,
         "efficiency": effs,
         "cost": cost_by_kind(tasks),
@@ -1409,6 +2272,7 @@ def build(runs, corrupt):
                      "user_corrections": sum(cnt(t.get("user_corrections")) for t in tasks)},
         "plan": plan,
         "scale_out": sc,
+        "stages": stg,
         "coverage": cov, "by_score": bs, "independent_review": ir, "capability_gaps": cap, "review_divergence": div,
         "by_version": by_version(runs, extra, skip), "by_flag": flags, "by_verify_level": levels, "recommendations": rec,
         "signals": sig, "suppressed_signals": suppressed,
@@ -1447,21 +2311,78 @@ def sig_notes(s):
 
 
 def note(g):
-    """备注 of a row with a first-pass rate: sample size and how many tasks had no review outcome."""
+    """备注 of a row with a first-pass rate: sample size, tasks without a review outcome, reviewed tasks without a
+    usable attempts count."""
     return "；".join(x for x in ("样本不足" if g.get("insufficient") else "",
-                                 "未审核 %d 条" % g["unreviewed_n"] if g.get("unreviewed_n") else "") if x)
+                                 "未审核 %d 条" % g["unreviewed_n"] if g.get("unreviewed_n") else "",
+                                 "尝试次数未知 %d 条" % g["attempts_unknown_n"] if g.get("attempts_unknown_n") else "")
+                    if x)
+
+
+def fp_cell(g, key="first_pass_rate"):
+    """一次通过率 / 首轮无返工率 cell: 未审核 when nothing was reviewed, 尝试次数未知 when no reviewed task has attempts."""
+    if not g.get("reviewed_n"):
+        return "未审核"
+    if not g.get("first_pass_n"):
+        return "尝试次数未知"
+    return f(g[key], "p")
 
 
 def render_md(rep):
     o = rep["overview"]
     L = ["# HQ 指标报告 (schema v1)", "", "## 1. 总览", ""]
-    L += table(["run 数", "task 数", "损坏行数", "缺记录任务数", "时间范围"],
+    L += table(["run 数", "task 数", "损坏行数", "缺记录任务数", "多记录任务数", "未核对任务数", "时间范围"],
                [[o["runs"], o["tasks"], o["corrupt_lines"], f(o["missing_task_records"], "d"),
+                 f(o.get("extra_task_records"), "d"), f(o.get("unknown_task_records"), "d"),
                  "%s ~ %s" % (o["time_from"] or "-", o["time_to"] or "-")]])
+    L += [""] if any(o.get(k) for k in ("runs_without_run_record", "runs_with_record_issues", "quarantined_records",
+                                         "runs_without_version", "run_id_collisions", "unknown_task_records",
+                                         "runs_untimed", "runs_excluded_unversioned")) else []
+    if o.get("runs_untimed"):
+        L += ["- 没有时间信息的 run（%d 个）：%s。run 行没有 started_at/ended_at，run_id 也不以日期开头，--last 排不出先后，"
+              "已全部保留在本报告里（不会被当成最旧的丢掉）。" % (len(o["runs_untimed"]), ", ".join(o["runs_untimed"]))]
+    if o.get("runs_excluded_unversioned"):
+        L += ["- 按版本筛选排除了版本未知的 run（%d 个）：%s。它们没有能解析的版本号，放不进 --since-version/--before-version 的区间；"
+              "其中可能有最新的批次（如收尾前中断、没写 run 行），确认版本后用 --check-run … --fill-version 补上。"
+              % (len(o["runs_excluded_unversioned"]), ", ".join(o["runs_excluded_unversioned"]))]
     orphan = o.get("runs_without_run_record") or []
     if orphan:
-        L += ["", "- 有 task 行但没有 run 行的 run（%d 个）：%s。这些批次收尾时没写 run 行，wall_min、integration_pass 等 run 级指标缺失。"
+        L += ["- 有 task 行但没有 run 行的 run（%d 个）：%s。这些批次收尾时没写 run 行，wall_min、integration_pass 等 run 级指标缺失。"
               % (len(orphan), ", ".join(orphan))]
+    if o.get("unknown_task_records"):
+        L += ["- 未核对任务数：%s 条 task 行所在的 run 没写应有多少任务（缺 run 行，或 run 行里没有 tasks），看不出有没有缺行或多行。"
+              % f(o["unknown_task_records"], "d")]
+    bad = [e for e in rep["efficiency"] if e.get("record_issues")]
+    if bad:
+        L += ["- 记录异常的 run（%d 个）：%s。它们的耗时覆盖率、加速比等比率只按已记录的行算，不用于校准；CHANGELOG 验收判定"
+              "在数据含这些 run 时不判“达到”。先改正记录（缺的行补上，不要把 run 行的 tasks 改成实有行数）。"
+              % (len(bad), "；".join("%s（已记录 %d 条%s，%s）" % (
+                  e["run_id"], e["tasks"], "，应有 %s 条" % f(e["declared_tasks"], "d") if e.get("declared_tasks") is not None else "",
+                  record_issue_text(e)) for e in bad))]
+    qs = rep.get("quarantine") or []
+    if qs:
+        L += ["- 隔离的记录 %d 条（残缺行 %d 条、冲突 %d 条），没有计入统计，也没有拼进原记录："
+              % (len(qs), sum(1 for q in qs if q["kind"] == "partial"), sum(1 for q in qs if q["kind"] == "conflict"))]
+        for q in qs:
+            who = "%s/%s" % (q["run_id"], q["task_id"]) if q["type"] == "task" else "%s 的 %s 行" % (q["run_id"], q["type"])
+            fl = q.get("fields") or []
+            fs = "、".join(fl[:6]) + (" 等 %d 个" % len(fl) if len(fl) > 6 else "")
+            if not q.get("file"):  # anonymized export: kind and type only
+                L += ["  - [%s] %s" % (who, "残缺行" if q["kind"] == "partial" else "冲突")]
+            elif q["kind"] == "partial":
+                L += ["  - [%s] 残缺行：%s 第 %d 行缺原记录（第 %d 行）已有的字段 %s；要更新就写一条带全部字段的完整记录，或直接改原来那一行"
+                      % (who, q["file"], q["line"], q["kept_line"], fs or "-")]
+            else:
+                L += ["  - [%s] 冲突：%s 第 %d 行与 %s 第 %d 行不一致（%s），保留的是后者；确认哪条是对的，改掉另一处"
+                      % (who, q["file"], q["line"], q["kept_file"], q["kept_line"], fs or "-")]
+    nover = o.get("runs_without_version") or []
+    if nover:
+        L += ["- 版本未知的 run（%d 个）：%s。run 行里没有能解析的 plugin_version_at_start / plugin_version，"
+              "不参与按版本的比较（--since-version、--before-version、CHANGELOG 验收判定都不含它们）。"
+              % (len(nover), ", ".join(nover))]
+    for c in o.get("run_id_collisions") or []:
+        L += ["- run_id 重名：%s 同时出现在项目 %s 的记录里，已按项目分开统计，报告里写作 <项目>/<run_id>。"
+              % (c["run_id"], "、".join(c["projects"]) or "-")]
     cv = rep.get("coverage")
     if cv:
         keys = cv.get("key_fields") or []
@@ -1492,11 +2413,18 @@ def render_md(rep):
         return ([name, q["n"], f(q["drift_rate"], "p"), g("verify_evidence", f(q["verify_rate"], "p"))]
                 + ([q["verify_partial"]] if show_partial else [])
                 + [g("issues", f(q["avg_issues_review"])), (f(q["avg_issues_integration"]) if q["attributed_issues"] else g("issues", f(q["avg_issues_integration"])))]
-                + ([q["attributed_issues"], q["unattributed_found_issues"]] if show_attr else [])
+                + ([q["attributed_issues"], "%d（major %d）" % (q["unattributed_found_issues"], q["unattributed_major"])
+                    if q.get("unattributed_major") else q["unattributed_found_issues"]] if show_attr else [])
                 + [g("issues", f(q["avg_issues_user"])), q["major_issues"], g("review_outcome", f(q["rework_rate"], "p"))]
                 + ([q["multi_round_n"]] if show_rounds else [])
                 + [f(q["integration_pass_rate"], "p"), "；".join(x for x in note if x)])
     L += table(qh, [qrow("总体", qo)] + [qrow(q["run_id"], q) for q in rep["quality"]["per_run"]])
+    L += ["", "返工率只算已审任务（有 review_outcome，或记了冷审轮数）：总体已审 %d/%d 条，审核覆盖率 %s。"
+          "没审的任务看不出有没有返工，不再当作“没返工”算进分母（审核覆盖率变化会让旧口径的返工率跟着变）。"
+          % (qo.get("rework_n") or 0, qo["n"], f(qo.get("review_coverage"), "p"))]
+    if qo.get("unattributed_major"):
+        L += ["", "未归因数里有 %d 个 major：归不到来源任务，major 数、漏网 major 都没有计入它们（见第 7 节信号）。"
+              % qo["unattributed_major"]]
     if show_rounds:
         L += ["", "返工率 = review_outcome 为 rework/failed，或冷审 ≥ 2 轮（review_rounds，v0.24.6 起）；"
               "≥3 轮任务数是冷审 3 轮及以上的任务。已审任务的 review_rounds 覆盖率 %s。" % f(qo.get("review_rounds_coverage"), "p")]
@@ -1506,23 +2434,28 @@ def render_md(rep):
         L += ["", "integration 含审核任务 found_issues 归到来源任务（同一 run 的 origin_task_id）的问题，不计入审核任务自己；"
               "被归因了 major 问题的来源任务计入 major 数；未归因数是 origin_task_id 缺失、不在本 run 或指向审核任务自己的问题。"
               "若审核任务的 found_issues 和来源任务自己的 issues.integration 都记了同一问题，会重复计数；按约定只记在审核任务里。"]
-    gh = ["分组", "n", "有值数 cost/tokens/ratio", "一次通过率", "未审核", "已验证未审核", "升档率", "交接率", "平均 cost_usd", "平均 tokens",
-          "actual/est 中位数", "备注"]
+    gh = ["分组", "n", "有值数 cost/tokens/ratio", "一次通过率", "未审核", "已验证未审核", "首轮无返工率", "升档率", "交接率",
+          "平均 cost_usd", "平均 tokens", "actual/est 中位数", "备注"]
     def grow(g):
         return [g["key"], g["n"], "%d/%d/%d" % (g["cost_n"], g["tokens_n"], g["ratio_n"]),
-                f(g["first_pass_rate"], "p") if g["reviewed_n"] else "未审核", g["unreviewed_n"], g["verified_unreviewed_n"],
+                fp_cell(g), g["unreviewed_n"], g["verified_unreviewed_n"], fp_cell(g, "first_round_clean_rate"),
                 f(g["escalation_rate"], "p"), f(g["handoff_rate"], "p"),
                 f(g["avg_cost_usd"]), f(g["avg_tokens"], "d"), f(g["ratio_median"]),
                 "；".join(x for x in ("样本不足" if g["insufficient"] else "",
                                      "未审核 %d 条" % g["unreviewed_n"] if g["unreviewed_n"] else "",
+                                     "尝试次数未知 %d 条" % g["attempts_unknown_n"] if g.get("attempts_unknown_n") else "",
                                      "用时比排除矛盾 run 的 %d 条" % g["ratio_excluded"] if g["ratio_excluded"] else "") if x)]
     gh2 = gh[:4] + ["一次通过率 95% 区间"] + gh[4:]
     def grow2(g):
         r = grow(g)
         return r[:4] + [ci_s(g.get("first_pass_ci"))] + r[4:]
     L += ["", "有值数：平均 cost_usd / 平均 tokens / actual/est 中位数实际用到的任务数；n 大而有值数小时均值不可靠。",
-          "", "一次通过率只算有 review_outcome 的任务（attempts=1 且审核通过 ÷ 已审核数）；没有审核结论的单列为“未审核”，"
-          "其中 verify_pass 为 true、attempts ≤ 1 的另列“已验证未审核”。全组都未审核时一次通过率写“未审核”。"]
+          "", "一次通过率只算有 review_outcome、且 attempts 是 ≥ 1 的整数的任务（attempts=1 且审核通过 ÷ 这些任务）；没有审核结论的单列为“未审核”，"
+          "其中 verify_pass 为 true、attempts ≤ 1 的另列“已验证未审核”；有审核结论但没写 attempts（或写成布尔、文字）的在备注列“尝试次数未知”，"
+          "不算未通过。全组都未审核时一次通过率写“未审核”。",
+          "", "首轮无返工率：同一分母里一次通过、且没有返工（冷审不到 2 轮，没写 review_rounds 的按审核结论）的比例。"
+          "一次通过率保留旧口径，冷审 4 轮才通过的任务仍算一次通过；看降档空间时两个都要看。",
+          "", "升档率只算升到更高档位的任务（tier_changes 里 to 比 from 高）；降档单独计数（6b 的降档任务数）。"]
     L += ["", "## 3a. 按档位", ""] + table(gh2, [grow2(g) for g in rep["by_tier"]])
     L += ["", "## 3b. 按模型/思考深度", ""] + table(gh2, [grow2(g) for g in rep["by_model"]])
     L += ["", "## 3c. 按宿主/通道", ""] + table(gh, [grow(g) for g in rep["by_host_channel"]])
@@ -1535,21 +2468,31 @@ def render_md(rep):
             [[p["n"], f(p["same_rate"], "p"), f(p["under_rate"], "p"), f(p["over_rate"], "p"),
               f(p["first_pass_rate"], "p"), note(p)]])
     if any(g["key"] != "unknown" for g in rep["by_version"]):
-        vh = ["版本", "run 数", "task 数", "一次通过率", "返工率", "漂移率", "验证到位率", "漏网问题/任务", "actual/est 中位数", "平均 cost_usd", "备注"]
+        vh = ["版本", "run 数", "task 数", "一次通过率", "首轮无返工率", "返工率", "审核覆盖率", "漂移率", "验证到位率", "漏网问题/任务",
+              "actual/est 中位数", "平均 cost_usd", "备注"]
         L += ["", "## 3f. 按插件版本（运行时生效的版本：plugin_version_at_start，解析不出时用 plugin_version；"
               "--since-version / --before-version 可只看一段）", ""] + table(vh, [
-            [g["key"], g["runs"], g["n"], f(g["first_pass_rate"], "p"), f(g["rework_rate"], "p"), f(g["drift_rate"], "p"),
+            [g["key"], g["runs"], g["n"], f(g["first_pass_rate"], "p"), f(g["first_round_clean_rate"], "p"),
+             f(g["rework_rate"], "p"), f(g["review_coverage"], "p"), f(g["drift_rate"], "p"),
              f(g["verify_rate"], "p"), f(g["escaped_per_task"]), f(g["ratio_median"]), f(g["avg_cost_usd"]),
              note(g)] for g in rep["by_version"]])
     if any(g["key"] != "unknown" for g in rep["by_verify_level"]):
+        unk = any(g.get("escaped_major_unknown") for g in rep["by_verify_level"])
         L += ["", "## 3g. 按验证级别（漏网 = 合并或用户环节才发现的问题）", ""] + table(
-            ["级别", "n", "验证到位率", "漏到合并/任务", "漏到用户/任务", "漏网 major", "返工率", "备注"],
+            ["级别", "n", "验证到位率", "漏到合并/任务", "漏到用户/任务", "漏网 major"] + (["漏网 major 未知"] if unk else [])
+            + ["返工率", "备注"],
             [[g["key"], g["n"], f(g["verify_rate"], "p"), f(g["escaped_integration"]), f(g["escaped_user"]),
-              g["escaped_major"], f(g["rework_rate"], "p"), "样本不足" if g["insufficient"] else ""] for g in rep["by_verify_level"]])
+              g["escaped_major"]] + ([g.get("escaped_major_unknown", 0)] if unk else [])
+             + [f(g["rework_rate"], "p"), "样本不足" if g["insufficient"] else ""] for g in rep["by_verify_level"]])
+        L += ["", "漏网 major：major 是在合并或用户环节发现的（issues.severity_by_stage 写明；没写时只有审核没发现问题、"
+              "之后才发现的任务能确定；被审核任务归因了 major 的算合并环节）。"
+              + ("“漏网 major 未知”是整体最高是 major、却没写 severity_by_stage 的任务里，审核和之后都发现了问题"
+                 "（或三个环节都没记计数）的，看不出 major 是否漏网，不计入漏网 major。" if unk else "")]
     if rep["by_flag"]:
         L += ["", "## 3h. 按规则标记（flags；旧数据从 notes 识别）", ""] + table(
-            ["标记", "n", "一次通过率", "返工率", "升档率", "平均 cost_usd", "备注"],
-            [[g["key"], g["n"], f(g["first_pass_rate"], "p"), f(g["rework_rate"], "p"), f(g["escalation_rate"], "p"),
+            ["标记", "n", "一次通过率", "首轮无返工率", "返工率", "升档率", "平均 cost_usd", "备注"],
+            [[g["key"], g["n"], f(g["first_pass_rate"], "p"), f(g["first_round_clean_rate"], "p"), f(g["rework_rate"], "p"),
+              f(g["escalation_rate"], "p"),
               f(g["avg_cost_usd"]), note(g)] for g in rep["by_flag"]])
     if rep.get("by_score"):
         L += ["", "## 3i. 按打分维度（score 各维 0-2；升档率高说明这一维打分偏低）", ""]
@@ -1559,12 +2502,18 @@ def render_md(rep):
                     for d, rows in rep["by_score"].items() for r in rows])
     L += ["", "## 4. 效率", ""]
     has_wait = any(e.get("wait_n") for e in rep["efficiency"])
-    L += table(["run", "任务数", "wall/关键路径", "并行加速比", "加速比上限", "max_concurrency", "throttle_events"]
-               + (["审核等待中位数(分)", "审核等待最大(分)"] if has_wait else []) + ["备注"],
-               [[e["run_id"], e["tasks"], f(e["wall_over_critical"]), f(e["speedup"]), f(e["speedup_ceiling"]),
+    def erow(e):
+        off = bool(e.get("record_issues"))
+        # a ratio computed from broken records is shown marked, never as an ordinary number
+        mark = lambda v: f(v) + ("（记录异常）" if off and v is not None else "")
+        n = "%d（应有 %s）" % (e["tasks"], f(e["declared_tasks"], "d")) if e.get("missing_records") or e.get("extra_records") else e["tasks"]
+        note = ["数据矛盾：" + ", ".join(e["inconsistent"]) if e["inconsistent"] else "",
+                "记录异常：%s，比率不用于校准" % record_issue_text(e) if off else ""]
+        return ([e["run_id"], n, f(e["wall_over_critical"]), mark(e["speedup"]), mark(e["speedup_ceiling"]),
                  f(e["max_concurrency"], "d"), f(e["throttle_events"], "d")]
-                + ([f(e["wait_median"], "d"), f(e["wait_max"], "d")] if has_wait else [])
-                + ["数据矛盾：" + ", ".join(e["inconsistent"]) if e["inconsistent"] else ""] for e in rep["efficiency"]])
+                + ([f(e["wait_median"], "d"), f(e["wait_max"], "d")] if has_wait else []) + ["；".join(x for x in note if x)])
+    L += table(["run", "任务数", "wall/关键路径", "并行加速比", "加速比上限", "max_concurrency", "throttle_events"]
+               + (["审核等待中位数(分)", "审核等待最大(分)"] if has_wait else []) + ["备注"], [erow(e) for e in rep["efficiency"]])
     if rep.get("scale_out"):
         L += ["", "## 4b. 分片、分层校验与合入（v0.11.0 起的字段；旧数据没有就不出）", ""]
         L += table(["run", "片数", "并行效率", "掉队比", "并发利用率", "单元耗时误差", "再拆", "关联/全量(片内)",
@@ -1575,17 +2524,25 @@ def render_md(rep):
                      f(x["shards_per_full_test"]), x["merge_groups"], f(x["shards_per_group"]), x["verify_runs"]]
                     for x in rep["scale_out"]])
     L += ["", "## 5. 开销（按 kind）", ""]
-    L += table(["kind", "n", "有值数 tokens/cost", "平均 tokens", "每预计分钟成本 (USD)", "备注"],
-               [[c["key"], c["n"], "%d/%d" % (c["tokens_n"], c["cost_n"]), f(c["avg_tokens"], "d"),
-                 f(c["cost_per_est_min"], "c"), "样本不足" if c["insufficient"] else ""] for c in rep["cost"]])
+    uc = rep.get("usage_incl_cache_read") or {}
+    show_c = bool(uc.get("n"))
+    L += table(["kind", "n", "有值数 tokens/cost", "平均 tokens"] + (["有值数 含缓存读取", "平均 tokens（含缓存读取）"] if show_c else [])
+               + ["每预计分钟成本 (USD)", "备注"],
+               [[c["key"], c["n"], "%d/%d" % (c["tokens_n"], c["cost_n"]), f(c["avg_tokens"], "d")]
+                + ([c["tokens_incl_cache_read_n"], f(c["avg_tokens_incl_cache_read"], "d")] if show_c else [])
+                + [f(c["cost_per_est_min"], "c"), "样本不足" if c["insufficient"] else ""] for c in rep["cost"]])
+    if show_c:
+        L += ["", "含缓存读取的总量（tokens_incl_cache_read；旧记录从 notes 的 subagent_tokens= 读出）是另一种口径：%d/%d 条任务有值，"
+              "合计 {:,}（其中 %d 条取自 notes）。它含大量低价的缓存读取，不与 tokens 相加、不能和 tokens 比较；比较开销用 cost_usd。"
+              .format(int(uc["sum"])) % (uc["n"], uc["tasks"], uc["from_notes"])]
     a = rep["autonomy"]
     L += ["", "## 6. 自主性", ""] + table(["autonomy_stops", "decisions", "user_corrections"],
                                           [[f(a["autonomy_stops"], "d"), f(a["decisions"], "d"), f(a["user_corrections"], "d")]])
     d = rep["adjust"]
     L += ["", "## 6b. 调档与检查点", ""] + table(
-        ["升档任务数", "其中有检查点的比例", "checkpoints", "handoffs", "derived_tasks", "user_manual_adjust"],
-        [[d["escalated"], f(d["escalated_after_checkpoint_rate"], "p"), d["checkpoints"], d["handoffs"],
-          d["derived_tasks"], d["user_manual_adjust"]]])
+        ["升档任务数", "其中有检查点的比例", "降档任务数", "方向不明", "checkpoints", "handoffs", "derived_tasks", "user_manual_adjust"],
+        [[d["escalated"], f(d["escalated_after_checkpoint_rate"], "p"), d["downgraded"], d["tier_change_unknown"],
+          d["checkpoints"], d["handoffs"], d["derived_tasks"], d["user_manual_adjust"]]])
     rc = rep["recommendations"]
     if rc["standing_runs"]:
         L += ["", "## 6c. 常驻模式推荐", ""] + table(
@@ -1618,6 +2575,22 @@ def render_md(rep):
         if cg["unapproved_items"]:
             L += ["", "未经用户同意的降级交付（%d 项）：" % len(cg["unapproved_items"])]
             L += ["- [%s/%s] %s" % (x["run_id"], x["task_id"] or "-", x["kind"]) for x in cg["unapproved_items"]]
+    stg = rep.get("stages")
+    if stg:
+        L += ["", "## 6g. 阶段运行（按蓝图编号）", "",
+              "阶段技能的 run 记录（有 `stage` 字段）；`<蓝图 run_id>-<阶段>` 归到该蓝图。阶段 run 不足 %d 条时只列观察。" % MIN_N, ""]
+        rf = lambda d: "/".join(str(d[x]) for x in ("blocker", "major", "minor", "unresolved"))
+        L += table(["蓝图", "阶段（run 记录）", "未记录的阶段", "评审轮数合计", "blocker/major/minor/未解决", "待确认"],
+                   [[b["blueprint"] or "（未归入蓝图）", "、".join(x["stage"] for x in b["stages"]) or "-",
+                     "、".join(b["missing_stages"]) or "-", b["review_rounds"], rf(b["review_findings"]),
+                     b["open_assumptions"]] for b in stg["blueprints"]])
+        if stg["by_stage"]:
+            L += [""] + table(["阶段", "n", "评审轮数中位数", "blocker/major/minor/未解决", "待确认合计"],
+                              [[x["stage"], x["n"], f(x["review_rounds_median"]), rf(x["review_findings"]),
+                                x["open_assumptions"]] for x in stg["by_stage"]])
+        L += ["", "缺失率（阶段 run %d 条）：" % stg["runs"] + "，".join(
+            "%s %s" % (k, f(v, "p")) for k, v in stg["missing"].items())]
+        L += ["- 观察：" + x for x in stg["observations"]]
     L += ["", "## 7. 信号", ""]
     L += ["- [%s] %s（n=%d）%s" % (s["scope"], s["message"], s["n"], sig_notes(s)) for s in rep["signals"]] or ["- 无"]
     sup = rep.get("suppressed_signals") or []
@@ -1815,7 +2788,11 @@ def anonymize(runs):
                 idmap.setdefault(t["task_id"], "t%d" % (i + 1))
         out[h] = {"run": anon_run(r["run"], h, idmap) if r["run"] else None,
                   "tasks": [anon_task(t, h, i + 1, idmap) for i, t in enumerate(r["tasks"])],
-                  "merges": [anon_merge(m, h) for m in r.get("merges") or []]}
+                  "merges": [anon_merge(m, h) for m in r.get("merges") or []],
+                  # how many lines were quarantined and why; files, lines, field names and task ids stay home
+                  "quarantine": [{"kind": q["kind"], "type": q["type"], "task_id": None}
+                                 for q in r.get("quarantine") or [] if q.get("kind") in ("partial", "conflict")
+                                 and q.get("type") in ("task", "run", "merge")]}
     return out
 
 
@@ -1834,12 +2811,14 @@ def export_anon(runs, corrupt, raw):
     return o
 
 
-# ---------- v0.24.6: --check-run: validate one run's records, fill in the plugin version ----------
+# ---------- --check-run: validate one run's records (read-only); --fill-version / --start-run write versions ----------
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NESTED_KEYS = {
-    "issues": {"review", "integration", "user", "severity_max"},
+    "issues": {"review", "integration", "user", "severity_max", "severity_by_stage"},
     "independent_review": {"ran", "trigger", "findings", "major"},
     "score": set(SCORE_DIMS),
+    # S2 (wave 1): the separate delivery facts record.py writes
+    "delivery": {"exited", "committed", "claimed", "accepted", "integrated", "items_done", "items_remaining"},
 }
 LIST_KEYS = {  # list fields whose items are objects with a closed set of keys
     "found_issues": {"severity", "origin_task_id"},
@@ -1866,41 +2845,234 @@ def installed_version():
     return None, None
 
 
-def fill_run_version(files, rid):
-    """Write the installed version into run lines of `rid` whose plugin_version(_at_start) is missing or does not
-    parse as X.Y.Z. Returns (filled {key: version}, source, error)."""
-    ver, src = installed_version()
-    filled = {}
+def _atomic_rewrite(path, data, seen):
+    """Replace `path` with `data` (bytes) through a temp file in the same directory and os.replace, so a crash or
+    a failed write never leaves a truncated file. `seen` is the os.stat() taken when the file was read: when the
+    file changed since (another session appended a line), nothing is replaced. Returns an error text or None."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix="." + os.path.basename(path) + ".",
+                               suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, seen.st_mode & 0o7777)
+        now = os.stat(path)
+        if (now.st_ino, now.st_size, now.st_mtime_ns) != (seen.st_ino, seen.st_size, seen.st_mtime_ns):
+            raise OSError("文件在读取之后被改动（可能有会话正在追加记录）")
+        os.replace(tmp, path)
+    except BaseException as e:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        if isinstance(e, OSError):
+            return str(e)
+        raise
+    return None
+
+
+def fill_run_version(files, rid, version):
+    """--fill-version V: write V into the run line of `rid` where plugin_version / plugin_version_at_start is
+    missing or does not parse as X.Y.Z. Explicit and per run: the caller states the version the run was executed
+    under (the script never takes the installed version for a run that is not just starting). It never overwrites
+    a recorded version, never copies one field into the other, and refuses a V that contradicts what the line
+    records (a start version later than plugin_version, a produced version earlier than the start version).
+    Only the run line is re-serialized; every other line is written back byte for byte, atomically.
+    Returns (filled {key: version}, notes [why something was not filled], error)."""
+    ver, vt = vnorm(version), vtuple(version)
+    filled, notes = {}, []
     for path in files:
         stem = os.path.splitext(os.path.basename(path))[0]
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            lines = fh.readlines()
-        changed = False
+        try:
+            seen = os.stat(path)
+            with open(path, "rb") as fh:
+                lines = fh.read().splitlines(keepends=True)
+        except OSError as e:
+            return filled, notes, "读不了 %s：%s" % (path, e)
+        hits = []
         for i, line in enumerate(lines):
             try:
-                rec = json.loads(line)
-            except ValueError:
+                rec = json.loads(line.decode("utf-8"))
+            except ValueError:  # not JSON, or not UTF-8: left as it is
                 continue
             if not isinstance(rec, dict) or rec.get("type") != "run":
                 continue
             r = rec.get("run_id")
-            if (r if isinstance(r, str) and r else stem) != rid:
-                continue
-            miss = [k for k in RUN_VERSION_KEYS if vtuple(rec.get(k)) is None]
-            if not miss:
-                continue
-            if not ver:
-                return {}, None, "run 行缺 %s，且找不到已安装版本（%s/.hq-install.json 或 .claude-plugin/plugin.json）" % (
-                    "、".join(miss), SKILL_DIR)
-            for k in miss:
-                rec[k] = ver
-                filled[k] = ver
-            lines[i] = json.dumps(rec, ensure_ascii=False) + "\n"
-            changed = True
-        if changed:
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.writelines(lines)
-    return filled, src, None
+            if (r if isinstance(r, str) and r else stem) == rid:
+                hits.append((i, rec))
+        if not hits:
+            continue
+        if len(hits) > 1:
+            notes.append("%s 里 run %s 有 %d 条 run 行：先合成一条完整的 run 行再补版本，没有写入" % (path, rid, len(hits)))
+            continue
+        i, rec = hits[0]
+        a, p = vtuple(rec.get("plugin_version_at_start")), vtuple(rec.get("plugin_version"))
+        todo = {}
+        if a is None and p is None:
+            todo = {"plugin_version_at_start": ver, "plugin_version": ver}
+        elif a is None:
+            if vt > p:
+                notes.append("run 行已记 plugin_version=%s，早于要补的起始版本 %s：来源不确定，不补 plugin_version_at_start"
+                             "（报告仍按 plugin_version 归组）" % (vnorm(rec["plugin_version"]), ver))
+            else:
+                todo = {"plugin_version_at_start": ver}
+        elif p is None:
+            if vt < a:
+                notes.append("run 行已记 plugin_version_at_start=%s，晚于要补的 %s：来源不确定，不补 plugin_version"
+                             % (vnorm(rec["plugin_version_at_start"]), ver))
+            else:
+                todo = {"plugin_version": ver}
+        if not todo:
+            continue
+        rec.update(todo)
+        eol = b"\r\n" if lines[i].endswith(b"\r\n") else b"\n" if lines[i].endswith(b"\n") else b""
+        lines[i] = json.dumps(rec, ensure_ascii=False).encode("utf-8") + eol
+        err = _atomic_rewrite(path, b"".join(lines), seen)
+        if err:
+            return filled, notes, "没有写入 %s：%s；原文件未改动，重跑一次" % (path, err)
+        filled.update(todo)
+    return filled, notes, None
+
+
+RUN_ID_BAD = re.compile(r"[/\\\x00-\x1f]")
+
+
+def valid_run_id(rid):
+    """A run id names its file (<run_id>.jsonl): no path separators or control characters, not "." / ".."."""
+    return bool(rid) and rid not in (".", "..") and not RUN_ID_BAD.search(rid)
+
+
+def start_run(directory, rid):
+    """--start-run RUN_ID: called when a batch starts, before any record of it exists. Appends the run's start
+    line (started_at = now, plugin_version_at_start = the installed version) to <directory>/<rid>.jsonl. This is
+    the only moment the installed version is known to be the version the run starts under, so it is the only
+    place the script takes it. Refuses a run that already has records."""
+    ver, src = installed_version()
+    path = os.path.join(directory, rid + ".jsonl")
+    res = {"run_id": rid, "ok": False, "file": path, "written": None, "version_source": src, "problems": []}
+    if not ver:
+        res["problems"].append("找不到已安装版本（%s/.hq-install.json 或 .claude-plugin/plugin.json），没有写入" % SKILL_DIR)
+        return res
+    try:
+        os.makedirs(directory, exist_ok=True)
+        runs, _ = load(collect_files([directory]))
+        if any(r.get("rid", k) == rid for k, r in runs.items()) or (os.path.exists(path) and os.path.getsize(path) > 0):
+            res["problems"].append("run %s 已有记录：起始版本只在一批开始、还没有任何记录时写，现在写就成了猜；没有写入"
+                                   "（确实知道它在哪个版本下运行，用 --check-run %s --fill-version <版本>）" % (rid, rid))
+            return res
+        rec = {"type": "run", "run_id": rid, "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+               "plugin_version_at_start": ver}
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError as e:
+        res["problems"].append("没有写入 %s：%s" % (path, e))
+        return res
+    return dict(res, ok=True, written=rec)
+
+
+def render_start_run(res):
+    L = ["# run %s 开始记录" % res["run_id"], ""]
+    if res["written"]:
+        w = res["written"]
+        L += ["- 已写入 %s：started_at=%s、plugin_version_at_start=%s（已安装版本，来源 %s）"
+              % (res["file"], w["started_at"], w["plugin_version_at_start"], res["version_source"]),
+              "- 收尾时把其余字段补进这一行，或追加一条带上这两个字段的完整 run 行；plugin_version（运行产出的版本）收尾时填"]
+    L += ["- " + x for x in res["problems"]]
+    L += ["", "结论：%s" % ("已记录" if res["ok"] else "未写入")]
+    return "\n".join(L) + "\n"
+
+
+def parse_task_ids(v):
+    """--task-ids: 'a,b,c', or '@FILE' (ids separated by commas / whitespace / newlines, '#' starts a comment;
+    a JSON array of strings also works). Raises ValueError when nothing usable is given."""
+    text = v
+    if v.startswith("@"):
+        try:
+            with open(v[1:], encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError as e:
+            raise ValueError("cannot read %s: %s" % (v[1:], e))
+        if text.lstrip().startswith("["):
+            try:
+                arr = json.loads(text)
+            except ValueError as e:
+                raise ValueError("%s is not a JSON array: %s" % (v[1:], e))
+            ids = [x.strip() for x in arr if isinstance(x, str) and x.strip()] if isinstance(arr, list) else []
+            if not ids or len(ids) != len(arr):
+                raise ValueError("%s: expected a JSON array of non-empty strings" % v[1:])
+            return ids
+        text = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+    ids = [x for x in re.split(r"[,\s]+", text) if x]
+    if not ids:
+        raise ValueError("no task ids given")
+    return ids
+
+
+# --check-run type and range table (C4 of the 2026-12-15 review: booleans written as strings, negative counts and the
+# like used to pass). null / missing is always allowed. Enums keep their own checks below.
+#   bool: true/false; int0 / int1: a whole number >= 0 / >= 1 (not a boolean); num0: a number >= 0;
+#   str: text; ts: an ISO 8601 time; strs: a list of strings; score10: a whole number 0-10
+TASK_FIELD_TYPES = {
+    "run_id": "str", "task_id": "str", "title": "str", "project": "str", "model": "str", "effort": "str",
+    "drift_note": "str", "verify_evidence": "str", "notes": "str", "assist": "str", "shard_group": "str",
+    "task_type": "str", "resplit_from": "str",
+    "tier_score": "score10", "tokens": "int0", "tokens_incl_cache_read": "int0", "attempts": "int1",
+    "handoffs": "int0", "derived_tasks": "int0", "checkpoints": "int0", "user_corrections": "int0",
+    "units_planned": "int0", "units_actual": "int0", "rework_rounds": "int0",
+    "est_min": "num0", "actual_min": "num0", "cost_usd": "num0", "unit_min_est": "num0", "overhead_min": "num0",
+    "test_min": "num0", "review_wait_min": "num0",
+    "user_manual_adjust": "bool", "scope_violation": "bool", "drift": "bool", "resplit": "bool",
+    "flags": "strs", "dispatched_at": "ts", "finished_at": "ts",
+}
+RUN_FIELD_TYPES = {
+    "run_id": "str", "project": "str", "goal": "str", "plugin_version": "str", "plugin_version_at_start": "str",
+    "started_at": "ts", "ended_at": "ts",
+    "wall_min": "num0", "critical_path_min": "num0", "target_shard_min": "num0", "max_overhead_ratio": "num0",
+    "tasks": "int0", "max_concurrency": "int0", "throttle_events": "int0", "autonomy_stops": "int0",
+    "decisions": "int0", "standing_seq": "int0", "recommended_next": "int0", "concurrency_limit": "int0",
+    "reserved_slots": "int0",
+    "integration_pass": "bool", "from_recommendation": "bool",
+}
+MERGE_FIELD_TYPES = {
+    "run_id": "str", "batch_id": "str", "group_seq": "int0", "shards_n": "int0", "verify_runs": "int0",
+    "full_test": "bool", "full_test_min": "num0", "pass": "bool", "wait_min": "num0", "shards": "strs",
+}
+TYPE_TEXT = {"bool": "布尔（true/false）", "int0": "≥ 0 的整数", "int1": "≥ 1 的整数", "num0": "≥ 0 的数字",
+             "str": "字符串", "ts": "ISO 8601 时间（如 2026-12-01T10:00:00Z）", "strs": "字符串数组",
+             "score10": "0–10 的整数"}
+FUTURE_SLACK = timedelta(days=1)
+
+
+def _type_ok(v, kind):
+    if v is None:
+        return True
+    if kind == "bool":
+        return isinstance(v, bool)
+    if kind == "str":
+        return isinstance(v, str)
+    if kind == "strs":
+        return isinstance(v, list) and all(isinstance(x, str) for x in v)
+    if kind == "ts":
+        d = parse_ts(v)
+        return d is not None and d <= datetime.now(timezone.utc) + FUTURE_SLACK
+    x = num(v)
+    if x is None or x < 0:
+        return False
+    if kind == "num0":
+        return True
+    whole = float(x).is_integer()
+    return whole and (x >= 1 if kind == "int1" else x <= 10 if kind == "score10" else True)
+
+
+def _type_problems(where, rec, types, pre=""):
+    out = []
+    for k, kind in types.items():
+        if k in rec and not _type_ok(rec[k], kind):
+            d = parse_ts(rec[k]) if kind == "ts" else None
+            out.append("%s %s%s=%s %s" % (where, pre, k, json.dumps(rec[k], ensure_ascii=False),
+                                          "是将来的时间" if d else "应是" + TYPE_TEXT[kind]))
+    return out
 
 
 def _enum_problem(where, key, v, allowed):
@@ -1971,6 +3143,69 @@ def check_task(t):
     if major and major > 0 and i.get("severity_max") != "major":
         out.append("%s independent_review.major=%s，issues.severity_max 却是 %s（应为 major）"
                    % (where, f(major), json.dumps(i.get("severity_max"), ensure_ascii=False)))
+    # C4: types and ranges, nested counts, and cross-field rules
+    if "task_id" not in t or not isinstance(t.get("task_id"), str) or not t["task_id"].strip():
+        out.append("%s 没有 task_id（无法去重、无法核对，也归不了审核发现的问题）" % where)
+    out += _type_problems(where, t, TASK_FIELD_TYPES)
+    out += _type_problems(where, i, {k: "int0" for k in STAGES}, "issues.")
+    out += _type_problems(where, ir, {"ran": "bool", "findings": "int0", "major": "int0"}, "independent_review.")
+    dl = t.get("delivery") if isinstance(t.get("delivery"), dict) else {}
+    out += _type_problems(where, dl, {"exited": "bool", "accepted": "bool", "integrated": "bool",
+                                      "items_done": "strs", "items_remaining": "strs"}, "delivery.")
+    out += _enum_problem(where, "delivery.claimed", dl.get("claimed"), {"DONE", "PARTIAL"})
+    cm = dl.get("committed")
+    if cm is not None and cm is not False and not (isinstance(cm, str) and cm.strip()):
+        out.append("%s delivery.committed=%s 应是提交号、\"none\"（无改动）或 false（没提交上）"
+                   % (where, json.dumps(cm, ensure_ascii=False)))
+    fn = num(ir.get("findings"))
+    if major is not None and fn is not None and major > fn:
+        out.append("%s independent_review.major=%s 大于 findings=%s" % (where, f(major), f(fn)))
+    ss = i.get("severity_by_stage")
+    if ss is not None:
+        if not isinstance(ss, dict):
+            out.append("%s issues.severity_by_stage 应是对象（{review, integration, user}）" % where)
+        else:
+            out += ["%s 未知键 issues.severity_by_stage.%s" % (where, k) for k in sorted(set(ss) - set(STAGES))]
+            for k in STAGES:
+                out += _enum_problem(where, "issues.severity_by_stage.%s" % k, ss.get(k), SEVERITY)
+            worst = max((SEV_RANK[ss[k]] for k in STAGES if ss.get(k) in SEV_RANK), default=0)
+            sm = i.get("severity_max")
+            if sm in SEV_RANK and worst > SEV_RANK[sm]:
+                out.append("%s issues.severity_by_stage 里有 %s，issues.severity_max 却是 %s"
+                           % (where, [x for x, r in SEV_RANK.items() if r == worst][0], json.dumps(sm, ensure_ascii=False)))
+            for k in STAGES:
+                if ss.get(k) in ("minor", "major") and num(i.get(k)) == 0:
+                    out.append("%s issues.severity_by_stage.%s=%s，issues.%s 却是 0" % (where, k, ss[k], k))
+    vp, ev = t.get("verify_pass"), t.get("verify_evidence")
+    if (vp is True or vp == "partial") and not (isinstance(ev, str) and ev.strip()):
+        out.append("%s verify_pass=%s 但没有 verify_evidence：通过（或部分通过）要写验证证据，没做验证写 false"
+                   % (where, json.dumps(vp, ensure_ascii=False)))
+    if vp is False and t.get("review_outcome") in ("pass", "pass_with_fixes"):
+        out.append("%s review_outcome=%s 但 verify_pass=false：验证没通过的任务不能审核通过" % (where, t["review_outcome"]))
+    if t.get("verify_level") == "high" and ir.get("ran") is not True:
+        out.append("%s verify_level=high 的任务没有做独立审核（independent_review.ran 不是 true）" % where)
+    elif ir.get("ran") is False:
+        out.append("%s independent_review.ran=false：触发了独立审核却没做" % where)
+    return out
+
+
+def task_warnings(t, run):
+    """Reminders that do not fail the check: rules whose trigger the record cannot fully show."""
+    where = "[task %s]" % (t.get("task_id") if isinstance(t.get("task_id"), str) else "?")
+    out = []
+    ir = t.get("independent_review") if isinstance(t.get("independent_review"), dict) else {}
+    if t.get("verify_level") != "high" and ir.get("ran") is not True:
+        if t.get("risk") == "high":
+            out.append("%s risk=high 而没有做独立审核：verify_level 不是 high 时按规则不强制，确认风险评估" % where)
+        elif t.get("tier") in ("T3", "T4") and not ir:
+            out.append("%s %s 任务没有 independent_review 记录（T3 及以上按规则要独立审核）" % (where, t["tier"]))
+    vals = [score_val(t, d) for d in SCORE_DIMS]
+    ts_ = num(t.get("tier_score"))
+    if ts_ is not None and all(v is not None for v in vals) and ts_ != sum(vals):
+        out.append("%s tier_score=%s 不等于 score 五维之和 %d" % (where, f(ts_), sum(vals)))
+    a, w = num(t.get("actual_min")), num((run or {}).get("wall_min"))
+    if a is not None and w and a > w:
+        out.append("%s actual_min=%s 大于 run 的 wall_min=%s（actual_min 口径不对时报告会标数据矛盾）" % (where, f(a), f(w)))
     return out
 
 
@@ -1978,16 +3213,127 @@ def check_run_record(run, n_tasks):
     where = "[run]"
     out = _shape_problems(where, run)
     out += _enum_problem(where, "host", run.get("host"), ENUMS["host"])
-    for x in run.get("capability_gaps") if isinstance(run.get("capability_gaps"), list) else []:
+    out += _type_problems(where, run, RUN_FIELD_TYPES)
+    a, b = parse_ts(run.get("started_at")), parse_ts(run.get("ended_at"))
+    if a and b and b < a:
+        out.append("%s ended_at 早于 started_at" % where)
+    for j, x in enumerate(run.get("capability_gaps") if isinstance(run.get("capability_gaps"), list) else []):
         if isinstance(x, dict):
             for k, allowed in (("kind", GAP_KINDS), ("remedy", GAP_REMEDIES), ("resolved_by", GAP_RESOLVED)):
                 out += _enum_problem(where, "capability_gaps[].%s" % k, x.get(k), set(allowed))
+            out += _type_problems(where, x, {"degraded": "bool", "user_accepted": "bool", "task_id": "str"},
+                                  "capability_gaps[%d]." % j)
     tn = num(run.get("tasks"))
     if tn is None or tn != n_tasks:
         out.append("%s tasks=%s，实际 task 行 %d 条" % (where, json.dumps(run.get("tasks"), ensure_ascii=False), n_tasks))
-    out += ["%s %s=%s 解析不出版本号" % (where, k, json.dumps(run.get(k), ensure_ascii=False))
-            for k in RUN_VERSION_KEYS if vtuple(run.get(k)) is None]
     return out
+
+
+def check_merge(m):
+    where = "[merge %s]" % (f(m["group_seq"], "d") if num(m.get("group_seq")) is not None else "?")
+    return _type_problems(where, m, MERGE_FIELD_TYPES)
+
+
+def reference_findings(r):
+    """(problems, warnings) for references between the records of one run: found_issues[].origin_task_id,
+    resplit_from, capability_gaps[].task_id and merge shards must name a task of this run (A-05: an origin that was
+    never recorded used to vanish from every major count)."""
+    ids = {t["task_id"] for t in r["tasks"] if isinstance(t.get("task_id"), str) and t["task_id"]}
+    show = lambda v: json.dumps(v, ensure_ascii=False)
+    probs, warns = [], []
+    for t in r["tasks"]:
+        tid = t.get("task_id") if isinstance(t.get("task_id"), str) else None
+        where = "[task %s]" % (tid or "?")
+        for j, x in enumerate(t.get("found_issues") if isinstance(t.get("found_issues"), list) else []):
+            if not isinstance(x, dict):
+                continue
+            o = x.get("origin_task_id")
+            if o is None or o == "":
+                warns.append("%s found_issues[%d] 没有 origin_task_id：这个%s问题归不到来源任务"
+                             % (where, j, " major " if x.get("severity") == "major" else ""))
+            elif not isinstance(o, str) or o not in ids:
+                probs.append("%s found_issues[%d].origin_task_id=%s 不是本 run 记录里的任务：补上来源任务的 task 行，"
+                             "或改正编号" % (where, j, show(o)))
+            elif o == tid:
+                probs.append("%s found_issues[%d].origin_task_id=%s 指向审核任务自己：写引入问题的那个任务"
+                             % (where, j, show(o)))
+        rf = t.get("resplit_from")
+        if rf is not None and (not isinstance(rf, str) or rf not in ids):
+            probs.append("%s resplit_from=%s 不是本 run 记录里的任务" % (where, show(rf)))
+    run = r["run"] or {}
+    for j, x in enumerate(run.get("capability_gaps") if isinstance(run.get("capability_gaps"), list) else []):
+        if isinstance(x, dict) and x.get("task_id") is not None and x.get("task_id") not in ids:
+            probs.append("[run] capability_gaps[%d].task_id=%s 不是本 run 记录里的任务（影响整批写 null）" % (j, show(x["task_id"])))
+    for m in r.get("merges") or []:
+        bad = [x for x in m.get("shards") if x not in ids] if isinstance(m.get("shards"), list) else []
+        if bad:
+            probs.append("[merge %s] shards 里的 %s 不是本 run 记录里的任务"
+                         % (f(m["group_seq"], "d") if num(m.get("group_seq")) is not None else "?", show(bad)))
+    return probs, warns
+
+
+def stray_records(files, rid):
+    """Lines of run `rid` that load() skips because their type is not task/run/merge: a misspelled type
+    ("Task") or none at all (A-05: such a line silently left the statistics). Old "monitor" lines and other
+    explicit types are ignored by design and not listed."""
+    out = []
+    for path in files:
+        stem = os.path.splitext(os.path.basename(path))[0]
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for ln, line in enumerate(fh, 1):
+                try:
+                    rec = json.loads(line) if line.strip() else None
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                r = rec.get("run_id") if isinstance(rec.get("run_id"), str) and rec.get("run_id") else stem
+                t = rec.get("type")
+                if r != rid or t in ("task", "run", "merge"):
+                    continue
+                if "type" not in rec or t is None:
+                    out.append("%s 第 %d 行没有 type：这一行不会被统计（task 行写 \"type\":\"task\"）" % (path, ln))
+                elif not isinstance(t, str) or t.strip().lower() in ("task", "run", "merge"):
+                    out.append("%s 第 %d 行 type=%s 不是 task/run/merge（大小写、空格都要一致），这一行不会被统计"
+                               % (path, ln, json.dumps(t, ensure_ascii=False)))
+    return out
+
+
+def version_findings(run):
+    """(problems, warnings) about the run line's version fields. Nothing is filled in here. The version in effect
+    is unknown only when neither field parses: a problem, because the run cannot be placed in any by-version
+    comparison. One parseable field places the run (run_version) and only produces a reminder."""
+    a, p = (vtuple(run.get(k)) for k in RUN_VERSION_KEYS)
+    show = lambda k: json.dumps(run.get(k), ensure_ascii=False)
+    if a is None and p is None:
+        ver, src = installed_version()
+        inst = ("当前已安装版本是 %s（来源 %s），只有本批确实在它下面运行才填它" % (ver, src) if ver else
+                "找不到已安装版本：%s/.hq-install.json 或 .claude-plugin/plugin.json" % SKILL_DIR)
+        return ["[run] 版本未知：plugin_version_at_start=%s、plugin_version=%s 都解析不出版本号。--check-run 只校验、不改文件；"
+                "确认本批是在哪个版本下运行的，再用 --check-run <run_id> --fill-version <版本> 写入（%s）；"
+                "确认不了就保持缺失，报告会把它单列为版本未知" % (show(RUN_VERSION_KEYS[0]), show(RUN_VERSION_KEYS[1]), inst)], []
+    if a is None:
+        return [], ["run 行的 plugin_version_at_start=%s 解析不出版本号，报告按 plugin_version=%s 归组；起始版本在一批开始时用 "
+                    "--start-run 记录，事后不由脚本补猜" % (show(RUN_VERSION_KEYS[0]), vnorm(run["plugin_version"]))]
+    if p is None:
+        return [], ["run 行的 plugin_version=%s 解析不出版本号：运行产出的版本收尾时填，没升插件就与 plugin_version_at_start 相同"
+                    % show(RUN_VERSION_KEYS[1])]
+    return [], []
+
+
+def quarantine_text(q):
+    """One quarantined line as a --check-run problem."""
+    fl = q.get("fields") or []
+    fs = ("、".join(fl[:6]) + (" 等 %d 个" % len(fl) if len(fl) > 6 else "")) or "-"
+    if q["kind"] == "conflict":
+        who = "[task %s] 两处记录" % q["task_id"] if q["type"] == "task" else "[%s] 两处的 %s 行" % (q["type"], q["type"])
+        return ("%s不一致：%s 第 %d 行与 %s 第 %d 行（字段 %s），保留的是后者，前者已隔离、没有计入统计；确认哪条是对的，改掉另一处"
+                % (who, q["file"], q["line"], q["kept_file"], q["kept_line"], fs))
+    if q["type"] == "task":
+        return ("[task %s] %s 第 %d 行是残缺行：缺原记录（第 %d 行）已有的字段 %s，已隔离、没有计入统计也没有拼进原记录；"
+                "要更新就写一条带全部字段的完整记录，或直接改原来那一行" % (q["task_id"], q["file"], q["line"], q["kept_line"], fs))
+    return ("[%s] %s 第 %d 行是残缺的 %s 行：缺前一条（第 %d 行）已有的字段 %s，已隔离；同一条记录只留一行完整的，把两行合成一行"
+            % (q["type"], q["file"], q["line"], q["type"], q["kept_line"], fs))
 
 
 def corrupt_in(files, rid):
@@ -2013,38 +3359,75 @@ def corrupt_in(files, rid):
     return bad
 
 
-def check_run(files, rid):
-    filled, src, err = fill_run_version(files, rid)
+def check_run(files, rid, fill_version=None, task_ids=None, project=None):
+    """Validate the records of one run. Read-only: no file is written unless fill_version is given (the explicit
+    --fill-version). task_ids: an independent list of the task ids the run should have (--task-ids); without it
+    only the self-declared count on the run line can be compared. project: picks the run when the run_id is
+    used by several projects."""
+    filled, notes, err = fill_run_version(files, rid, fill_version) if fill_version else ({}, [], None)
     runs, _ = load(files)
-    r = runs.get(rid)
-    problems = [err] if err else []
-    if r is None or (r["run"] is None and not r["tasks"]):
+    cands = [r for k, r in runs.items() if r.get("rid", k) == rid and (r["run"] is not None or r["tasks"])]
+    if project is not None:
+        cands = [r for r in cands if run_project(r) == project]
+    problems, warnings = ([err] if err else []), list(notes)
+    res = {"run_id": rid, "ok": False, "tasks": 0, "filled": filled, "version_source": "--fill-version" if filled else None,
+           "problems": problems, "warnings": warnings, "records": None, "quarantined": 0}
+    if not cands:
         problems.append("没有找到 run %s 的记录" % rid)
-        return {"run_id": rid, "ok": False, "tasks": 0, "filled": filled, "version_source": src,
-                "problems": problems, "warnings": []}
+        return res
+    if len(cands) > 1:
+        problems.append("run_id %s 在多个项目的记录里重名（%s）：加 --project <项目名> 指定要检查哪一个"
+                        % (rid, "、".join(run_project(r) or "项目未知" for r in cands)))
+        return res
+    r = cands[0]
     bad = corrupt_in(files, rid)
     if bad:
         problems.append("损坏行 %d 条（不是合法 JSON 或不是对象）" % bad)
+    problems += [quarantine_text(q) for q in r.get("quarantine") or []]
     if r["run"] is None:
         problems.append("[run] 缺 run 行（每批收尾必须追加一行 type:\"run\"）")
     else:
-        problems += [x for x in check_run_record(r["run"], len(r["tasks"])) if not (err and "解析不出版本号" in x)]
+        problems += check_run_record(r["run"], len(r["tasks"]))
+        vp, vw = version_findings(r["run"])
+        problems += vp
+        warnings += vw
+    rc = record_check(r["run"], r["tasks"], task_ids)
+    if task_ids is None:
+        if rc["basis"] == "count":
+            warnings.append("没有提供任务清单（--task-ids），只按条数核对：run 行的 tasks 是自报数，把它改成实有行数也能对上")
+    else:
+        if rc["missing_ids"]:
+            problems.append("[run] 任务清单里有 %d 条没有 task 记录：%s" % (rc["missing"], "、".join(rc["missing_ids"])))
+        if rc["extra_ids"]:
+            problems.append("[run] 有 %d 条 task 记录不在任务清单里：%s" % (rc["extra"], "、".join(rc["extra_ids"])))
+        if rc["unknown"]:
+            problems.append("[run] %d 条 task 行没有 task_id，无法与任务清单核对" % rc["unknown"])
     for t in r["tasks"]:
         problems += check_task(t)
+        warnings += task_warnings(t, r["run"])
+    for m in r.get("merges") or []:
+        problems += check_merge(m)
+    rp, rw = reference_findings(r)
+    problems += rp
+    warnings += rw
+    problems += stray_records(files, rid)
     cov = coverage(r["tasks"])["fields"]
-    warnings = ["关键字段 %s 覆盖率 %s（< 50%%，报告会写“数据不足”）" % (k, f(cov[k]["rate"], "p"))
-                for k in KEY_FIELDS if cov[k]["sparse"]]
-    return {"run_id": rid, "ok": not problems, "tasks": len(r["tasks"]), "filled": filled, "version_source": src,
-            "problems": problems, "warnings": warnings}
+    warnings += ["关键字段 %s 覆盖率 %s（< 50%%，报告会写“数据不足”）" % (k, f(cov[k]["rate"], "p"))
+                 for k in KEY_FIELDS if cov[k]["sparse"]]
+    return dict(res, ok=not problems, tasks=len(r["tasks"]), records=rc, quarantined=len(r.get("quarantine") or []))
 
 
 def render_check_run(res):
     L = ["# run %s 记录检查" % res["run_id"], ""]
     if res["filled"]:
-        L.append("- 已写入 %s（来源 %s）" % ("、".join("%s=%s" % kv for kv in sorted(res["filled"].items())),
-                                        res["version_source"]))
+        L.append("- 已写入 %s（--fill-version 显式指定）" % "、".join("%s=%s" % kv for kv in sorted(res["filled"].items())))
     L.append("- task 行 %d 条；问题 %d 条" % (res["tasks"], len(res["problems"])))
     L += ["  - " + x for x in res["problems"]]
+    rc = res.get("records")
+    if rc:
+        basis = {"ids": "按任务清单", "count": "按 run 行的 tasks（自报数）"}.get(rc["basis"], "run 行没写 tasks，无从核对")
+        L.append("- 记录核对（%s）：应有 %s 条，已记录 %d 条，缺 %s、多 %s、无法核对 %d"
+                 % (basis, f(rc["declared"], "d"), rc["recorded"], f(rc["missing"], "d"), f(rc["extra"], "d"), rc["unknown"]))
     L += ["- 提醒：" + x for x in res["warnings"]]
     L += ["", "结论：%s" % ("通过" if res["ok"] else "不通过（改正上面的问题后重跑）")]
     return "\n".join(L) + "\n"
@@ -2063,37 +3446,69 @@ def main(argv=None):
     ap.add_argument("--before-version", metavar="V", help="only runs whose version in effect < V")
     ap.add_argument("--check-changelog", metavar="CHANGELOG", help="evaluate `验收判定` lines of 待验证 entries")
     ap.add_argument("--check-run", metavar="RUN_ID",
-                    help="validate one run's records (exit 1 on problems) and fill in its plugin_version")
+                    help="validate one run's records (exit 1 on problems); read-only unless --fill-version is given")
+    ap.add_argument("--task-ids", metavar="IDS",
+                    help="with --check-run: the task ids the run should have, from the ledger or dispatch plan "
+                         "(comma separated, or @FILE), compared with the recorded lines by id")
+    ap.add_argument("--fill-version", metavar="V",
+                    help="with --check-run: write V into the run line's missing plugin_version / "
+                         "plugin_version_at_start (explicit, atomic; never overwrites a recorded version)")
+    ap.add_argument("--start-run", metavar="RUN_ID",
+                    help="when a batch starts: record started_at and the installed plugin version as "
+                         "plugin_version_at_start in <dir>/<RUN_ID>.jsonl (refused once the run has records)")
     a = ap.parse_args(argv)
     if a.raw and not a.export_anon:
         ap.error("--raw requires --export-anon")
-    for opt, v in (("--since-version", a.since_version), ("--before-version", a.before_version)):
+    for opt, v in (("--since-version", a.since_version), ("--before-version", a.before_version),
+                   ("--fill-version", a.fill_version)):
         if v is not None and vtuple(v) is None:
             ap.error("%s: cannot parse version %r (expected X.Y.Z)" % (opt, v))
+    for opt, v in (("--fill-version", a.fill_version), ("--task-ids", a.task_ids)):
+        if v is not None and not a.check_run:
+            ap.error("%s requires --check-run" % opt)
     if not a.paths:
         ap.error("paths are required")
+    if a.start_run is not None:
+        if a.check_run or a.check_changelog or a.export_anon:
+            ap.error("--start-run cannot be combined with --check-run / --check-changelog / --export-anon")
+        if len(a.paths) != 1 or os.path.isfile(a.paths[0]):
+            ap.error("--start-run takes exactly one directory (the runs directory, e.g. .hq/runs)")
+        if not valid_run_id(a.start_run):
+            ap.error("--start-run: run id %r cannot be used as a file name" % a.start_run)
+        res = start_run(a.paths[0], a.start_run)
+        sys.stdout.write(json.dumps(res, ensure_ascii=False, indent=2) + "\n" if a.format == "json" else render_start_run(res))
+        return 0 if res["ok"] else 1
     if a.check_run:
-        res = check_run(collect_files(a.paths), a.check_run)
+        ids = None
+        if a.task_ids is not None:
+            try:
+                ids = parse_task_ids(a.task_ids)
+            except ValueError as e:
+                ap.error("--task-ids: %s" % e)
+        res = check_run(collect_files(a.paths), a.check_run, a.fill_version, ids, a.project)
         sys.stdout.write(json.dumps(res, ensure_ascii=False, indent=2) + "\n" if a.format == "json" else render_check_run(res))
         return 0 if res["ok"] else 1
     runs, corrupt = load(collect_files(a.paths))
     if a.project:
         runs = {k: v for k, v in runs.items() if run_project(v) == a.project}
+    seen = {}
     if a.last is not None:
-        ids = list(runs)
-        # stable sort: runs without started_at keep file order and count as oldest
-        ids.sort(key=lambda i: parse_ts((runs[i]["run"] or {}).get("started_at")) or datetime.min.replace(tzinfo=timezone.utc))
-        ids = ids[-a.last:] if a.last > 0 else []
-        runs = {i: runs[i] for i in ids}
+        # by run_time (started_at, ended_at, the date in the run id); runs with no time at all are kept and listed
+        runs, seen["runs_untimed"] = last_runs(runs, a.last)
+    if a.since_version or a.before_version:
+        seen["runs_excluded_unversioned"] = unversioned(runs)
     runs = filter_versions(runs, a.since_version, a.before_version)
     if a.check_changelog:
-        res = check_changelog(a.check_changelog, runs, corrupt)
-        sys.stdout.write(json.dumps(res, ensure_ascii=False, indent=2) + "\n" if a.format == "json" else render_check(res))
+        st = {}
+        res = check_changelog(a.check_changelog, runs, corrupt, st)
+        sys.stdout.write(json.dumps(res, ensure_ascii=False, indent=2) + "\n" if a.format == "json"
+                         else render_check(res, st.get("unmarked", 0)))
         return
     if a.export_anon:
         sys.stdout.write(json.dumps(export_anon(runs, corrupt, a.raw), ensure_ascii=False, indent=2) + "\n")
         return
     rep = build(runs, corrupt)
+    rep["overview"].update(seen)
     sys.stdout.write(json.dumps(rep, ensure_ascii=False, indent=2) + "\n" if a.format == "json" else render_md(rep))
 
 

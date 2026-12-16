@@ -12,7 +12,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 ## 先读
 
-1. 找 hq 技能目录 `<hq>`：本文件同级的 `../hq/`（里面有 `SKILL.md`）；没有就读 `~/.hq/skill-path`；再没有就用 shell 查找：`find ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills -path '*hq/SKILL.md' 2>/dev/null | head -1`，取其目录。
+1. 找 hq 技能目录 `<hq>`：先用当前生效的技能根（本文件同级的 `../hq/`，里面有 `SKILL.md`）；没有再读 `~/.hq/skill-path`；都没有才用 shell 查找：`find .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills ~/.gemini/config/skills -path '*hq/SKILL.md' 2>/dev/null | head -1`，取其目录。
 2. 读 `<hq>/SKILL.md`（主流程）、`<hq>/references/stages/common.md`，以及本文件同级的 `template-checklist.md`（46 项标准清单）、`template-runbook.md`。
 3. 台账头部写 `stage: launch`。
 
@@ -28,22 +28,22 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 需求文档（P0 需求、非功能需求、上线必需项核对、埋点、商业化；外来格式的按内容读，编号照用，见 `common.md` 第 10 节）、设计原型、架构和详细设计、计划清单（这个版本的任务状态）、PLAYBOOK“项目事实”（测试、构建、lint 命令）、代码和配置（部署、CI、环境变量示例、依赖清单）、已有的法律文本和上线材料。
 
-- 没有需求文档或计划清单时照常检查，相关项写“待人工确认”，在“假设与待确认”写明依据不足，汇报里建议先补文档。
+- 没有需求文档或计划清单时照常检查，相关项写“待人工确认”（L-02 是否决项，写“待人工确认 + blocker”，结论最多“有条件上线”），在“假设与待确认”写明依据不足，汇报里建议先补文档。
 - 什么都没有（空仓库）时，告诉用户上线检查需要已经开发的产品，建议先运行 `/hq-blueprint` 或 `/hq`。
 
 ## 2. 任务图（hq 主流程第 2 步按这个模板拆）
 
 | 步 | 内容 | 角色 | 典型档位 | 依赖 |
 |---|---|---|---|---|
-| c1 侦察 | 只读：确定版本范围、目标平台和市场、有没有付费和个人信息；把 46 项里明显不适用的标出来（写原因）；找出测试、构建、审计用什么命令 | - | T2 | - |
-| c2 产品与质量（A、B） | 对照需求和计划逐项核对；跑全量测试、构建、lint；核心流程冒烟（有原型流程时按流程在真实产品上走一遍，有 Playwright 就自动走，没有时按 `<hq>/references/blockers.md` 先补救，不悄悄改成只看代码） | `qa`、`pm` | T2 | c1 |
+| c1 侦察 | 只读：确定版本范围、目标平台和市场、有没有付费和个人信息，把版本和本版本是否收费写进清单元数据 `release`、`paid`（`paid: no` 要有依据：需求文档“支付与退款”是“不做”，或对应需求排在后面的版本；更新已有的 `launch/checklist.md` 时，旧版本生成的没有 `paid` 这一行，先按这个结论补上，否则 c8 的检查报错）；把 46 项里明显不适用的标出来（写原因）；找出测试、构建、审计用什么命令 | - | T2 | - |
+| c2 产品与质量（A、B） | 用 `python3 <hq>/scripts/stage-status.py --docs <docs_root> --trace` 的追溯表逐条核对需求、页面、模块和任务（有错误就是阻塞问题）；跑全量测试、构建、lint；核心流程冒烟：用项目已有的冒烟入口和回滚记录，先 `stage-status.py --docs <docs_root> --smoke-check <版本> --candidate <候选提交或构件> --env <环境> --scope <范围>`，`reuse` 直接引用已有结果，`rerun` 只补跑它列出的范围，跑完用 `--record-smoke` 记下（有原型流程时按流程在真实产品上走一遍，有 Playwright 就自动走，没有时按 `<hq>/references/blockers.md` 先补救，不悄悄改成只看代码） | `qa`、`pm` | T2 | c1 |
 | c3 安全（C） | 跑依赖漏洞审计（`npm audit`、`pnpm audit`、`pip-audit`、`cargo audit`、`govulncheck` 中项目适用的）、密钥扫描（有 `gitleaks` 用它，否则 `git grep` 常见密钥格式，含历史）；读认证、鉴权、输入校验相关代码 | `security` | T3 | c1 |
 | c4 隐私与合规（D） | 对照实际收集的数据检查法律文本和同意流程；按目标市场列资质和平台要求；扫开源依赖许可证 | `legal` | T3 | c1 |
 | c5 运维（E） | 读部署、CI、配置、监控和备份相关文件；核对运维手册 | `ops` | T2 | c1 |
 | c6 运营、商务、发布（F、G、H） | 核对埋点和看板、首次体验、渠道和素材、定价和收费流程、发布说明 | `growth`、`business` | T2 | c1 |
 | c7 起草 | 起草缺少的材料（第 4 节），`--check-only` 时跳过 | 按材料 | T2（法律文本 T3） | c2–c6 |
-| c8 汇总 | 主会话把 c2–c6 的结果填进 `launch/checklist.md`，按规则写结论；运行 `python3 <hq>/scripts/doc-check.py launch <checklist.md>`，有错误就改 | - | - | c2–c7 |
-| c9 抽查 | 只读：独立子会话随机抽 5 条“通过”，按证据重新确认；有不符的改成“不通过”或“待人工确认”，再跑一次 c8 的检查 | `qa` | T2 | c8 |
+| c8 汇总 | 主会话把 c2–c6 的结果填进 `launch/checklist.md`，按规则写结论；运行 `python3 <hq>/scripts/doc-check.py launch <checklist.md> --backlog <backlog.json> --prd <需求文档>`（有计划清单、需求文档就带上，L-01、L-02 和收费范围会和它们对照；不带时输出会提醒哪些没对照，在“假设与待确认”写明），有错误就改 | - | - | c2–c7 |
+| c9 抽查 | 只读：独立子会话按证据重新确认。先逐条复核 c8 检查输出里 `recheck_first` 列出的项（否决项写了“不适用”或“待人工确认”的、“不通过”却标 `minor` 的、证据写着没做而结果不是“不通过”的），不足 5 条时再随机抽“通过”补足 5 条；有不符的改成“不通过”或“待人工确认”，再跑一次 c8 的检查 | `qa` | T2 | c8 |
 
 - c2–c6 并行；没有付费的产品不派 `business`，没有个人信息又不对外的工具可以缩小 c4。
 - 每项结果按 `template-checklist.md` 的规则填：**“通过”必须有证据**（命令和输出摘要、文件位置、截图），没证据的不算通过。
@@ -56,7 +56,9 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 - 否则，有“不通过”的 `major`，或“待人工确认”的 `blocker` → **有条件上线**，条件逐条写出（确认了什么、修好了什么才能发）。
 - 都没有 → **可以上线**。
 - 严重程度按角色卡的否决权定：安全或隐私底线、收费流程不通、无法回滚的数据变更、P0 需求没做完，都是 `blocker`。
-- 法律文本只有草稿、未经专业人士审核时，L-18、L-19（有付费时还有 L-43）记“待人工确认 + blocker”。
+- **否决项不看自报的严重程度**（`doc-check.py launch` 按脚本里的 `LAUNCH_VETO` 表检查）：L-02（P0 需求没做完）总是适用，L-42（收费流程不通）在本版本收费（元数据 `paid: yes`）时适用。适用的否决项“不通过”一律是 `blocker`（暂不上线）；没核实的写“待人工确认 + blocker”（最多有条件上线）；不能写“不适用”，也不能标成 `major`、`minor` 放行。`paid: no` 时 L-42 可以写“不适用”，证据栏写依据；和需求文档对不上（“支付与退款”是“包含”，对应需求又在本版本范围内）会报错。
+- 带 `--backlog`、`--prd` 时按事实核对：清单里本版本还有任务没完成，L-01 不能写“通过”；P0 需求（含需求文档里是 P0、清单却没收进或降了级的）没做完、没排版本，L-02 就是“不通过”，改填别的结果也按暂不上线算；已有实现的需求在清单里写 `implemented` 证据。
+- 法律文本只有草稿、未经专业人士审核时，L-18、L-19（有付费时还有 L-43）记“待人工确认 + blocker”（这几项的“待人工确认”写成别的严重程度会报错）。
 
 ## 4. 起草材料（缺什么起草什么）
 
@@ -75,9 +77,9 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 ## 5. 完成标准
 
-1. `doc-check.py launch` 没有错误：46 项都有结果，“通过”都有证据，结论不比规则更乐观，阻塞问题和需要确认的项都列出来了。
+1. `doc-check.py launch`（有计划清单、需求文档时带 `--backlog`、`--prd`）没有错误：46 项都有结果，“通过”都有证据，否决项没有被降级或写成“不适用”，L-01、L-02 和清单对得上，结论不比规则更乐观，阻塞问题和需要确认的项都列出来了。
 2. 能用命令验证的项实际跑过（测试、构建、依赖审计、密钥扫描），输出摘要写在证据里；跑不了的写原因。
-3. 抽查（c9）的 5 条“通过”经重新确认无误，或已改正。
+3. 抽查（c9）：`recheck_first` 里的项逐条复核过，连同随机抽的“通过”不少于 5 条，经重新确认无误，或已改正。
 4. 需要用户确认的每一项都写清了怎么确认。
 5. 缺少的上线材料已起草（`--check-only` 除外），法律文本标明是草稿。
 6. 没有做任何部署、发布、付费、注册外部账号的操作。
@@ -92,3 +94,4 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
   - 需要你确认的事项（每条：去哪里看、看什么）；
   - 八个方面各自的通过 / 不通过 / 待确认数；起草了哪些材料；
   - 下一步：修完阻塞问题后再跑一次 `/hq-launch`；结论为“可以上线”时，按运维手册发布。
+- **发布回执**：本技能不部署。用户（或项目已授权的流水线）发布之后，记一份回执：`python3 <hq>/scripts/stage-status.py --docs <docs_root> --record-release <版本> --candidate <检查过的候选提交或构件> --deployed <实际部署的版本> --env <环境> --smoke "<冒烟结果>" --observation "<观察结果>"`（写进 `<docs_root>/launch/releases.json`，五项缺一不记）。实际部署的版本和检查过的候选对不上时，在观察结果里写明并建议补查；回执的构件和环境没有对应的通过冒烟记录时，`stage-status.py` 会注明，按 c2 的 `--smoke-check` 补跑再记（`--record-smoke --candidate <…> --env <…> --scope <…> --entry <项目已有的冒烟入口> --result passed|failed --rollback <回滚记录>`）。没有回执的版本在 `stage-status.py` 里显示“待发布”，汇报和蓝图索引里也只写“待发布”，不写已上线。

@@ -14,11 +14,11 @@
 | 能力 | 怎么做 | 不支持时的降级 |
 |---|---|---|
 | spawn_worker | 优先 Codex 原生子代理：`spawn_agent`（参数 `task_name`、`agent_type: "hq-tN"`、`message`；不传模型，由 agent 文件决定），可并行；子代理继承宿主的沙箱和工作目录（第 8 节，已实机核实）。其次 W 通道：`cli-worker.sh start --cli codex --model <m> --effort <e> --brief <文件>`，模型和深度逐任务指定 | Codex 当宿主时 W 通道要先装放行规则（第 7 节），否则 `start` 退出码 3；都不可用则降级为主会话串行亲自执行 |
-| monitor | 原生子代理：`list_agents`（返回每个子代理的 `running` / `completed`（附最后回复）/ `interrupted`），`wait_agent`（参数 `timeout_ms`）等待完成。W 通道：`cli-worker.sh status --id <id>`，输出 `out.jsonl` 看进度 | 主会话定期 `cli-worker.sh list` |
+| monitor | 原生子代理：`list_agents`（返回每个子代理的 `running` / `completed`（附最后回复）/ `interrupted`），`wait_agent`（参数 `timeout_ms`）等待完成。W 通道：`cli-worker.sh wait [--id <id>] --timeout <分钟>` 阻塞到任一 worker 结束或超时（超时输出带各 worker 的 `idle_sec` 和资源读数；宿主的命令有时长上限时，`--timeout` 设得比它短）；`status --id <id>` 看单个（运行中带 `idle_sec`），输出 `out.jsonl` 看进度 | 主会话定期 `cli-worker.sh wait --timeout <分钟>` 或 `list` |
 | message_worker | 原生子代理：`send_message`（按官方配置 `agents.interrupt_message` 默认 true，会打断子代理当前这一轮再处理新消息）。W 通道不支持 | `stop` 后带补充信息重新 `start`（新 id）|
-| stop_worker | 原生：`interrupt_agent`（返回 `previous_status`，之后 `list_agents` 显示 `interrupted`，正在跑的命令被中止；实测 `sleep 120` 约 30 秒处被停下）。W 通道：`cli-worker.sh stop --id <id>`（TERM，10 秒后 KILL，worktree 保留）| 等它自然结束，不合并其结果 |
+| stop_worker | 原生：`interrupt_agent`（返回 `previous_status`，之后 `list_agents` 显示 `interrupted`，正在跑的命令被中止；实测 `sleep 120` 约 30 秒处被停下）。W 通道：`cli-worker.sh stop --id <id>`（对 worker 的整个进程组和带本次尝试标记的残留进程 TERM，10 秒后 KILL；worktree 和分支保留，确认不要了用 `clean --id <id>` 删）| 等它自然结束，不合并其结果 |
 | worker_usage | 原生子代理：`codex exec --json` 里宿主 `turn.completed` 的 usage **只含宿主自己**，不含子代理；子代理的线程 id 在 `collab_tool_call`（`tool: spawn_agent`）事件的 `receiver_thread_ids` 里，用量读 `~/.codex/sessions/**/rollout-*-<线程id>.jsonl` 最后一条 `token_count` 事件的 `info.total_token_usage`（字段与 `turn.completed.usage` 相同，口径同下）。交互会话没有 `--json` 时，从宿主 rollout 的 `spawn_agent` 调用找线程。W 通道：`cli-worker.sh usage --id <id>`，解析 `out.jsonl` 里 `turn.completed` 的 usage；tokens = input + output + cache_write，不含 cache_read（codex 的 `input_tokens` 含 cached，脚本已扣除；output 已含 reasoning，不重复加；usage 是线程累计值，单次 exec 取最后一条）；cost_usd 一般拿不到。| 拿不到填 null，不估算 |
-| schedule_checkin | Codex 很可能没有定时唤醒能力（待核实）| 主会话在等待期间定期运行 `cli-worker.sh list` |
+| schedule_checkin | Codex 很可能没有定时唤醒能力（待核实）| 主会话在等待期间运行 `cli-worker.sh wait --timeout <巡检间隔分钟>`：有 worker 结束就处理，超时就核对进度与资源后接着等；也可定期 `list` |
 | remote_workers | `codex cloud`（待核实）。已有 issue 报告 `codex cloud exec` 不支持指定 model 和 effort，档位可能不生效 | 用 W 通道在本机跑，或主会话串行 |
 | local_machine | 不适用：Codex CLI 本来就在本地运行 | — |
 | concurrency_limit | `agents.max_concurrent_threads_per_session`（旧名 `agents.max_threads`）；不设置时实测最多同时 3 个子代理（不含宿主），第 4 个 `spawn_agent` 返回 `agent thread limit reached`，等一个结束再派。并发数取它与 `resources.sh` 算出的槽位的较小值 | 无法读取配置时按 resources.sh 槽位 |
@@ -41,6 +41,10 @@
 
 跨厂商记录：task 的 `model` 写成 `codex:<模型名>`。
 
+**本节映射的核实状态**（与 `calibration.md`“各宿主映射”的核实状态表同步改；不做每批探测）：
+- 核实日期：2026-12-12（codex-cli 0.177.3：原生子代理 `hq-t0…t4` 按档位派出、各思考深度级别逐个实测，见第 5 节、第 8 节）
+- 待核实项：各档具体型号不在本表固定，以本机模型目录（`assist-config.py models`）为准，首次运行写进 PLAYBOOK
+
 ## 4. 安装与调用
 
 - 技能：复制 `skills/hq/` 到 `~/.agents/skills/hq`（个人）或仓库 `.agents/skills/hq`。
@@ -51,6 +55,8 @@
 - W 通道：`bash skills/hq/scripts/cli-worker.sh start --id t2 --cli codex --model <m> --brief <文件>`；简报经 stdin 传入。sandbox 默认 `workspace-write`；`danger-full-access` 必须另加 `--allow-dangerous`，否则拒绝（退出码 2）。
 
 ## 5. 已知限制与待核实项
+
+- **空历史派发**（审核用，见 `../review-protocol.md` 第 2 节）：原生子代理是否继承主会话历史待核实；W 通道（`cli-worker.sh` 新进程）总是空历史，需要独立审核时走 W 或标“同上下文复核”。
 
 1. **已实机核实**（codex-cli 0.172.0，macOS 26.6.2，2026-11-25）：`codex exec` 的 `-m`、`-c model_reasoning_effort=low|medium`、`-s read-only|workspace-write`、`--json`、`-` 读 stdin 都被接受，经 cli-worker.sh 实跑通过；生效的 model、effort 可在 `~/.codex/sessions/**/rollout-*.jsonl` 的 `turn_context` 里看到。`-s danger-full-access` 只在 `--help` 里核对，未实跑。worktree 本身是 git 仓库，不需要 `--skip-git-repo-check`；`codex exec` 非交互运行，无需额外的自动批准参数。
 2. agent TOML 的字段名和放置目录**已实机核实**（codex-cli 0.177.3，2026-12-12）：`hq-t0`…`hq-t4` 放进 `~/.codex/agents/` 即可按 `agent_type` 派出，各子代理会话记录里的 `model`、`effort` 与文件一致（T0 gpt-6-luna/low … T4 gpt-6.3-astra/high），`developer_instructions` 生效（子代理按 STATUS/BRANCH/… 格式交付）。

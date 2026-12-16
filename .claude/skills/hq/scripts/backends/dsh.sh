@@ -34,8 +34,16 @@ be_argv() {
   fi
   STDIN_SRC=brief
 }
+# 实际隔离能力（cli-worker 启动前核对）：dsh 的沙箱只管文件写入，不限网络
+be_isolation() {
+  case $SANDBOX in
+    read-only) echo "read-only dsh 的 OS 沙箱：不能写文件（不限网络）";;
+    workspace-write) echo "workspace-write dsh 的 OS 沙箱：只能写工作区和临时目录，写不了主仓库 .git（不限网络）";;
+    *) echo "danger-full-access 不设沙箱";;
+  esac
+}
 be_usage() {
-  python3 - "$1" <<'PY'
+  python3 -I - "$1" <<'PY'
 import sys,json
 def n(x): return x if isinstance(x,(int,float)) and not isinstance(x,bool) else None
 tokens=None; source=None

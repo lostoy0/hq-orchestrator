@@ -14,10 +14,10 @@
 | 能力 | 怎么做 | 不支持时的降级 |
 |---|---|---|
 | spawn_worker | A：`Agent(description, subagent_type="general-purpose"（只读调研用 "Explore"）, model, effort, isolation="worktree"（改代码必加）, run_in_background=True, prompt=<说明>)`。B：`mcp__claude-code-remote__create_session(title, prompt, source_url, source_revision, outcome_branch="hq/<id>", model, effort, tags=["hq:<项目>"])`，不要传 `permission_mode="plan"`。W：`bash <cli-worker.sh> start --id <id> --cli claude\|codex --model <m> [--effort <e>] --brief <文件>` | 没有 Agent 也没有 B：用 W；没有 shell：降级模式（主会话串行亲自做，channel 记 `main`） |
-| monitor | A：后台子代理完成自动通知，不要轮询；`TaskList` 看正在运行的。B：`list_sessions(children=true)` 看全局，`get_session(id)` 看 `status_bucket`（working / blocked / review_ready / completed / failed），`list_events(session_id, kinds=["result","assistant"], limit=100)` 看结果；分片任务的进度行（`HQ-PROGRESS`）和空转判断也从这里取，但只取最近几条：进度行用 `kinds=["assistant"], limit=5`，空转时间另取不限类型的最新一条（`limit=1`，工具调用、长构建也算在干活）；每片都读 100 条会撑满主会话上下文；**空转以最新一条事件（任意类型）的时间为准**（规则见 `scale-out.md` 4d），`list_sessions` 的更新时间可能几小时不刷新（实测一个仍在运行的会话停在两小时前）。W：`cli-worker.sh status --id <id>` / `list` | 等分支推送后 `git fetch` 审核 |
+| monitor | A：后台子代理完成自动通知，不要轮询；`TaskList` 看正在运行的。B：`list_sessions(children=true)` 看全局，`get_session(id)` 看 `status_bucket`（working / blocked / review_ready / completed / failed），`list_events(session_id, kinds=["result","assistant"], limit=100)` 看结果；分片任务的进度行（`HQ-PROGRESS`）和空转判断也从这里取，但只取最近几条：进度行用 `kinds=["assistant"], limit=5`，空转时间另取不限类型的最新一条（`limit=1`，工具调用、长构建也算在干活）；每片都读 100 条会撑满主会话上下文；**空转以最新一条事件（任意类型）的时间为准**（规则见 `scale-out.md` 4d），`list_sessions` 的更新时间可能几小时不刷新（实测一个仍在运行的会话停在两小时前）。W：`cli-worker.sh wait [--id <id>] --timeout <分钟>` 阻塞到任一 worker 结束或超时（超时输出带各 worker 的 `idle_sec` 和资源读数；宿主的命令有时长上限时，`--timeout` 设得比它短），可用 Bash 工具的 `run_in_background` 放到后台，命令结束时 Claude Code 会提醒；`status --id <id>`（运行中带 `idle_sec`）/ `list` 看状态 | 等分支推送后 `git fetch` 审核 |
 | message_worker | A：`SendMessage` 发给子代理 id。B：`send_message(session_id, ...)`，子会话创建后、运行中、空闲或阻塞时都能发（实测返回 `delivered`，消息以 `<cross-session-message from-session=…>` 的形式排进对方队列）；`priority` 取 `now`（打断当前轮）、`next`（并入运行中的轮）、`later`（等本轮结束）。子会话回报主会话也用它，说明里写上主会话 session_id（`get_session()` 不带参数可查自己的 id），或让子会话用 `@parent`。**auto 模式下子会话的 `send_message` 会卡在人工批准上，见 §5。** W：无回信通道 | 没有回信通道：worker 提前返回或写在交付格式里，主会话通过 monitor 读取 |
-| stop_worker | A：`TaskStop`。B：`interrupt_session`，收尾用 `archive_session`。W：`cli-worker.sh stop --id <id>` | 请用户手动停止 |
-| worker_usage | B：`get_session(id).usage`：`cost_usd` 直接用；tokens = input + output + cache_write，不加 cache_read。B 的 `actual_min`：从 `created_at` 到交付那一轮结束（`external_metadata.turn.ended_at`，毫秒时间戳）的分钟数，不含之后等审核、合并的时间。A：返回结果的 duration 写 `actual_min`；`subagent_tokens` 分不出缓存读取时 tokens 填 null，原值记进 notes。W：`cli-worker.sh usage --id <id>`（JSON） | 拿不到填 null，不估算 |
+| stop_worker | A：`TaskStop`。B：`interrupt_session`，收尾用 `archive_session`。W：`cli-worker.sh stop --id <id>`（停掉整个进程组和带本次尝试标记的残留进程；worktree 和分支保留，确认不要了用 `clean --id <id>` 删） | 请用户手动停止 |
+| worker_usage | B：`get_session(id).usage`：`cost_usd` 直接用；tokens = input + output + cache_write，不加 cache_read。B 的 `actual_min`：从 `created_at` 到交付那一轮结束（`external_metadata.turn.ended_at`，毫秒时间戳）的分钟数，不含之后等审核、合并的时间。A：返回结果的 duration 写 `actual_min`；`subagent_tokens` 分不出缓存读取时 tokens 填 null，总数写进 `tokens_incl_cache_read`（另一口径，不与 tokens 相加）。W：`cli-worker.sh usage --id <id>`（JSON） | 拿不到填 null，不估算 |
 | schedule_checkin | B 场景：`send_later(delay_minutes=N, message="HQ 巡检：读取 .hq/LEDGER.md，检查 RUNNING 任务")`；回报到达或任务全部完成后 `delete_trigger` 取消未触发的提醒 | A 自动通知，不需要；本地 CLI 无定时能力时在每次主会话回合检查 |
 | remote_workers | 云端会话：B（`mcp__claude-code-remote__*`），默认继承主会话云环境；需要其他网络或密钥时用 `list_environments` 查 `environment_id` 再传入。本地 CLI：D（先查 `claude --help` 有无创建云端会话的参数，如 `--remote`/`--cloud`，待核实） | 只用 A 或 W |
 | local_machine | 主会话在本地：直接执行。主会话在云端：C，`list_computer_folders`（只选 `online:true`）→ `request_computer_folder(environment_id, computer_name, folder)`（用户批准）→ 之后 Bash/Read/Edit 等工具带 `_host:"<电脑名>"`；一次只能连一台电脑的一个文件夹 | 连不上就生成本地会话交接提示词（§6），任务标 BLOCKED，其余照常 |
@@ -35,12 +35,16 @@
 
 `max` 只在用户明确要求时使用。W 通道跑 `claude -p` 时用同样映射（sandbox 默认 workspace-write → `--permission-mode acceptEdits`；`danger-full-access` 必须另加 `--allow-dangerous`）；跑 `codex exec` 时见 `codex.md`，model 记为 `codex:<模型名>`。
 
+**本节映射的核实状态**（与 `calibration.md`“各宿主映射”的核实状态表同步改；不做每批探测）：
+- 核实日期：2026-11-25（本插件在 Claude Code 云端会话中的实际使用：haiku / sonnet / opus 别名和 effort 取值）
+- 待核实项：T3/T4 是否改用比 opus 更强的型号（可用性和成本收益未核实；裁决 7：本轮不换，换不换由主人定）；接 DeepSeek 后端时 `CLAUDE_CODE_EFFORT_LEVEL=max` 是否覆盖本表的思考深度（见 `deepseek.md`）
+
 ## 4 安装与调用
 
 - **插件**：在 Claude Code 里添加本仓库为插件市场后安装（`/plugin marketplace add lostoy0/hq-orchestrator`，再 `/plugin install`），技能位于插件目录的 `skills/hq/`。
 - **个人技能**：把 `skills/hq`、`skills/hq-retro`、`skills/hq-plan`、`skills/hq-prd`、`skills/hq-research`、`skills/hq-arch`、`skills/hq-design`、`skills/hq-blueprint`、`skills/hq-launch` 拷到 `~/.claude/skills/`（项目级放 `.claude/skills/`）。
 - 调用：输入 `/hq <目标>` 或说“司令部模式”；复盘用 `/hq-retro`；阶段技能用 `/hq-research`、`/hq-prd`、`/hq-design`、`/hq-arch`、`/hq-plan`、`/hq-blueprint`、`/hq-launch`（设了 `disable-model-invocation`，只能手动输入命令调用；模型看到的技能列表里不出现它们，实测于 v0.6.0）。
-- 找脚本：`find ~/.claude/skills ~/.claude/plugins .claude/skills -path '*hq/scripts/resources.sh' 2>/dev/null | head -1`。
+- 找脚本：按 `SKILL.md` 第 1 步“技能根”的顺序：当前生效的技能根（插件或技能加载时给出的目录）→ `~/.hq/skill-path` → 那里的查找命令；脚本在 `<hq>/scripts/`。
 
 ### 通道细节
 
@@ -56,6 +60,8 @@
 
 ## 5 已知限制与待核实项
 
+- **空历史派发**（审核用，见 `../review-protocol.md` 第 2 节）：可以：Agent 工具不带 fork 时子代理只拿到说明（2026-12-15 按工具说明核对）；fork 会继承本会话上下文，审核不要用。B 通道新会话也是空历史。
+
 - 云端会话里 Git 通道可能不允许删除远程分支（`unexpected disconnect` / `remote end hung up`），试一次就停，列进汇报交给用户。
 - B 子会话正常完成不一定通知主会话（主会话只在子会话的轮次失败或 worker 重启时收到 `<child-session-event>`），必须靠回报加 schedule_checkin 兜底。
 - **auto 模式下子会话主动汇报不可用（2026-11-25 实测，haiku 子会话，权限模式继承 auto）**：
@@ -69,7 +75,7 @@
 - 兄弟会话之间能否直连、手动批准后后续消息是否还要重复批准：未验证。
 - `acceptEdits` 等更宽松的权限模式下子会话能否免批准汇报：未验证。2026-11-25 尝试时，云端会话的权限模式切换不生效，服务端一直是 `default`（`get_session` 的 `permission_mode`），`create_session` 又不允许子会话比主会话更宽松，所以没能派出测试子会话。这不代表该模式不行。
 - 运行中的子会话改不了模型和思考深度。
-- A 的 `subagent_tokens` 不分缓存读取，tokens 常为 null。
+- A 的 `subagent_tokens` 不分缓存读取，tokens 常为 null；总数记在 `tokens_incl_cache_read`，指标报告单独统计。
 - 接 DeepSeek 后端时的模型名、档位映射、用量口径：见 `deepseek.md`。
 - **effort 风险（未下结论）**：DeepSeek 官方建议设 `CLAUDE_CODE_EFFORT_LEVEL=max`，它可能覆盖 hq 按档位传的 effort（A 通道的 `effort` 参数、W 通道的 `--effort`），使上表的思考深度列不生效，T0–T2 成本上升。是否覆盖待实测；设了该变量时，task 记录 `flags` 记 `effort_env:max`，复盘时按此分组。
 - 待核实：D 通道 CLI 参数名；插件市场安装命令在各版本中的写法。

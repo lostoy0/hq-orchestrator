@@ -50,6 +50,10 @@ DeepSeek 只有 pro 和 flash 两档，五档合成两档，靠思考深度区�
 
 在 Codex 模型提供方配置里使用 deepseek-v4-flash / deepseek-v4-pro，按 codex.md 的方式映射档位（建议 T0–T2 → flash，T3–T4 → pro，思考深度同上）。Codex 模板文件名与 reasoning 字段以 codex.md 为准。
 
+**本节映射的核实状态**（与 `calibration.md`“各宿主映射”的核实状态表同步改；不做每批探测）：
+- 核实日期：2026-11-25（官方 Anthropic API 指南、Claude Code 接入指南，经搜索摘要核实，未抓取全文）
+- 待核实项：`ANTHROPIC_DEFAULT_OPUS_MODEL` 显式设为 `deepseek-v4-pro` 是否被官方认可；`CLAUDE_CODE_EFFORT_LEVEL` 与按档位思考深度的关系；思考深度在 DeepSeek 上的实际效果
+
 ## 4. 安装与调用
 
 安装技能：路径二、三用 `./install.sh --host claude|codex|all`（见仓库根目录）；路径一用 `--host dsh`，见 dsh.md。调用方式同宿主（Claude Code 用 `/hq`；Codex 见 codex.md）。
@@ -87,6 +91,8 @@ experimental_bearer_token = "<YOUR_DEEPSEEK_API_KEY>"   # 官方示例明文写�
 官方也提供交互式设置脚本（会备份原 config.toml）。本仓库的 install.sh 不会修改任何配置文件。
 
 ## 5. 已知限制与待核实项
+
+- **空历史派发**（审核用，见 `../review-protocol.md` 第 2 节）：按所在宿主（Claude Code 或 Codex）的说明；W 通道新进程总是空历史。
 
 - 思考深度在 DeepSeek 上的实际效果：待验证。
 - cost_usd 在 DeepSeek 后端下可能不准（Claude Code 按 Claude 价格计算）：以 DeepSeek 控制台账单为准，`flags` 记 `billing:deepseek`。

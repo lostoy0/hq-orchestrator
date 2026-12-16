@@ -62,9 +62,9 @@ nproc; free -g 2>/dev/null || true
 | 能力 | 怎么做 | 不支持时的降级 |
 |---|---|---|
 | spawn_worker | **A（原生子代理）**：本会话首次派发前用 `define_subagent` 定义 `hq-worker`（`EnableWriteTools=true`）与 `hq-reader`（`EnableWriteTools=false`），两者都不开 `EnableSubagentTools`；同名重复定义会报 `already exists`，恢复会话时容忍并直接复用。`invoke_subagent(TypeName, Role="<2–5 词岗位名>", Model=<见第 3 节，默认 "inherit">, Workspace=<见下>, Prompt=<完整任务说明>)`。<br>• **形态 A（远程云端）**：`<subagent_workspace_modes>` 仅支持 `Workspace="inherit"`。改代码任务必须先由主会话执行 `git worktree add /tmp/hq-wt-<id> -b hq/<id>`（放仓库外避免污染主工作区），并在 Prompt 中写明该绝对路径与“禁止触碰主工作区”，再以 `Workspace="inherit"` 派发；交付合并后主会话 `git worktree remove /tmp/hq-wt-<id>`。<br>• **形态 B（本地）**：改代码用 `Workspace="branch"`（桌面端在 `~/.gemini/antigravity/worktrees/<主会话id>/`、CLI 在 `~/.gemini/antigravity-cli/worktrees/<主会话id>/` 建标准 git worktree，`Workspace="share"` 同样建共享 `.git` 的 worktree）；只读任务用 `inherit`。<br>**W（仅形态 B 本地）**：`cli-worker.sh start --cli antigravity --model <m> ...`，宿主自有 CLI，无需 `worker_clis` 授权。<br>**F（跨容器联邦，形态 A 首选扩展）**：见 `../federated-sessions.md`，用 `/hq --pack [N]` 输出成对启动包。 | 无 `invoke_subagent` 时本地用 W、云端用降级模式（`channel: main`） |
-| monitor | A：子代理完成或卡住时自动给主会话发消息，**不要轮询**；总览用 `manage_subagents(Action="list")` 看 `conversationId`、`transcript` 路径与状态。W：`cli-worker.sh status --id <id>` / `list`。F：等用户粘贴 `【HQ 同步汇报卡片】` 并 `git fetch` 审计。 | 等完成消息 |
+| monitor | A：子代理完成或卡住时自动给主会话发消息，**不要轮询**；总览用 `manage_subagents(Action="list")` 看 `conversationId`、`transcript` 路径与状态。W：`cli-worker.sh wait [--id <id>] --timeout <分钟>` 阻塞到任一 worker 结束或超时（超时输出带各 worker 的 `idle_sec` 和资源读数；宿主的命令有时长上限时，`--timeout` 设得比它短）；`status --id <id>` / `list` 看状态。F：等用户粘贴 `【HQ 同步汇报卡片】` 并 `git fetch` 审计。 | 等完成消息 |
 | message_worker | A：`send_message(Recipient=<conversationId>, Message=...)`，用于回答 CHECKPOINT、纠偏与续做。W / F：无直接进程内回信通道（W 停后重派；F 由用户在外部会话交互或贴卡）。 | 重新派发 |
-| stop_worker | A：`manage_subagents(Action="kill", ConversationIds=[...])`。形态 B 中 **kill 会同时删掉 branch/share 工作区和自动生成的 `subagent-*` 分支**（保留已挂出的 `hq/<id>` 和 `transcript.jsonl`），务必先 `git branch -f hq/<id> <子代理分支>` 再 kill；形态 A 中 kill 后由主会话手动 `git worktree remove`。W：`cli-worker.sh stop --id <id>`。F：用户粘贴 `【HQ 释放锁报备】` 或 `/hq --unlock <id>`。 | 等自然结束不合入 |
+| stop_worker | A：`manage_subagents(Action="kill", ConversationIds=[...])`。形态 B 中 **kill 会同时删掉 branch/share 工作区和自动生成的 `subagent-*` 分支**（保留已挂出的 `hq/<id>` 和 `transcript.jsonl`），务必先 `git branch -f hq/<id> <子代理分支>` 再 kill；形态 A 中 kill 后由主会话手动 `git worktree remove`。W：`cli-worker.sh stop --id <id>`（worktree 和分支保留，确认不要了用 `clean --id <id>` 删）。F：用户粘贴 `【HQ 释放锁报备】` 或 `/hq --unlock <id>`。 | 等自然结束不合入 |
 | worker_usage | A：从 `invoke_subagent` 返回的 `logAbsoluteUri`（或 `manage_subagents(Action="list")` 返回的 `transcript`）读 `transcript.jsonl`（`kill` 后仍保留），累加 `type == "PLANNER_RESPONSE"` 行的 `input_tokens + output_tokens`（`input_tokens` 已不含 `cache_read_tokens`）；`cost_usd` 填 null，`flags` 记 `billing:gemini`（默认未切档另记 `model:inherit`）；拿不到再填 null。W：`cli-worker.sh usage --id <id>`。剩余配额本地可用 `agy usage` 看。 | 填 null |
 | schedule_checkin | `schedule(DurationSeconds=N, Prompt="HQ 巡检：读取 .hq/LEDGER.md，检查 RUNNING 任务", TimerCondition="any")`：有消息到达提前取消；不要用 shell 的 sleep 计时。取消用 `manage_task`。 | A 有完成消息，一般不需要 |
 | remote_workers | **不用 B 通道**（Antigravity 无独立容器派生工具；`agy --remote-agent` 未适配）。需要突破单容器上限时一律走 **F 通道（联邦外部会话，`../federated-sessions.md`）**。 | 只用单容器 A（或本地 W） |
@@ -99,13 +99,17 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 - `gemini-pro-orchestrator*` 不支持 `--effort`（后端自动跳过并记入 notes）；若本机启用了含 Perl 负向前瞻正则（如 `(?!`）的第三方 MCP 工具（实测如某些 Cloudflare MCP 工具），`gemini-4-neon-*` 构筑工具箱时可能报 Go 正则校验失败（退出码 3），此时改用 `hydrogen`/`carbon`/`claude-*`。
 - `max` 只在用户明确要求时使用（`SKILL.md` 铁律第 7 条）。
 
+**本节映射的核实状态**（与 `calibration.md`“各宿主映射”的核实状态表同步改；不做每批探测）：
+- 核实日期：2026-12-09（A 通道枚举值对应的底层模型，桌面端 `transcript.jsonl` 实测）；2026-12-12（W 列各模型族的思考深度，agy 1.5.30）
+- 待核实项：基础账号在 `agy models` 里能列出哪些模型（W 列以本机为准）
+
 ---
 
 ## 4. 安装与调用
 
 - **安装**：`./install.sh --host antigravity`（个人范围装到 `~/.agents/skills`，和 Codex 共用；`--scope project` 装到 `<项目>/.agents/skills`）。`./install.sh --host auto` 会同时检测 `agy` 命令、`~/.gemini/antigravity-cli` 和桌面端 `~/.gemini/antigravity`。云端容器项目建议同时保留项目内副本（如 `.agents/skills/` 或 `.claude/skills/`）随仓库拉取即可生效。
 - **调用**：在云端、桌面端或 `agy` 会话里输入 `/hq <目标>`、`/hq --stay`、`/hq --stay --fed`（联邦常驻）、`/hq --pack [N]`、`/hq --lock`、`/hq --sync`、`/hq --unlock <id>`、`/hq --handoff`、`/hq --report`（即时出汇报/同步卡片）、`/hq --stop`（如 `/hq --stop --push`，安全刹车收口并推送）、`/hq-retro`、`/hq-plan` 等；也可以直接说中文短句（“进入联邦司令部模式”“打包 3 组启动包”“生成接班提示词”“出同步卡片”“安全停下”“收口并推送”）或粘贴三张协议卡片。非交互运行（仅本地）：`agy -p "/hq <目标>"`。
-- **找脚本**：先读 `~/.hq/skill-path`；没有就 `find ~/.agents/skills ~/.gemini/config/skills .agents/skills .claude/skills -path '*hq/scripts/resources.sh' 2>/dev/null | head -1`。
+- **找脚本**：按 `SKILL.md` 第 1 步“技能根”的顺序：当前生效的技能根 → `~/.hq/skill-path` → 那里的查找命令（已含 `~/.gemini/config/skills`）；脚本在 `<hq>/scripts/`。
 - **worktree 与归并**：
   - **形态 A（远程云端）**：主会话用 `git worktree add /tmp/hq-wt-<id> -b hq/<id>` 在仓库外创建工作树；子代理交付后直接在主仓库按 `hq/<id>` 审核归并，完成后 `git worktree remove /tmp/hq-wt-<id>` 并删临时分支。
   - **形态 B（本地）**：A 的 `branch`/`share` 工作区在仓库外（桌面端 `~/.gemini/antigravity/worktrees/`，CLI `~/.gemini/antigravity-cli/worktrees/`），无需 git 忽略；交付后先 `git branch -f hq/<id> <子代理分支>` 再审核归并，合入后 `manage_subagents kill` 会自动删除工作区目录和 `subagent-*` 分支（保留 `hq/<id>` 和 `transcript.jsonl`）；W 的 `.hq/worktrees/` 按 `SKILL.md` 第 6 步确认已忽略。
@@ -114,6 +118,8 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 ---
 
 ## 5. 已知限制与待核实项
+
+- **空历史派发**（审核用，见 `../review-protocol.md` 第 2 节）：`invoke_subagent` 是否继承主会话历史待核实；本地有 `agy` 时 W 通道新进程总是空历史。
 
 1. **单容器物理上限与 20 生命周期上限（形态 A 云端）**：不能派生独立云端 VM，单会话最多创建 20 个子 Agent；大批量并行必须走 F 通道，且接近 20 上限前用 `/hq --handoff` 换新 HQ 接班。
 2. **A 通道模型规约**：默认必须 `Model="inherit"`，不可私自改档；即使在用户显式要求分档时，A 通道也不能逐任务指定思考深度（T3/T4 均为 `pro`）。

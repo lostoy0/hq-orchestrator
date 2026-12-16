@@ -12,7 +12,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 ## 先读
 
-1. 找 hq 技能目录 `<hq>`：本文件同级的 `../hq/`（里面有 `SKILL.md`）；没有就读 `~/.hq/skill-path`；再没有就用 shell 查找：`find ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills -path '*hq/SKILL.md' 2>/dev/null | head -1`，取其目录。
+1. 找 hq 技能目录 `<hq>`：先用当前生效的技能根（本文件同级的 `../hq/`，里面有 `SKILL.md`）；没有再读 `~/.hq/skill-path`；都没有才用 shell 查找：`find .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills ~/.gemini/config/skills -path '*hq/SKILL.md' 2>/dev/null | head -1`，取其目录。
 2. 读 `<hq>/SKILL.md`（主流程：本次运行按它执行）、`<hq>/references/stages/common.md`（阶段通用规则）、`<hq>/references/roles/designer.md`，以及本文件同级的 `prototype-schema.md`（原型清单格式）、`template-design-system.md`、`template-screens.md`，浏览一遍 `prototype-starter/`（原型起步套件）。
 3. 台账头部写 `stage: design`。
 
@@ -91,8 +91,8 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 1. `prototype-check.py`（带 `--prd`）没有错误；每条警告都已改掉，或在“假设与待确认”里写明理由。
 2. `prototype-walk.mjs` 全部通过：每页每种状态都能打开、没有控制台报错，每条流程从头走到尾；截图在 `design/screens/`。没有 Playwright 时按 `blockers.md` 先补救；用户明确接受降级后，写明替代的检查方式和“未自动走查（用户同意）”。
-3. 每个有界面的 P0、P1 功能都有页面；每个 P0 功能都有流程覆盖；注册登录等基础流程（需求里有的）能走通。
-4. 每页的空、加载、错误、无权限、首次使用状态要么做了且像样，要么在 `na` 里写了原因。
+3. 每个有界面的 P0、P1 功能都有页面；每个 P0 功能都有流程覆盖，覆盖 P0 的流程要有点击、输入或选择，并在最后一个操作之后用 `expect` / `see` 断言最终状态（只 `goto` 的流程只算页面冒烟，`prototype-check.py` 报错）；注册登录等基础流程（需求里有的）能走通。
+4. 每页的空、加载、错误、无权限、首次使用状态要么做了且像样（区块里有内容，照模板拷来的空区块会被两个脚本拦下），要么在 `na` 里写了原因（“无”“-”不算原因）。
 5. 演示账号覆盖所有角色和关键状态；模拟数据像真的，覆盖边界。
 6. 视觉走查（g7）提出的问题都已处理；整套页面风格一致，只用设计变量；没有第 3 节列出的 AI 风格问题。
 7. 可访问性：对比度、可点区域、键盘操作和焦点、不只靠颜色传达信息。

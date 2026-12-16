@@ -19,7 +19,7 @@ Kimi 在 hq 里**不是宿主**，而是**辅助执行者**：主宿主（运行
 怎么选：有 Kimi Code 订阅、任务不需要只读或文件沙箱时用路径一（配置最少，不用密钥文件）；只有 Moonshot API Key（按量计费），或需要 claude CLI 的 `acceptEdits`/`plan` 权限档位时用路径二。
 
 **路径一的限制（实测加官方文档）**：
-- **没有沙箱**：`-p` 不能和 `--yolo`、`--auto`、`--plan` 同用，打印模式一律按 `auto`（Never Ask）放行全部文件和命令，实测能提交 git、能联网、能写工作区以外的文件；只有 `~/.kimi-code/config.toml` 里 `[[permission.rules]]` 的 `deny` 规则仍生效。所以 `--sandbox read-only` 直接拒绝（退出码 2），`workspace-write` 比工作区宽，隔离只靠 worktree 和任务说明，派发前后检查主工作区 `git status`。worker 自己能提交；退出码 0 时还没提交的改动由 cli-worker 代提交到 `hq/<id>`。
+- **没有沙箱**：`-p` 不能和 `--yolo`、`--auto`、`--plan` 同用，打印模式一律按 `auto`（Never Ask）放行全部文件和命令，实测能提交 git、能联网、能写工作区以外的文件；只有 `~/.kimi-code/config.toml` 里 `[[permission.rules]]` 的 `deny` 规则仍生效。所以 `--sandbox read-only` 直接拒绝（退出码 2）；`workspace-write` 实际是全权限，本项目没有授权记录时 `cli-worker.sh start` 也以退出码 2 拒绝，并输出实际权限和授权命令：把实际权限告诉用户，用户同意后运行一次 `cli-worker.sh allow-unsandboxed --cli kimi`（按项目保存，见 `../runtimes.md` W 节）。授权后隔离只靠 worktree 和任务说明，结束后看 `status` 的 `main_workspace`（按内容核对主工作区有没有被动过）。worker 自己能提交；退出码 0 时还没提交的改动由 cli-worker 代提交到 `hq/<id>`。
 - **思考深度**：命令行没有参数，`effort` 不生效（记入 notes）；按模型的 `default_effort` 跑，要改就在 `~/.kimi-code/config.toml` 的 `[thinking] effort` 里设（对所有 kimi 会话生效）。
 - **必须给模型**：不传 `-m` 时用 config.toml 的 `default_model`，可能根本不是 Kimi 模型，所以后端总是显式传 `-m`。
 - **用量**：输出里没有 token 数，`usage` 从输出最后的 `session.resume_hint` 拿到会话 ID，再读 `${KIMI_CODE_HOME:-~/.kimi-code}/sessions/*/<会话 ID>/agents/*/wire.jsonl` 的 `usage.record`。
@@ -49,6 +49,10 @@ Kimi 在 hq 里**不是宿主**，而是**辅助执行者**：主宿主（运行
 | T4（需授权） | `kimi-code/k3.1-pro` | K3.1 Pro；和 T3 相同，升档无效时按 `calibration.md` 规则 5 处理 |
 
 **路径二（经 claude CLI）**：具体模型名以 Moonshot 控制台当前列表为准（**待核实**）：T0 用最快、最便宜的 Kimi 模型，T1 用主力模型，T2 用主力或最强的模型；不传 `--effort`（第三方接口是否支持待核实）。
+
+**本节映射的核实状态**（与 `calibration.md`“各宿主映射”的核实状态表同步改；不做每批探测）：
+- 核实日期：2026-12-08（路径一 kimi 2.7.3 实机：模型别名取自账号的 `config.toml`）
+- 待核实项：路径一表里的 Kimi 模型还没用有 Kimi Code 订阅的账号实跑；路径二的模型名和是否支持 `--effort`
 
 ## 4. 配置
 
@@ -119,6 +123,8 @@ assist:
 3. `env_file` 不能提交进仓库；用环境的 setup script 生成，或在会话里临时创建。
 
 ## 5. 待核实
+
+- **空历史派发**（审核用，见 `../review-protocol.md` 第 2 节）：只作 W worker：每次都是新进程，总是空历史。
 
 - 路径一：用有 Kimi Code 订阅的账号实跑一次 Kimi 模型（`kimi-code/k3` 等），确认 `wire.jsonl` 的 `usage.record` 字段和用 DeepSeek 模型时一致。
 - 路径一：项目级 `<worktree>/.kimi-code/local.toml` 的 deny 规则能否在打印模式下实现只读（官方文档说法互相矛盾，未实测）；能的话可以支持 `--sandbox read-only`。

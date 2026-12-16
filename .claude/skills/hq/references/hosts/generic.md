@@ -16,12 +16,12 @@
 
 | 能力 | 怎么做 | 不支持时的降级 |
 |---|---|---|
-| spawn_worker | 有 shell 时用 W 通道。**优先用宿主自己的 CLI**（不需要 `worker_clis` 授权）：Cursor 宿主用 `cli-worker.sh start --cli cursor --model <m> ...`；能按任务指定模型，档位因此生效。其他 CLI（codex、claude、opencode）属跨厂商，需 `worker_clis` 授权 | 降级模式：主会话按同样的计划**串行**亲自执行，channel 记 `main` |
-| monitor | W：`cli-worker.sh status --id <id>` / `list` | 降级模式下不需要 |
+| spawn_worker | 有 shell 时用 W 通道。**优先用宿主自己的 CLI**（不需要 `worker_clis` 授权）：Cursor 宿主用 `cli-worker.sh start --cli cursor --model <m> ...`；能按任务指定模型，档位因此生效。cursor 的 `workspace-write` 实际是全权限（`--force`），每个项目首次使用前要用户同意并运行一次 `cli-worker.sh allow-unsandboxed --cli cursor`，否则 `start` 以退出码 2 拒绝（见 `../runtimes.md` W 节）。其他 CLI（codex、claude、opencode）属跨厂商，需 `worker_clis` 授权 | 降级模式：主会话按同样的计划**串行**亲自执行，channel 记 `main` |
+| monitor | W：`cli-worker.sh wait [--id <id>] --timeout <分钟>` 阻塞到任一 worker 结束或超时（超时输出带各 worker 的 `idle_sec` 和资源读数；宿主的命令有时长上限时，`--timeout` 设得比它短）；`status --id <id>`（运行中带 `idle_sec`）/ `list` 看状态 | 降级模式下不需要 |
 | message_worker | 不支持 | W 任务 `stop` 后带补充信息重新 `start` |
-| stop_worker | W：`cli-worker.sh stop --id <id>` | — |
+| stop_worker | W：`cli-worker.sh stop --id <id>`（worktree 和分支保留，确认不要了用 `clean --id <id>` 删） | — |
 | worker_usage | W：`cli-worker.sh usage --id <id>`；主会话自身用量通常拿不到 | 填 null，不估算 |
-| schedule_checkin | 不支持 | 等待期间定期 `cli-worker.sh list` |
+| schedule_checkin | 不支持 | 等待期间运行 `cli-worker.sh wait --timeout <巡检间隔分钟>`：有 worker 结束就处理，超时就核对进度与资源后接着等；也可定期 `list` |
 | remote_workers | 不支持 | — |
 | local_machine | 不适用：这些工具在本地运行 | — |
 | concurrency_limit | 只用 `resources.sh` 算出的本地槽位 | — |
@@ -33,14 +33,20 @@
 - W 通道的任务按目标 CLI 的映射选模型：`claude` 见 `hosts/claude-code.md` 第 3 节，`codex` 见 `hosts/codex.md` 第 3 节；model 记成 `<cli>:<模型名>`。
 - 成本系数（`calibration.md` 规则 9）：按实际计费方在 PLAYBOOK 写 `cost_weight`；没写时按 `high` 处理（拿不准时默认只上调思考深度一级，模糊度 ≥1 或风险 2 时上调一整档）。
 
+**本节映射的核实状态**（与 `calibration.md`“各宿主映射”的核实状态表同步改；不做每批探测）：
+- 核实日期：2026-11-25（各工具官方文档，没有实机运行）
+- 待核实项：Cursor 命令行 `agent -p` 的 `--model` 参数（团队管理员可禁用 headless）
+
 ## 4. 安装与调用
 
 - 一键安装：`./install.sh --host auto`（自动检测）或 `--host opencode,cursor`。默认的最小目录布局下，OpenCode 通常从 `~/.agents/skills` 读到，Cursor 从 `~/.claude/skills` 读到；`./install.sh --list` 可以先看计划。
 - 也可用社区通用安装器：`npx skills add lostoy0/hq-orchestrator -a opencode -a cursor`（是否完整复制 `scripts/`、`references/` 待核实；缺了脚本时资源检测和 W 通道不可用）。
 - 调用：在会话里说“用 hq 技能 + 目标”，或按该工具的技能触发方式。
-- 脚本路径：先读 `~/.hq/skill-path`（安装脚本写入的 hq 目录），再按 SKILL.md 第 1 步的 find 路径找。
+- 脚本路径：按 `SKILL.md` 第 1 步“技能根”的顺序找：当前生效的技能根 → `~/.hq/skill-path`（安装脚本写入的 hq 目录）→ 那里的查找命令；脚本在 `<hq>/scripts/`。
 
 ## 5. 已知限制与待核实项
+
+- **空历史派发**（审核用，见 `../review-protocol.md` 第 2 节）：看宿主自己的子代理说明，查不到就按“不能”处理、标“同上下文复核”；W 通道新进程总是空历史。
 
 1. 只装了技能，档位不生效；大目标在降级模式下是串行的，用时会明显长于原生宿主。
 2. OpenCode（v0.4.1）已升级为原生宿主（见 `opencode.md`）。Gemini CLI 从 v0.13.0 起不再支持。

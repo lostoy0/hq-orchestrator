@@ -12,7 +12,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 ## 先读
 
-1. 找 hq 技能目录 `<hq>`：本文件同级的 `../hq/`（里面有 `SKILL.md`）；没有就读 `~/.hq/skill-path`；再没有就用 shell 查找：`find ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills -path '*hq/SKILL.md' 2>/dev/null | head -1`，取其目录。
+1. 找 hq 技能目录 `<hq>`：先用当前生效的技能根（本文件同级的 `../hq/`，里面有 `SKILL.md`）；没有再读 `~/.hq/skill-path`；都没有才用 shell 查找：`find .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills ~/.gemini/config/skills -path '*hq/SKILL.md' 2>/dev/null | head -1`，取其目录。
 2. 读 `<hq>/SKILL.md`（主流程：本次运行按它执行）、`<hq>/references/stages/common.md`（阶段通用规则，尤其第 7 节“联网与来源”）、`<hq>/references/roles/researcher.md`，以及本文件同级的 `template.md`（报告格式）。
 3. 台账头部写 `stage: research`。
 
@@ -46,7 +46,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
   - 当前会话能自助补救的（宿主文档第 6 节的 request_env_change，如云端会话新建只放行竞品域名的专用环境），先用搜索拿到候选竞品的域名、列出最小主机清单，直接发起审批，批准后用同一工具再验证一次；
   - 计划通知里给出选项：1. 专用联网环境（推荐，已发起审批或说明怎么开）；2. 本地会话交接（`<hq>/references/handoff-template.md`，在你电脑上联网调研后推送回同一分支）；3. 你明确同意后加 `--offline`，按模型知识先写一版，报告标明未核实、联网后要重做。
   - 用户没选之前不写报告，也不把搜索摘要当来源。
-- **`--offline`**：元数据 `mode: offline`，正文开头保留模板里的“未联网”说明（写明模型知识的截止时间）；不要求来源，但定价、用户规模这类数字一律写“未核实”；汇报里建议联网后重跑。
+- **`--offline`**：元数据 `mode: offline`，正文开头保留模板里的“未联网”说明（写明模型知识的截止时间）；不要求来源，但定价、用户规模这类数字一律写“未核实”；汇报里建议联网后重跑。`doc-check.py` 对离线报告总会给一条“未核实”警告（`summary.unverified` 为真），这条警告不用改掉：在“调研范围”写明用户同意降级即可，下游引用时按未核实对待。
 
 ## 3. 任务图（hq 主流程第 2 步按这个模板拆）
 

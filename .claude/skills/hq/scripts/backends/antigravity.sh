@@ -66,10 +66,18 @@ agy_fit_effort() {
   done
   echo "${best:-$lowest}"
 }
+# 实际隔离能力（cli-worker 启动前核对）
+be_isolation() {
+  case $SANDBOX in
+    read-only) echo "read-only --mode plan：不改工作区、命令被自动拒绝";;
+    workspace-write) echo "workspace-write --sandbox：能写工作区文件，命令在 OS 沙箱里跑，不能写 .git、不联网";;
+    *) echo "danger-full-access --dangerously-skip-permissions：关闭全部权限检查";;
+  esac
+}
 be_cleanup() {
   local wt=$1 pdir="${HQ_AGY_PROJECTS_DIR:-$HOME/.gemini/config/projects}"
   [ -n "$wt" ] && [ -d "$pdir" ] || return 0
-  python3 - "$wt" "$pdir" <<'PY'
+  python3 -I - "$wt" "$pdir" <<'PY'
 import glob, json, os, pathlib, sys
 wt, pdir = sys.argv[1], sys.argv[2]
 targets = set()
@@ -101,7 +109,7 @@ for f in glob.glob(os.path.join(pdir, "*.json")):
 PY
 }
 be_usage() {
-  python3 - "$1" <<'PY'
+  python3 -I - "$1" <<'PY'
 import sys,json
 def n(x): return x if isinstance(x,(int,float)) and not isinstance(x,bool) else None
 tokens=None; cost=None; source=None

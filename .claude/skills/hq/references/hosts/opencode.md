@@ -45,6 +45,10 @@
 - task 记录：`host` 记 `opencode`，`channel` 记 `A`，`model` 记 agent 文件里的 `provider/model#variant`（没设时记 `inherit:<父会话模型>`）。
 - 首次运行把最终映射写进 PLAYBOOK“选档偏好”（注明宿主 opencode）。
 
+**本节映射的核实状态**（与 `calibration.md`“各宿主映射”的核实状态表同步改；不做每批探测）：
+- 核实日期：2026-11-25（只读官方文档：agent 文件的 `model: provider/model#variant` 写法，没有实机派发）
+- 待核实项：常用模型目录里实际有哪些 variant（第 5 节第 5 项）；按档位的 `hq-t*` 子代理还没实机派发过
+
 ## 4. 安装与调用
 
 - 安装：`./install.sh --host opencode --with-agents --model-map 'T0=<p/m>,T1=<p/m>,T2=<p/m>,T3=<p/m>,T4=<p/m>'`。技能装到 OpenCode 能读到的目录（单独装时为 `~/.config/opencode/skills`；与 claude/codex 一起装时共用 `~/.claude/skills` 或 `~/.agents/skills`），子代理模板装到 `~/.config/opencode/agents/hq-t*.md`（`--scope project` 时为 `<项目>/.opencode/agents/`）。
@@ -54,9 +58,11 @@
   2. 确认各档的 `model` 和 variant 能解析（每档派一个只回复 OK 的小任务）；
   3. 把映射写进 `.hq/PLAYBOOK.md`。
 - 权限：模板没有写 `permissions`，子代理沿用全局权限。全局把 `edit`、`shell` 设为 `ask` 时，后台子代理的审批会打断用户；需要无人值守时在 OpenCode 配置里为 `hq-t*` 单独放行（由用户决定，安装脚本不改配置）。
-- **W 通道**（v0.4.2）：`cli-worker.sh start --cli opencode --model <provider/model> [--effort <variant>] --brief <文件>`，实际运行 `opencode run --model <p/m#variant> --format json --title hq/<id> [--auto|--agent plan]`，简报走 stdin，用量从 `step_finish` 事件逐步相加。需要真正的进程和目录隔离时用它代替子代理（各自在 `.hq/worktrees/<id>` 里运行）。注意 `--auto` 会批准全部未拒绝的权限，比 codex 的 workspace-write 宽。参数依据 V2 源码和帮助，未实机运行。
+- **W 通道**（v0.4.2）：`cli-worker.sh start --cli opencode --model <provider/model> [--effort <variant>] --brief <文件>`，实际运行 `opencode run --model <p/m#variant> --format json --title hq/<id> [--auto|--agent plan]`，简报走 stdin，用量从 `step_finish` 事件逐步相加。需要真正的进程和目录隔离时用它代替子代理（各自在 `.hq/worktrees/<id>` 里运行）。注意 `--auto` 会批准全部未拒绝的权限，`workspace-write`（默认档位）实际是全权限：本项目没有授权记录时 `start` 以退出码 2 拒绝并给出授权命令，用户同意后运行一次 `cli-worker.sh allow-unsandboxed --cli opencode`（按项目保存，见 `../runtimes.md` W 节）；`--sandbox read-only` 不需要授权。参数依据 V2 源码和帮助，未实机运行。
 
 ## 5. 已知限制与待核实项
+
+- **空历史派发**（审核用，见 `../review-protocol.md` 第 2 节）：`subagent` 不带 `sessionID` 时新建子会话，是否带主会话历史待核实；W 通道新进程总是空历史。
 
 1. **只读过文档、没有实机运行**，下列各项都可能与实际版本不符。
 2. 待核实：中止单个运行中子代理的方式（stop_worker）。

@@ -12,7 +12,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 ## 先读
 
-1. 找 hq 技能目录 `<hq>`：本文件同级的 `../hq/`（里面有 `SKILL.md`）；没有就读 `~/.hq/skill-path`；再没有就用 shell 查找：`find ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills -path '*hq/SKILL.md' 2>/dev/null | head -1`，取其目录。
+1. 找 hq 技能目录 `<hq>`：先用当前生效的技能根（本文件同级的 `../hq/`，里面有 `SKILL.md`）；没有再读 `~/.hq/skill-path`；都没有才用 shell 查找：`find .claude/skills .agents/skills .codex/skills .dsh/skills .opencode/skills .cursor/skills ~/.claude/skills ~/.claude/plugins ~/.agents/skills ~/.codex/skills ~/.dsh/skills ~/.config/opencode/skills ~/.cursor/skills ~/.gemini/config/skills -path '*hq/SKILL.md' 2>/dev/null | head -1`，取其目录。
 2. 读 `<hq>/SKILL.md`（主流程：本次运行按它执行）、`<hq>/references/stages/common.md`（阶段通用规则：产物目录、编号、模式、评审、决策）、`<hq>/references/backlog-schema.md`（清单格式）、`<hq>/calibration.md`（打分和档位）。
 3. 台账头部写 `stage: plan`。
 
@@ -38,7 +38,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 | 有架构文档（`/hq-arch` 产出） | 任务的 `owns` 按模块 `M-xx` 和详细设计里的目录结构写；第 11 章“风险与待验证”的每一项排成先行的调研任务；有设计原型时，界面任务的验收标准引用页面 `P-xx` 和流程 `FL-xx` |
 | 没有架构文档，但有代码 | 从代码推断模块（目录、包、服务），在 roadmap 里列出 |
 | 没有架构文档，也没有代码（全新项目） | 第一个版本先排“技术选型和脚手架”任务（`kind: research` 或 `docs`，通常 T4），后面任务的 `owns` 写模块编号；汇报里推荐运行 `/hq-arch` |
-| 已有代码实现了部分需求 | 只规划剩下的；已完成的需求在需求索引里标出，不再排任务 |
+| 已有代码实现了部分需求 | 只规划剩下的；已完成的需求在需求索引里写 `implemented`（去哪里核对的证据：代码位置、测试名、提交或版本号，只写“已实现”不算），不再排任务 |
 
 ## 2. 任务图（hq 主流程第 2 步按这个模板拆）
 
@@ -46,7 +46,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 |---|---|---|---|---|
 | p1 侦察 | 只读：读上游产物和代码，产出需求索引（编号、标题、优先级、出处、是否已实现）、模块清单（现有的和计划的）、技术约束、项目的测试和构建命令 | research | T2（大项目或多份上游时 T3） | - |
 | p2 起草 | 按第 3 节写 `plan/roadmap.md` 和 `plan/backlog.json` | docs | T3（需求超过约 30 条或全新架构时 T4） | p1 |
-| p3 检查 | 主会话运行 `python3 <hq>/scripts/backlog-check.py <backlog.json> --prd <需求文档>`，有错误就交回起草任务修改，直到没有错误 | - | - | p2 |
+| p3 检查 | 主会话运行 `python3 <hq>/scripts/backlog-check.py <backlog.json> --prd <需求文档>`，再运行 `python3 <hq>/scripts/stage-status.py --docs <docs_root> --trace`（追溯表：每条需求的页面与流程、模块、任务及状态）；有错误就交回起草任务修改，直到都没有错误 | - | - | p2 |
 | p4 评审 | 评审团并行，按 `common.md` 第 5 节 | review | 按角色卡 | p3 |
 | p5 修改 | 按分诊结果修改，再跑一次 p3 | docs | 同 p2 | p4 |
 | p6 复核 | 第 2 轮评审，只在第 1 轮有 blocker 或 major 时做 | review | 同 p4 | p5 |
@@ -86,7 +86,7 @@ roadmap.md 和 backlog.json 不一致时以 backlog.json 为准；改动清单�
 ## 4. 完成标准（自检和评审都按这个清单）
 
 1. `backlog-check.py` 没有错误；每条警告都已改掉，或在 `notes` / `tier_note` 里写明理由。
-2. 每个 P0 需求在它所在的版本里有任务覆盖；P1 有覆盖，或写明推迟理由。
+2. 每个 P0 需求在它所在的版本里有任务覆盖；P1 有覆盖，或写明推迟理由。`stage-status.py --trace` 没有错误（有设计、架构文档时，每个 P0 还有页面或流程和模块；任务引用的编号需求文档里都有）；没有任务提到的页面和模块已排任务或写明理由；追溯表“未完全核对”的部分写进“假设与待确认”。
 3. 每个版本能单独发布，`exit_criteria` 可检验，并包含端到端冒烟。
 4. 每个任务约 15–120 分钟、难度单一、`owns` 明确、`acceptance` 可检验、`verify_level` 和风险相符。
 5. 前置任务（脚手架、数据模型、共享接口、CI）排在依赖它们的任务之前；不确定的高风险部分有调研任务，并且排得早。
@@ -104,7 +104,7 @@ roadmap.md 和 backlog.json 不一致时以 backlog.json 为准；改动清单�
   - 版本总览表（同 roadmap 第 2 项）和关键路径；
   - 评审轮次、各级问题数、未解决项；
   - 假设与待确认，每条附推荐选项；
-  - 下一步：`/hq --backlog <backlog.json 路径> R1`（或直接说“执行 R1”）开始执行第一个版本；缺需求文档或架构文档时，同时建议运行对应的阶段命令。
+  - 下一步：运行 `python3 <hq>/scripts/stage-status.py --docs <docs_root> --format json`，用它的 `next_command`（清单里第一个还有任务的版本，例如 `/hq --backlog <backlog.json 路径> <首版编号>`；或直接说“执行 <首版编号>”）开始执行第一个版本；缺需求文档或架构文档时，同时建议运行对应的阶段命令。
 
 ## 6. 导入已有计划
 
@@ -112,7 +112,7 @@ roadmap.md 和 backlog.json 不一致时以 backlog.json 为准；改动清单�
 
 - **转换**（一个 T2–T3 子任务；计划很大时按版本或模块分几个任务并行，各写一段，最后合并）：
   - 编号、标题、依赖、负责的文件（`owns`）、验收标准、预计用时照原计划搬，**编号保留原样**（如 `DF-V1-BASE01`），需求编号用需求文档的原编号。
-  - 原计划没有的字段按本技能第 3 节补：版本（原计划只有一个里程碑时就是一个版本）、`verify_level`、5 维打分 `score`。
+  - 原计划没有的字段按本技能第 3 节补：版本（原计划只有一个里程碑时就是一个版本）、`verify_level`（`code`、`high` 级还要有 `verify_cmd`）、5 维打分 `score`。
   - 顶层写 `imported_from`（原计划路径）。原计划的任务粒度照搬，不为了满足 15–120 分钟的规则而拆合（会破坏编号和依赖），`/hq` 派发时再按第 2 步打包或拆分。
   - 原计划有自己的难度分级时，写进 `tier_note`（如“原难度 D4”），作为打分的对照；两者明显不一致时以 5 维打分为准，在 `tier_note` 里写一句原因。
   - 原计划里的“假设与未决问题”搬进 `roadmap.md` 不需要写：原计划文件本身就是给人看的版本计划。

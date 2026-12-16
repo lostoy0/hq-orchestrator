@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 // Walk a clickable prototype with Playwright.
 //
-// hq format (manifest.js present): open every page in every declared state, screenshot it, record console
-// errors, and run every flow in manifest.js step by step.
+// hq format (manifest.js present): open every page in every declared state (its block must show something:
+// text or a visible element), screenshot it, record console errors, and run every flow in manifest.js step by
+// step. A flow with an account starts signed in as that account once; signing out during the flow sticks.
+// A flow that only opens pages (no click/fill/select, or no expect/see after the last one) is reported as
+// kind "smoke"; the others as "interaction".
 //   node prototype-walk.mjs <prototype dir> [--out <dir>] [--format md|json] [--scale 1|2]
 //
 // Foreign format (no manifest.js, or --foreign): an adopted folder of plain .html files. Serve it, open each
@@ -143,16 +146,21 @@ const results = { pages: [], flows: [], screenshots: 0 };
 
 const browser = await pw.chromium.launch();
 async function newContext(account) {
-  const ctx = await browser.newContext({ viewport, deviceScaleFactor: scale, isMobile: mobile, hasTouch: mobile });
-  await ctx.addInitScript(({ key, acc }) => {
-    try {
-      localStorage.setItem(key + "toolbar", JSON.stringify("off"));
-      if (acc && !localStorage.getItem(key + "session")) {
-        localStorage.setItem(key + "session", JSON.stringify({ id: acc.id, email: acc.email, name: acc.name || acc.email, role: acc.role || "user", first: !!acc.first }));
-      }
-    } catch { /* ignore */ }
-  }, { key, acc: account || null });
+  // The account is signed in once, before the first page loads (storageState). Writing the session from an init
+  // script would run on every navigation and sign the account back in right after the flow signs it out.
+  const storage = account ? [{ name: key + "session", value: JSON.stringify({ id: account.id, email: account.email,
+    name: account.name || account.email, role: account.role || "user", first: !!account.first }) }] : [];
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: scale, isMobile: mobile, hasTouch: mobile,
+    storageState: { cookies: [], origins: [{ origin: base.replace(/\/$/, ""), localStorage: storage }] } });
+  await ctx.addInitScript(({ key }) => {
+    try { localStorage.setItem(key + "toolbar", JSON.stringify("off")); } catch { /* ignore */ }
+  }, { key });
   return ctx;
+}
+const OPERATIONS = ["click", "fill", "select"];
+function flowKind(steps) {
+  const last = steps.map((s) => OPERATIONS.some((k) => s && k in s)).lastIndexOf(true);
+  return last >= 0 && steps.slice(last + 1).some((s) => s && (s.expect || s.see)) ? "interaction" : "smoke";
 }
 function watch(page, sink) {
   page.on("console", (m) => { if (m.type() === "error") sink.push("console: " + m.text()); });
@@ -172,10 +180,14 @@ for (const p of man.pages) {
       await page.goto(base + p.file + "?state=" + state, { waitUntil: "load", timeout: 10000 });
       await page.waitForTimeout(state === "default" ? 900 : 300); // let mock API calls settle
       const shown = await page.evaluate((s) => {
-        const nodes = [...document.querySelectorAll("[data-hq-state]")].filter((n) => n.getAttribute("data-hq-state").split(/\s+/).includes(s));
-        return nodes.some((n) => !n.hidden && n.getClientRects().length > 0);
+        const nodes = [...document.querySelectorAll("[data-hq-state]")].filter((n) => n.getAttribute("data-hq-state").split(/\s+/).includes(s))
+          .filter((n) => !n.hidden && n.getClientRects().length > 0);
+        if (!nodes.length) return "hidden";
+        const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+        return nodes.some((n) => (n.innerText || "").trim() || [...n.querySelectorAll("*")].some(visible)) ? "ok" : "empty";
       }, state);
-      if (!shown) { ok = false; errors.push(`状态 ${state} 的区块没有显示出来`); }
+      if (shown === "hidden") { ok = false; errors.push(`状态 ${state} 的区块没有显示出来`); }
+      if (shown === "empty") { ok = false; errors.push(`状态 ${state} 的区块是空的（显示出来了，但没有文字也没有可见元素）`); }
       const at = await page.getAttribute("body", "data-hq-page");
       if (at !== p.id) { ok = false; errors.push(`打开后停在 ${at}，不是 ${p.id}（被跳转了？）`); }
       if (out) { await page.screenshot({ path: join(out, `${p.id}-${state}.png`), fullPage: true }); results.screenshots++; }
@@ -213,7 +225,7 @@ for (const f of man.flows || []) {
     }
   }
   if (out && failedAt === null) { await page.screenshot({ path: join(out, `${f.id}-end.png`), fullPage: true }); results.screenshots++; }
-  results.flows.push({ flow: f.id, title: f.title, ok: failedAt === null && errors.length === 0, failed_step: failedAt, errors });
+  results.flows.push({ flow: f.id, title: f.title, kind: flowKind(steps), ok: failedAt === null && errors.length === 0, failed_step: failedAt, errors });
   await ctx.close();
 }
 
@@ -227,7 +239,7 @@ if (format === "json") {
   console.log(`# 原型走查：${root}\n`);
   console.log(`页面状态 ${results.pages.length} 个（失败 ${results.pages.filter((r) => !r.ok).length}），流程 ${results.flows.length} 条（失败 ${results.flows.filter((r) => !r.ok).length}），截图 ${results.screenshots} 张${out ? "，在 " + out : ""}\n`);
   for (const r of results.pages.filter((r) => !r.ok)) console.log(`- ✗ ${r.page} ${r.state}：${r.errors.join("；")}`);
-  for (const r of results.flows) console.log(`- ${r.ok ? "✓" : "✗"} ${r.flow} ${r.title}${r.ok ? "" : "：" + r.errors.join("；")}`);
+  for (const r of results.flows) console.log(`- ${r.ok ? "✓" : "✗"} ${r.flow} ${r.title}${r.kind === "smoke" ? "（只打开页面的冒烟流程）" : ""}${r.ok ? "" : "：" + r.errors.join("；")}`);
 }
 process.exit(bad ? 1 : 0);
 

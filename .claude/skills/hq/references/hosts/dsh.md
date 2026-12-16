@@ -38,6 +38,10 @@ DeepSeek 只有 pro 和 flash 两档，五档合成两档，靠思考深度区�
 - 思考深度：0.2.2-rc.5 随包文档写 DeepSeek 适配器只有 `off`/`low`/`high`/`max`，**没有 `medium`**（第 5 节第 5 项）。所以 T1、T2 用 `high`（宁可一次做对；T1 也用 `high` 是用户的决定，2026-12-04）。T3、T4 用 `max`：这是用户的决定（2026-12-04），按 `SKILL.md` 红线第 7 条的例外照表使用。T3 与 T4 的模型和深度因此相同，**在 dsh 上从 T3“升一档”不会更强**：按 `calibration.md` 规则 5 的“升档无效”处理，不新开同配置会话重试。以 `list_subagent_models` 为准：不支持 `max` 时 T3、T4 用 `high`，不支持 `high` 时用支持的最高一级。W 通道的 dsh 后端遇到 `medium` 按 `high` 跑；T3、T4 派 W 时传 `--effort max`。
 - task 记录：`host` 记 `dsh`，`channel` 记 `A`，`model` 记 `list_subagent_models` 返回的 `<provider>/<model>`。
 
+**本节映射的核实状态**（与 `calibration.md`“各宿主映射”的核实状态表同步改；不做每批探测）：
+- 核实日期：2026-12-04（0.2.2-rc.5 随包文档：思考深度只有 off/low/high/max；T1–T4 的深度是用户当天的决定）
+- 待核实项：flash / pro 对应的 provider/model 名只是示意，以 `list_subagent_models` 返回为准
+
 ## 4. 安装与调用
 
 - 安装：`./install.sh --host dsh`（个人范围装到 `${DSH_HOME:-~/.dsh}/skills`；`--scope project` 装到 `<项目>/.dsh/skills`）。已用 `--host codex` 装到 `~/.agents/skills` 的，dsh 也能读到，不必重复安装。
@@ -54,6 +58,8 @@ DeepSeek 只有 pro 和 flash 两档，五档合成两档，靠思考深度区�
   - 每次运行在 `${DSH_HOME:-~/.dsh}/sessions/` 留一份会话日志；首次使用会在 `${DSH_HOME:-~/.dsh}/profiles/` 下建 `headless` profile。
 
 ## 5. 已知限制与待核实项
+
+- **空历史派发**（审核用，见 `../review-protocol.md` 第 2 节）：`subagent` 是否继承主会话历史待核实；W 通道新进程总是空历史，核实前独立审核走 W 或标“同上下文复核”。
 
 1. **只读过文档、没有实机运行**（提交 4b399c3），以下各项都可能与实际版本不符。
 2. 待核实：桌面端子代理模型路由设置在界面的哪个位置。

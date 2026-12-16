@@ -14,8 +14,15 @@ be_argv() {
   argv+=("$(cat "$BRIEF")")
   STDIN_SRC=null
 }
+# 实际隔离能力（cli-worker 启动前核对）：cursor 没有只限工作区的档位，workspace-write 实际等同全权限
+be_isolation() {
+  case $SANDBOX in
+    read-only) echo "read-only 不加 --force：只提出修改、不落盘（CLI 行为，不是 OS 沙箱；未实机运行）";;
+    *) echo "danger-full-access cursor 没有只限工作区的沙箱：--force 允许未被规则拒绝的全部命令，能读写工作区以外的文件、执行任意命令并联网";;
+  esac
+}
 be_usage() {
-  python3 - "$1" <<'PY'
+  python3 -I - "$1" <<'PY'
 import sys,json
 def n(x): return x if isinstance(x,(int,float)) and not isinstance(x,bool) else None
 def g(d,*ks):
