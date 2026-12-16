@@ -336,5 +336,48 @@ class SameCommitTest(GateBase):
         self.assertIn("重新", d["hint"])
 
 
+class CloudBranchTest(GateBase):
+    """E4（第 3 波）补的反例：B 通道（云端会话推到远程的分支）走同一个门禁。本地只 fetch、不检出，
+    门禁按“派发基线..远程分支”审已提交的越界改动；本地工作区不属于这个任务，不报未提交、未跟踪；
+    远程分支审过之后又被推了一次，same 判为不是同一个提交。"""
+
+    def setUp(self):
+        super().setUp()
+        self.remote = os.path.join(self.tmp, "remote.git")
+        subprocess.run(["git", "init", "-q", "--bare", self.remote], check=True)
+        self.git("remote", "add", "origin", self.remote)
+        self.git("push", "-q", "origin", "main")
+        self.cloud = os.path.join(self.tmp, "cloud")
+        subprocess.run(["git", "clone", "-q", self.remote, self.cloud], check=True, capture_output=True)
+        self.git("switch", "-q", "-c", "feat", repo=self.cloud)
+
+    def cloud_push(self, rel, text):
+        self.write(rel, text, repo=self.cloud)
+        self.git("add", "-A", repo=self.cloud)
+        self.git("commit", "-qm", "cloud work", repo=self.cloud)
+        self.git("push", "-q", "origin", "feat", repo=self.cloud)
+        self.git("fetch", "-q", "origin")
+        return self.git("rev-parse", "origin/feat")
+
+    def test_remote_branch_out_of_scope_change_is_caught(self):
+        self.write("src/app/a.py", "def a():\n    return 2\n", repo=self.cloud)
+        sha = self.cloud_push("src/lib/util.py", "x = 1\n")
+        d = self.check("--candidate", "origin/feat", "--owns", "src/app/**", "--channel", "B", rc=1)
+        self.assertFalse(d["ok"])
+        self.assertEqual((d["channel"], d["candidate"]), ("B", sha))
+        self.assertEqual(d["violations"], [{"file": "src/lib/util.py", "reason": "outside_scope", "state": "committed"}])
+        self.assertEqual(sorted(d["changes"]["modified"]), ["src/app/a.py", "src/lib/util.py"])
+        self.assertFalse([v for v in d["violations"] if v["state"] != "committed"])   # 本地工作区不算这个任务的
+
+    def test_remote_branch_pushed_again_is_not_the_reviewed_commit(self):
+        sha = self.cloud_push("src/app/a.py", "def a():\n    return 2\n")
+        d = self.check("--candidate", "origin/feat", "--owns", "src/app/**", "--channel", "B")
+        self.assertTrue(d["ok"])
+        self.assertTrue(self.gate("same", "--repo", self.repo, "--ref", "origin/feat", "--sha", sha)["ok"])
+        self.cloud_push("src/app/a.py", "def a():\n    return 3\n")
+        d = self.gate("same", "--repo", self.repo, "--ref", "origin/feat", "--sha", sha, rc=1)
+        self.assertFalse(d["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

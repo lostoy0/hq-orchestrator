@@ -45,6 +45,10 @@
 - task 记录：`host` 记 `opencode`，`channel` 记 `A`，`model` 记 agent 文件里的 `provider/model#variant`（没设时记 `inherit:<父会话模型>`）。
 - 首次运行把最终映射写进 PLAYBOOK“选档偏好”（注明宿主 opencode）。
 
+**本节映射的核实状态**（与 `calibration.md`“各宿主映射”的核实状态表同步改；不做每批探测）：
+- 核实日期：2026-11-25（只读官方文档：agent 文件的 `model: provider/model#variant` 写法，没有实机派发）
+- 待核实项：常用模型目录里实际有哪些 variant（第 5 节第 5 项）；按档位的 `hq-t*` 子代理还没实机派发过
+
 ## 4. 安装与调用
 
 - 安装：`./install.sh --host opencode --with-agents --model-map 'T0=<p/m>,T1=<p/m>,T2=<p/m>,T3=<p/m>,T4=<p/m>'`。技能装到 OpenCode 能读到的目录（单独装时为 `~/.config/opencode/skills`；与 claude/codex 一起装时共用 `~/.claude/skills` 或 `~/.agents/skills`），子代理模板装到 `~/.config/opencode/agents/hq-t*.md`（`--scope project` 时为 `<项目>/.opencode/agents/`）。

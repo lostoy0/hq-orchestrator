@@ -151,7 +151,10 @@ class ChangelogCheck(Base):
         f = os.path.join(ROOT, "CHANGELOG.md")
         self.data(two_versions())
         res = self.run_m("--check-changelog", f)
-        self.assertTrue(all(r["verdict"] in ("达到", "未达到", "样本不足") for r in res))
+        # E1 (wave 3): entries that name a 验证方式 are listed with the conclusions of their method too
+        self.assertTrue(all(r["verdict"] in ("达到", "未达到", "样本不足", "可结案", "观察中", "未观测、暂缓", "人工判定",
+                                             "待人工核对") for r in res))
+        self.assertTrue(all(r["method"] in (None, "回归", "指标", "观察") for r in res))
 
 
 class Flags(Base):

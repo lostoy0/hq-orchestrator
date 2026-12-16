@@ -99,6 +99,10 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 - `gemini-pro-orchestrator*` 不支持 `--effort`（后端自动跳过并记入 notes）；若本机启用了含 Perl 负向前瞻正则（如 `(?!`）的第三方 MCP 工具（实测如某些 Cloudflare MCP 工具），`gemini-4-neon-*` 构筑工具箱时可能报 Go 正则校验失败（退出码 3），此时改用 `hydrogen`/`carbon`/`claude-*`。
 - `max` 只在用户明确要求时使用（`SKILL.md` 铁律第 7 条）。
 
+**本节映射的核实状态**（与 `calibration.md`“各宿主映射”的核实状态表同步改；不做每批探测）：
+- 核实日期：2026-12-09（A 通道枚举值对应的底层模型，桌面端 `transcript.jsonl` 实测）；2026-12-12（W 列各模型族的思考深度，agy 1.5.30）
+- 待核实项：基础账号在 `agy models` 里能列出哪些模型（W 列以本机为准）
+
 ---
 
 ## 4. 安装与调用

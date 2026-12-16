@@ -860,7 +860,7 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 ### 进化闭环：记录 → 复盘 → 改插件
 
 1. **记录**：派发时用 `record.py register` 整批登记任务，收尾时 `record.py finish` / `close` 往 `.hq/runs/<run_id>.jsonl` 写完整记录：主会话只填判断类字段，用时、尝试次数、越界、审核轮数、交付状态和时间戳由脚本从 worker 状态、git、门禁和审核记录补（格式见 `metrics-schema.md`，记录 `host`；本地运行时另存一份到 `~/.claude/hq/runs/`，Codex 宿主也用这个目录）。成本以 `cost_usd` 为主，`tokens` 不含缓存读取。
-2. **复盘**：累计约 5 次运行或 20 个任务时，主会话会提示你运行 `/hq-retro`。它用 `metrics.py` 出指标报告，先按 `CHANGELOG.md` 的验收指标核对上次改动，再交给独立子代理出有证据的建议（至少 3 个任务或 2 次运行出现才算）。只与本项目有关的经验直接写进 `.hq/PLAYBOOK.md`。上次改动是否达标，优先用 CHANGELOG 里的“验收判定”表达式由 `metrics.py --check-changelog` 按插件版本切分数据机器判定（带质量护栏）；报告还按版本、验证级别、规则标记（`flags`）和常驻推荐采纳率分组。
+2. **复盘**：累计约 5 次运行或 20 个任务时，主会话会提示你运行 `/hq-retro`。它用 `metrics.py` 出指标报告，先按 `CHANGELOG.md` 的验收指标核对上次改动，再交给独立子代理出有证据的建议（至少 3 个任务或 2 次运行出现才算）。只与本项目有关的经验直接写进 `.hq/PLAYBOOK.md`。上次改动是否达标，优先用 CHANGELOG 里的“验收判定”表达式由 `metrics.py --check-changelog` 按插件版本切分数据机器判定（带质量护栏），整项结论按条目的“验证方式”（回归合入即结案、指标等数据、观察到期未观测就暂缓）给出；复盘先读上一次报告（含被否决的建议），回传提示词只带状态有变化的条目和未决证据；报告还按版本、验证级别、规则标记（`flags`）和常驻推荐采纳率分组。
 3. **改插件**：涉及插件本身的建议由你把关。报告最后附一段提示词，你复制到 hq-orchestrator 仓库的会话里执行，它会改文件、跑和 CI 相同的测试、在 `CHANGELOG.md` 的“未发布”段记一条“待验证”，不改版本号（发版时由维护者用 `scripts/bump-version.sh` 一次改齐）。下一次复盘再验证它，没达标就撤回。
 
 ### 常用命令

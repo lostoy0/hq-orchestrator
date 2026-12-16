@@ -35,6 +35,10 @@
 
 `max` 只在用户明确要求时使用。W 通道跑 `claude -p` 时用同样映射（sandbox 默认 workspace-write → `--permission-mode acceptEdits`；`danger-full-access` 必须另加 `--allow-dangerous`）；跑 `codex exec` 时见 `codex.md`，model 记为 `codex:<模型名>`。
 
+**本节映射的核实状态**（与 `calibration.md`“各宿主映射”的核实状态表同步改；不做每批探测）：
+- 核实日期：2026-11-25（本插件在 Claude Code 云端会话中的实际使用：haiku / sonnet / opus 别名和 effort 取值）
+- 待核实项：T3/T4 是否改用比 opus 更强的型号（可用性和成本收益未核实；裁决 7：本轮不换，换不换由主人定）；接 DeepSeek 后端时 `CLAUDE_CODE_EFFORT_LEVEL=max` 是否覆盖本表的思考深度（见 `deepseek.md`）
+
 ## 4 安装与调用
 
 - **插件**：在 Claude Code 里添加本仓库为插件市场后安装（`/plugin marketplace add lostoy0/hq-orchestrator`，再 `/plugin install`），技能位于插件目录的 `skills/hq/`。

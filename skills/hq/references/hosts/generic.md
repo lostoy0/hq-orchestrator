@@ -33,6 +33,10 @@
 - W 通道的任务按目标 CLI 的映射选模型：`claude` 见 `hosts/claude-code.md` 第 3 节，`codex` 见 `hosts/codex.md` 第 3 节；model 记成 `<cli>:<模型名>`。
 - 成本系数（`calibration.md` 规则 9）：按实际计费方在 PLAYBOOK 写 `cost_weight`；没写时按 `high` 处理（拿不准时默认只上调思考深度一级，模糊度 ≥1 或风险 2 时上调一整档）。
 
+**本节映射的核实状态**（与 `calibration.md`“各宿主映射”的核实状态表同步改；不做每批探测）：
+- 核实日期：2026-11-25（各工具官方文档，没有实机运行）
+- 待核实项：Cursor 命令行 `agent -p` 的 `--model` 参数（团队管理员可禁用 headless）
+
 ## 4. 安装与调用
 
 - 一键安装：`./install.sh --host auto`（自动检测）或 `--host opencode,cursor`。默认的最小目录布局下，OpenCode 通常从 `~/.agents/skills` 读到，Cursor 从 `~/.claude/skills` 读到；`./install.sh --list` 可以先看计划。

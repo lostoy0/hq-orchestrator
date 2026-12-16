@@ -22,7 +22,7 @@
   for t in tests/test_*.sh; do bash "$t" || echo "FAILED: $t"; done
   python3 -m unittest discover tests
   ```
-- 改了行为（技能、脚本、校准表），在 `CHANGELOG.md` 加一条，按文件顶部的格式写：改动、原因/假设、验收指标、验收判定（能用 `metrics.py --check-changelog` 判定的表达式，写不出就写“不适用”和原因）、状态、复盘报告。新改动状态一律先写“待验证”。
+- 改了行为（技能、脚本、校准表），在 `CHANGELOG.md` 加一条，按文件顶部的格式写：改动、原因/假设、验收指标、验收判定（能用 `metrics.py --check-changelog` 判定的表达式，写不出就写“不适用”和原因）、验证方式（回归 / 指标 / 观察，观察类写到期）、状态、复盘报告。新改动状态一律先写“待验证”；回归类合入即结案，由下次复盘回写“已验证”。
 - 改了 `adapters/tiers.tsv`，用 `adapters/render.sh` 重新生成各宿主的 `hq-t0…t4` 模板，不要手改生成物。
 - 中英文 README 要同步改（`README.md` 为英文、GitHub 默认显示，`README.zh-CN.md` 为简体中文）。
 - 版本号只在发版时改，普通 PR 不用动。发版运行 `scripts/bump-version.sh <X.Y.Z>`：一次改齐 `install.sh` 的 `HQ_VERSION`、`.claude-plugin/plugin.json`、`.claude-plugin/marketplace.json`、两份 README 里的版本号，把 `CHANGELOG.md` 的“未发布”标题改成版本号，并刷新项目内副本 `.claude/skills/`；`scripts/bump-version.sh --check` 核对各处一致（`tests/test_release.sh` 会跑）。
@@ -54,7 +54,7 @@ If you don't agree, please don't open a PR. Open an issue first if you have ques
   for t in tests/test_*.sh; do bash "$t" || echo "FAILED: $t"; done
   python3 -m unittest discover tests
   ```
-- If you change behavior (skills, scripts, the calibration table), add a `CHANGELOG.md` entry in the format at the top of that file: change, reason/hypothesis, acceptance metric, machine-checkable acceptance criteria ("验收判定", an expression `metrics.py --check-changelog` can evaluate, or "不适用" with a reason), status, retro report. New changes start as "待验证" (unverified).
+- If you change behavior (skills, scripts, the calibration table), add a `CHANGELOG.md` entry in the format at the top of that file: change, reason/hypothesis, acceptance metric, machine-checkable acceptance criteria ("验收判定", an expression `metrics.py --check-changelog` can evaluate, or "不适用" with a reason), how it is verified ("验证方式": 回归 = regression tests cover every condition and passed, 指标 = waits for run data, 观察 = observation only, with a due point), status, retro report. New changes start as "待验证" (unverified); a 回归 entry is closed on merge and the next retro writes back "已验证".
 - If you change `adapters/tiers.tsv`, regenerate the `hq-t0…t4` templates with `adapters/render.sh`; don't hand-edit generated files.
 - Keep `README.md` (English, shown by default on GitHub) and `README.zh-CN.md` (Simplified Chinese) in sync.
 - Version numbers change only at release time; ordinary PRs leave them alone. To release, run `scripts/bump-version.sh <X.Y.Z>`: it updates `HQ_VERSION` in `install.sh`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` and the version strings in both READMEs in one go, turns the "未发布" (unreleased) heading in `CHANGELOG.md` into the version heading, and refreshes the in-repo copy under `.claude/skills/`; `scripts/bump-version.sh --check` verifies they all match (run by `tests/test_release.sh`).

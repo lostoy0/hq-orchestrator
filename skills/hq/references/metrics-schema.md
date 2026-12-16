@@ -117,7 +117,7 @@
 | reserved_slots / max_overhead_ratio | 整数 / 数字（可选） | 片数建议用：为再拆、公共文件修复等预留的并发槽数（没有时 0），子会话固定开销占一片时长的上限（没有时 0.3；可以是 0）。与 `scale.py shards` 的同名参数一致 |
 | assist_disabled | `[{profile,reason}]`（可选，v0.5.1 起） | 本次被停用（熔断）的辅助执行者及原因（`unavailable:<原因>` / `consecutive_failures` / `max_failures` / `same_as_host`）；没有就省略 |
 | capability_gaps | `[{kind, task_id, remedy, resolved_by, degraded, user_accepted}]`（可选，v0.12.0 起；格式版本仍是 v1） | 能力缺口：会话缺联网、缺密钥、要用户电脑、要购买等，每个缺口一项；没有缺口可省略或写 `[]`（写 `[]` 表示“本次检查过、没有缺口”）。主会话发现缺口、告知用户并给出补救方案时登记，解决或降级交付后回填 `resolved_by`/`degraded`/`user_accepted`。<br>`kind`：`network`（含“能搜不能打开原文”）/`credential`（缺密钥）/`local`（需要用户电脑上的东西：本地文件、已登录浏览器、真机、GUI）/`purchase`（需要账号或付费）/`tool`（工具或依赖缺失）/`permission`（操作被权限检查拒绝）/`host`（宿主能力缺失：无子代理、无联网工具）；其他值归 `other`。<br>`task_id`：受影响的任务 id，可为 null（影响整批）。<br>`remedy`：实际采用（或推荐、尚未执行）的补救：`env_change`（改环境设置）/`credential`（提供密钥）/`attach_local`（连接用户电脑）/`handoff_local`（交接给本地会话）/`purchase`/`install`/`permission_change`/`degrade`（降级）/`none`；其他值归 `other`。<br>`resolved_by`：`self`（当前会话自助发起的审批被批准）/`user`（用户自己操作：改设置、购买、提供密钥）/`local_session`（交接给本地会话完成）/`degraded`（降级交付）/`unresolved`（没解决）；其他值归 `other`，缺失按 `unresolved`。<br>`degraded`：布尔，有没有按降级方式交付产物（如只靠搜索摘要、`--offline`、跳过某项检查）。<br>`user_accepted`：布尔，降级是否经用户明确同意。`degraded` 为 true 且 `user_accepted` 不为 true，就是“未经同意的降级交付”（违反能力缺口协议）。不要把原始报错、密钥、路径等自由文本写进这个字段，它会进汇总和导出 |
-| stage / stage_mode / review_rounds / review_findings / open_assumptions（可选，v0.6.0 起） | 见 `stages/common.md` 第 8 节 | 阶段技能（如 `/hq-plan`）的运行：阶段名、模式、评审轮数、各级意见数、交给用户的待确认条数。`metrics.py` 目前不汇总 |
+| stage / stage_mode / review_rounds / review_findings / open_assumptions（可选，v0.6.0 起） | 见 `stages/common.md` 第 8 节 | 阶段技能（如 `/hq-plan`）的运行：阶段名、模式、评审轮数、各级意见数、交给用户的待确认条数。`metrics.py` 报告 6g 节按蓝图编号（`<蓝图 run_id>-<阶段>` 归到 `stage: blueprint` 的 run）汇总这些字段和各自的缺失率，JSON 在 `stages`；阶段 run 不足 3 条时只列观察，缺失超过一半的字段出“数据不足”信号 |
 
 示例：
 
@@ -252,6 +252,12 @@
   - **记录异常**：参与计算的 run（按 since/before 切分后）里有记录异常的（缺记录、多记录、有隔离行）。`note` 列出是哪些 run、各缺或多几条，判定结果另有 `record_issues`（run 列表）。所以“声明 6 条实有 4 条”和“声明 10 条实有 16 条”都不会让 `overview.missing_task_records <= 0` 判“达到”；要问多记，直接写 `overview.extra_task_records <= 0`。
 - **质量护栏**：对条目里每组不同的 since/before 分别算：since 之前的 run 与 [since, before) 的 run 各有 ≥ 5 个**已审**任务（2026-12-15 起分母同返工率，只算已审任务）、且改动后返工率比之前高出**超过** 5 个百分点时触发。按整数比较，恰好高 5 个百分点（如 7/20 → 8/20）不触发。触发后再做单侧 Fisher 精确检验：p < 0.1 时整条判为“未达到”（不能拿质量换别的指标，JSON `quality_guard`）；p ≥ 0.1（如 0/5 → 1/5，p = 0.5）只说明上升可能是偶然，整条不判“达到”、改为“样本不足”，写进 `quality_watch`。两者的文字都带前后已审数和总数（如“返工率 20% → 100%（已审 10/10 → 5/20，单侧 Fisher p=0.01）”）。依据：5 对 5 的样本上一次返工就判“未达到”，分母还含未审核任务（A-03、AG-08）。`review_rounds` ≥ 2 只在前后两边都记录了 `review_rounds` 时才计入护栏的返工率，否则只按 `review_outcome` 比，免得“之前没记轮数”看起来比之后好。缺文件时报错退出。
 - `quality.overall.review_rounds_coverage` 的样本 n 是 `reviewed_n`（已审任务数）。
+- **验证方式**（2026-12 起，E1）：条目的 `- **验证方式**：` 行写 `回归`、`指标` 或 `观察`（格式见 CHANGELOG 开头的“格式说明”）。写了验证方式的待验证条目即使没有表达式也会列出（JSON 多出 `method`、`note`、`due`、`status`、`proposed_status`、`status_changed`；没有表达式时 `machine_verdict` 是 null）。整项结论（`verdict`）按验证方式定，机器判定“未达到”一律不变软：
+  - `回归`：验证方式里写了回归测试（`tests/…`）和实跑通过的结果，且没有表达式、没有人工条件、验收指标里没有要等数据或观察的条件（“之后的复盘”“不再出现”“有样本后”之类）→ **可结案**（合入即结案，建议状态“已验证”）；任一不满足 → “待人工核对”（有表达式时按表达式的结论），`note` 写明缺什么。
+  - `指标`：有表达式时同上面的机器判定和人工条件规则；没有表达式 → **人工判定**（用 `--since-version` / `--before-version` 出改动前后的报告对比）。
+  - `观察`：验证方式里写 `到期 <YYYY-MM-DD 或版本>`。没到期 → **观察中**；日期已过、或 CHANGELOG 里已发布的最新版本不低于到期版本 → **未观测、暂缓**（建议状态“待验证（未观测、暂缓）”，不算已验证）；没写到期 → 观察中，`note` 提醒补上。机器判定“达到”也不会让观察类变成“已验证”：没出事不等于验证过（裁决 5）。
+  - 不认识的写法 → 待人工核对。没写验证方式、也没有表达式的旧条目不列出，md 表后只写条数，不由脚本重新分类。
+  - **建议状态**（`proposed_status`）：可结案、达到 → 已验证；未达到 → 已撤回（先撤回改动）；未观测、暂缓 → 待验证（未观测、暂缓）；其余保持当前状态。`status_changed` 表示建议状态和当前状态不同，`/hq-retro` 只把这些条目写进回传提示词的“状态回写”。md 表在原来六列后加“验证方式”“建议状态”两列（不变的写“（不变）”）。
 
 ## 记录检查（`metrics.py <目录> --check-run <run_id>`，v0.24.6 起）
 

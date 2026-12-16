@@ -147,7 +147,7 @@ updated: 2026-11-26
 | review_findings | `{blocker, major, minor, accepted, rejected, deferred, unresolved}` 各几条 |
 | open_assumptions | 交给用户的“假设与待确认”条数 |
 
-`metrics.py` 目前忽略这些字段；样本够了以后再加汇总（见 `docs/design-stages.md` 第 8 节）。
+`metrics.py` 报告 6g 节按蓝图编号汇总这些字段（各阶段 run 的 `run_id` 写成 `<蓝图 run_id>-<阶段>`），并列出每个字段的缺失率和蓝图 `stages_run` 里没有 run 记录的阶段；阶段 run 不足 3 条时只列观察，不出汇总和信号。
 
 ## 9. 机械检查
 

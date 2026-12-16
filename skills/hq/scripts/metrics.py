@@ -1618,6 +1618,15 @@ def eval_expr(expr, rep):
 
 
 STATUS_RE = re.compile(r"^(待验证|已验证|已撤回)(?:$|[（(\s，；,;:：])")
+# E1 (wave 3): how an entry is verified. 回归 = fixed regression tests cover every condition and ran green: closed
+# on merge; 指标 = waits for run data; 观察 = can only be observed: past its due point it is parked as
+# 待验证（未观测、暂缓）, never 已验证 (no incident is no proof, 裁决 5)
+METHODS = ("回归", "指标", "观察")
+PARKED = "未观测、暂缓"
+# a 验收指标 condition that waits for later data or observation: tests alone cannot close it
+WAIT_RE = re.compile(r"之后的复盘|复盘里|复盘时|观察|不再出现|有样本后|有记录后|等数据|样本够")
+TEST_REF_RE = re.compile(r"tests/[\w./-]+")
+DUE_RE = re.compile(r"到期[:：\s]*(\d{4}-\d{2}-\d{2}|v?\d+\.\d+\.\d+)")
 OP_CHARS = re.compile(r"<|>|==|!=")
 FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
@@ -1646,6 +1655,7 @@ def parse_changelog(text):
     def flush_crit(cur, crit):
         if cur is not None and crit is not None:
             cur["manual"] += manual_conditions(crit)
+            cur["crit_text"] += " ".join(crit)
 
     for line in text.splitlines():
         fm = FENCE_RE.match(line)
@@ -1665,7 +1675,8 @@ def parse_changelog(text):
             ver = vnorm(ver) if ver else None
             cur = None
         elif line.startswith("### "):
-            cur = {"title": line[4:].strip(), "version": ver, "status": None, "exprs": [], "manual": []}
+            cur = {"title": line[4:].strip(), "version": ver, "status": None, "exprs": [], "manual": [],
+                   "method": None, "crit_text": "", "parked": False}
             entries.append(cur)
         elif cur is not None:
             st = re.match(r"^- \*\*状态\*\*[:：]\s*(.*)$", line)
@@ -1673,6 +1684,10 @@ def parse_changelog(text):
                 v = st.group(1).replace("*", "").strip()
                 sm = STATUS_RE.match(v)
                 cur["status"] = sm.group(1) if sm else (v.split()[0] if v.split() else None)
+                cur["parked"] = PARKED in v
+            vm = re.match(r"^- \*\*验证方式\*\*[:：]?\s*(.*)$", line)
+            if vm:
+                cur["method"] = vm.group(1).replace("**", "").strip()
             jm = re.match(r"^- \*\*验收判定\*\*(.*)$", line)
             cm = re.match(r"^- \*\*验收指标\*\*[:：]?(.*)$", line)
             if jm:
@@ -1743,15 +1758,79 @@ def quality_guard(runs, since, before):
     return None
 
 
-def check_changelog(path, runs, corrupt):
+def method_of(text):
+    """The declared 验证方式 (回归 / 指标 / 观察), 未知 for another word, None when the entry has no such line."""
+    if text is None:
+        return None
+    t = re.sub(r"^[\s:：*`]+", "", text)
+    return next((m for m in METHODS if t.startswith(m)), "未知")
+
+
+def due_passed(due, released, today=None):
+    """Whether an 观察 entry's due point has passed: a date is compared with today, a version with the newest
+    released version of the CHANGELOG (released >= due)."""
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", due):
+        return due <= (today or datetime.now().date().isoformat())
+    v = vtuple(due)
+    return released is not None and v is not None and released >= v
+
+
+def by_method(e, machine, manual, released):
+    """(verdict, note, due) of an entry by its 验证方式; machine is the expressions' verdict (None without any).
+    A failing machine verdict is never softened."""
+    method, text, notes = method_of(e["method"]), e["method"] or "", []
+    if method is None:  # an old entry without 验证方式: judged as before
+        return ("待人工核对" if machine == "达到" and manual else machine), None, None
+    if method == "回归":
+        if not (TEST_REF_RE.search(text) and "通过" in text):
+            notes.append("验证方式写回归，但没写是哪些回归测试（tests/…）和实跑通过的结果：补上才能合入即结案")
+        waits = [x for x in re.split(r"[；;]", e["crit_text"]) if WAIT_RE.search(x)]
+        if machine is not None:
+            notes.append("验证方式写回归，但还有验收判定表达式（要等运行数据）：按表达式判定，不能合入即结案")
+        if manual:
+            notes.append("验证方式写回归，但验收指标里有要人工核对的条件，回归测试覆盖不了")
+        if waits:
+            notes.append("验证方式写回归，但验收指标里有要等数据或观察的条件：%s" % "；".join(x.strip() for x in waits))
+        if not notes:
+            return "可结案", None, None
+        if machine is not None:
+            return ("待人工核对" if machine == "达到" else machine), "；".join(notes), None
+        return "待人工核对", "；".join(notes), None
+    if method == "指标":
+        if machine is None:
+            return "人工判定", "没有验收判定表达式：用 --since-version / --before-version 出改动前后的报告人工对比", None
+        return ("待人工核对" if machine == "达到" and manual else machine), None, None
+    if method == "观察":
+        if machine == "未达到":
+            return "未达到", None, None
+        m = DUE_RE.search(text)
+        if not m:
+            return "观察中", "观察类没写到期（到期 <日期或版本>）：补上，到期仍没观察到才能暂缓", None
+        due = m.group(1)
+        if e.get("parked") or due_passed(due, released):
+            return PARKED, "到期 %s，仍没观察到：标“%s”，不算已验证" % (due, PARKED), due
+        return "观察中", None, due
+    return "待人工核对", "验证方式“%s”不认识：只认回归、指标、观察" % text, None
+
+
+PROPOSED = {"可结案": "已验证", "达到": "已验证", "未达到": "已撤回", PARKED: "待验证（%s）" % PARKED}
+
+
+def check_changelog(path, runs, corrupt, stats=None):
     try:
         with open(path, encoding="utf-8") as fh:
-            entries = parse_changelog(fh.read())
+            text = fh.read()
     except OSError as e:
         sys.exit("metrics.py: cannot read %s: %s" % (path, e))
-    out = []
+    entries = parse_changelog(text)
+    released = max((vtuple(m.group(1)) for m in re.finditer(r"^## \[?v?(\d+\.\d+\.\d+)", text, re.M)),
+                   default=None)
+    out, unmarked = [], 0
     for e in entries:
-        if e["status"] != "待验证" or not e["exprs"]:
+        if e["status"] != "待验证":
+            continue
+        if not e["exprs"] and not e["method"]:
+            unmarked += 1
             continue
         rows, bounds = [], []
         for x in e["exprs"]:
@@ -1794,31 +1873,44 @@ def check_changelog(path, runs, corrupt):
         guard, watch = "；".join(guards) or None, "；".join(watch) or None
         vs = [r["verdict"] for r in rows]
         # a rise that may be chance (watch) does not fail the entry, but the entry is not 达到 with it either
-        machine = ("未达到" if guard or "未达到" in vs else "无法解析" if "无法解析" in vs
-                   else "达到" if all(v == "达到" for v in vs) and not watch else "样本不足")
+        machine = None if not rows else (
+            "未达到" if guard or "未达到" in vs else "无法解析" if "无法解析" in vs
+            else "达到" if all(v == "达到" for v in vs) and not watch else "样本不足")
         manual = e.get("manual") or []
+        verdict, why, due = by_method(e, machine, manual, released)
+        current = "待验证（%s）" % PARKED if e.get("parked") else "待验证"
+        proposed = PROPOSED.get(verdict, current)
         out.append({"title": e["title"], "version": e["version"],
-                    # machine_verdict: the 验收判定 lines and the guard; manual_conditions: 验收指标 conditions that
-                    # need a person; verdict: the entry as a whole (machine 达到 with open manual ones -> 待人工核对)
-                    "machine_verdict": machine, "manual_conditions": manual,
-                    "verdict": "待人工核对" if machine == "达到" and manual else machine,
+                    # machine_verdict: the 验收判定 lines and the guard (None without any); manual_conditions:
+                    # 验收指标 conditions that need a person; verdict: the entry as a whole, by its 验证方式
+                    # (method; None for old entries without one: machine 达到 with open manual ones -> 待人工核对)
+                    "machine_verdict": machine, "manual_conditions": manual, "verdict": verdict,
+                    "method": method_of(e["method"]), "note": why, "due": due,
+                    # E2: the status the retro proposes to write back, and whether that is a change
+                    "status": current, "proposed_status": proposed, "status_changed": proposed != current,
                     "quality_guard": guard, "quality_watch": watch, "criteria": rows})
+    if stats is not None:
+        stats["unmarked"] = unmarked
     return out
 
 
-def render_check(res):
+def render_check(res, unmarked=0):
     L = ["# CHANGELOG 验收判定", ""]
+    tail = (["", "另有 %d 条待验证条目没写验证方式、也没有验收判定表达式：按旧办法用验收指标人工判定"
+                 "（不由脚本重新分类）。" % unmarked] if unmarked else [])
     if not res:
-        return "\n".join(L + ["没有带“验收判定”的待验证条目。"]) + "\n"
+        return "\n".join(L + ["没有带“验收判定”或“验证方式”的待验证条目。"] + tail) + "\n"
     cell = lambda x: x.replace("|", "/")
-    L += table(["条目", "版本", "机器判定", "待人工核对", "整项结论", "依据"], [[
-        r["title"], r["version"] or "未发布", r.get("machine_verdict", r["verdict"]),
+    L += table(["条目", "版本", "机器判定", "待人工核对", "整项结论", "依据", "验证方式", "建议状态"], [[
+        r["title"], r["version"] or "未发布", r.get("machine_verdict") or "-",
         "需人工核对 %d 项（见下）" % len(r["manual_conditions"]) if r.get("manual_conditions") else "-", r["verdict"],
         cell("；".join("%s → %s (值 %s, n=%s, since %s%s)" % (c["expr"], c["verdict"], f(c.get("value")),
                        c.get("n") if c.get("n") is not None else "-", c.get("since") or "-",
                        "；" + c["note"] if c.get("note") else "") for c in r["criteria"])
              + ("；质量变差：" + r["quality_guard"] if r["quality_guard"] else "")
-             + ("；返工率上升（样本不足以判定变差，不判“达到”）：" + r["quality_watch"] if r.get("quality_watch") else ""))]
+             + ("；返工率上升（样本不足以判定变差，不判“达到”）：" + r["quality_watch"] if r.get("quality_watch") else "")
+             + ("；" + r["note"] if r.get("note") else "")).lstrip("；") or "-",
+        r.get("method") or "未标", r.get("proposed_status", "-") + ("" if r.get("status_changed") else "（不变）")]
         for r in res])
     todo = [r for r in res if r.get("manual_conditions")]
     if todo:
@@ -1826,7 +1918,7 @@ def render_check(res):
               "（机器判定“达到”而有待核对项时，整项结论是“待人工核对”）："]
         for r in todo:
             L += ["", "- %s（%s）：" % (r["title"], r["version"] or "未发布")] + ["  - " + x for x in r["manual_conditions"]]
-    return "\n".join(L) + "\n"
+    return "\n".join(L + tail) + "\n"
 
 
 # ---------- v0.12: score dimensions, independent review, review wait ----------
@@ -2012,6 +2104,87 @@ def capability_signals(add, cap):
         % (cap["degraded_unapproved"], listed), cap["degraded_unapproved"], conf="strong")
 
 
+# ---------- E3 (wave 3): stage runs by blueprint id ----------
+STAGE_MODES = ("create", "complete", "review_only")
+FINDING_KEYS = ("blocker", "major", "minor", "accepted", "rejected", "deferred", "unresolved")
+STAGE_FIELDS = ("stage_mode", "review_rounds", "review_findings", "open_assumptions")
+
+
+def stage_field(r, k):
+    """A stage run's field when it holds a usable value, else None (an invalid value counts as missing)."""
+    v = r.get(k)
+    if k == "stage_mode":
+        return v if v in STAGE_MODES else None
+    if k == "review_findings":
+        return {x: cnt(v.get(x)) for x in FINDING_KEYS} if isinstance(v, dict) else None
+    n = num(v)
+    return n if n is not None and n >= 0 else None
+
+
+def stage_runs(runs):
+    """Stage skills' run records (`stage` set) grouped by blueprint id: a run `<bp>-<stage>` belongs to the
+    blueprint run `<bp>` (stage: blueprint; the longest matching id wins), others to None. Sums and missing rates
+    of the fields they already write (stages/common.md section 8); per-stage medians and signals only from
+    MIN_N stage runs on -- below that only observations. None when no run has `stage`."""
+    recs = [(k, r["run"]) for k, r in runs.items() if isinstance((r["run"] or {}).get("stage"), str)]
+    if not recs:
+        return None
+    bps = {r.get("run_id") or k: r for k, r in recs if r["stage"] == "blueprint"}
+    st = [(k, r) for k, r in recs if r["stage"] != "blueprint"]
+    groups = {b: [] for b in bps}
+    for k, r in st:
+        rid = r.get("run_id") or k
+        owner = max((b for b in bps if rid.startswith(b + "-")), key=len, default=None)
+        groups.setdefault(owner, []).append(r)
+
+    def total(rs):
+        fs = [stage_field(r, "review_findings") for r in rs]
+        return {"review_rounds": sum(stage_field(r, "review_rounds") or 0 for r in rs),
+                "review_findings": {x: sum(f_[x] for f_ in fs if f_) for x in FINDING_KEYS},
+                "open_assumptions": sum(stage_field(r, "open_assumptions") or 0 for r in rs)}
+
+    blueprints, planned, absent = [], 0, 0
+    for b, rs in groups.items():
+        run_ = bps.get(b) or {}
+        plan_ = [x for x in run_.get("stages_run") or [] if isinstance(x, str)] if isinstance(run_.get("stages_run"), list) else []
+        have = {r["stage"] for r in rs}
+        miss = [x for x in plan_ if x not in have]
+        planned, absent = planned + len(plan_), absent + len(miss)
+        blueprints.append(dict({"blueprint": b, "stages_run": plan_, "missing_stages": miss,
+                                "stages": [dict({"run_id": r.get("run_id"), "stage": r["stage"]},
+                                                **{x: stage_field(r, x) for x in STAGE_FIELDS}) for r in rs]}, **total(rs)))
+    n = len(st)
+    missing = {x: round(sum(1 for _, r in st if stage_field(r, x) is None) / n, 4) if n else None for x in STAGE_FIELDS}
+    missing["stage_records"] = round(absent / planned, 4) if planned else None
+    obs, by_stage = [], None
+    if n < MIN_N:
+        obs.append("阶段运行 %d 条（不足 %d 条），样本不足：只列观察，不出按阶段的汇总和信号" % (n, MIN_N))
+    else:
+        by_stage = []
+        for name in sorted({r["stage"] for _, r in st}):
+            rs = [r for _, r in st if r["stage"] == name]
+            rounds = [stage_field(r, "review_rounds") for r in rs if stage_field(r, "review_rounds") is not None]
+            by_stage.append(dict({"stage": name, "n": len(rs), "review_rounds_median": med(rounds)}, **{
+                k: v for k, v in total(rs).items() if k != "review_rounds"}))
+    if absent:
+        obs.append("蓝图列了 %d 个阶段，其中 %d 个没有阶段 run 记录" % (planned, absent))
+    obs += ["%s 缺失 %d/%d" % (x, round(missing[x] * n), n) for x in STAGE_FIELDS if n and missing[x]]
+    return {"runs": n, "sample": "enough" if n >= MIN_N else "insufficient", "blueprints": blueprints,
+            "by_stage": by_stage, "missing": missing, "observations": obs}
+
+
+def stage_signals(add, stg):
+    """A stage field present in fewer than half of the stage runs: record it before reading anything into it."""
+    if not stg or stg["sample"] != "enough":
+        return
+    n = stg["runs"]
+    for x in STAGE_FIELDS:
+        m = stg["missing"][x]
+        if m is not None and 1 - m < SPARSE_BELOW:
+            add("stages", "阶段运行的 %s 缺失 %d/%d（%.0f%%）：阶段技能收尾时补记（stages/common.md 第 8 节），"
+                "补齐前不据此比较各阶段" % (x, round(m * n), n, m * 100), n, deps=[(x, 1 - m)])
+
+
 def build(runs, corrupt):
     ids = list(runs)
     tasks = [t for i in ids for t in runs[i]["tasks"]]
@@ -2057,6 +2230,8 @@ def build(runs, corrupt):
     div = review_divergence(runs)
     divergence_signals(add, div)
     unattributed_signals(add, unattr_major)
+    stg = stage_runs(runs)
+    stage_signals(add, stg)
     suppressed = [s for s in sig if s.get("suppressed")]
     sig = [s for s in sig if not s.get("suppressed")]
     return {
@@ -2097,6 +2272,7 @@ def build(runs, corrupt):
                      "user_corrections": sum(cnt(t.get("user_corrections")) for t in tasks)},
         "plan": plan,
         "scale_out": sc,
+        "stages": stg,
         "coverage": cov, "by_score": bs, "independent_review": ir, "capability_gaps": cap, "review_divergence": div,
         "by_version": by_version(runs, extra, skip), "by_flag": flags, "by_verify_level": levels, "recommendations": rec,
         "signals": sig, "suppressed_signals": suppressed,
@@ -2399,6 +2575,22 @@ def render_md(rep):
         if cg["unapproved_items"]:
             L += ["", "未经用户同意的降级交付（%d 项）：" % len(cg["unapproved_items"])]
             L += ["- [%s/%s] %s" % (x["run_id"], x["task_id"] or "-", x["kind"]) for x in cg["unapproved_items"]]
+    stg = rep.get("stages")
+    if stg:
+        L += ["", "## 6g. 阶段运行（按蓝图编号）", "",
+              "阶段技能的 run 记录（有 `stage` 字段）；`<蓝图 run_id>-<阶段>` 归到该蓝图。阶段 run 不足 %d 条时只列观察。" % MIN_N, ""]
+        rf = lambda d: "/".join(str(d[x]) for x in ("blocker", "major", "minor", "unresolved"))
+        L += table(["蓝图", "阶段（run 记录）", "未记录的阶段", "评审轮数合计", "blocker/major/minor/未解决", "待确认"],
+                   [[b["blueprint"] or "（未归入蓝图）", "、".join(x["stage"] for x in b["stages"]) or "-",
+                     "、".join(b["missing_stages"]) or "-", b["review_rounds"], rf(b["review_findings"]),
+                     b["open_assumptions"]] for b in stg["blueprints"]])
+        if stg["by_stage"]:
+            L += [""] + table(["阶段", "n", "评审轮数中位数", "blocker/major/minor/未解决", "待确认合计"],
+                              [[x["stage"], x["n"], f(x["review_rounds_median"]), rf(x["review_findings"]),
+                                x["open_assumptions"]] for x in stg["by_stage"]])
+        L += ["", "缺失率（阶段 run %d 条）：" % stg["runs"] + "，".join(
+            "%s %s" % (k, f(v, "p")) for k, v in stg["missing"].items())]
+        L += ["- 观察：" + x for x in stg["observations"]]
     L += ["", "## 7. 信号", ""]
     L += ["- [%s] %s（n=%d）%s" % (s["scope"], s["message"], s["n"], sig_notes(s)) for s in rep["signals"]] or ["- 无"]
     sup = rep.get("suppressed_signals") or []
@@ -3307,8 +3499,10 @@ def main(argv=None):
         seen["runs_excluded_unversioned"] = unversioned(runs)
     runs = filter_versions(runs, a.since_version, a.before_version)
     if a.check_changelog:
-        res = check_changelog(a.check_changelog, runs, corrupt)
-        sys.stdout.write(json.dumps(res, ensure_ascii=False, indent=2) + "\n" if a.format == "json" else render_check(res))
+        st = {}
+        res = check_changelog(a.check_changelog, runs, corrupt, st)
+        sys.stdout.write(json.dumps(res, ensure_ascii=False, indent=2) + "\n" if a.format == "json"
+                         else render_check(res, st.get("unmarked", 0)))
         return
     if a.export_anon:
         sys.stdout.write(json.dumps(export_anon(runs, corrupt, a.raw), ensure_ascii=False, indent=2) + "\n")

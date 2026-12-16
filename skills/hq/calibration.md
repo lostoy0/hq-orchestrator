@@ -40,6 +40,19 @@
 | DeepSeek 后端（经 Claude Code / Codex） | 见 `references/hosts/deepseek.md` 第 3 节 | | | | |
 | 其他 / 降级模式 | 按“所需能力”从宿主可用模型中选 | | | | |
 
+映射的核实状态（核实日期和待核实项分列；详情见各宿主文档第 3 节末尾，两处同步改。只在核实后更新，不做每批探测）：
+
+| 宿主 | 核实日期 | 待核实项 |
+|---|---|---|
+| Claude Code | 2026-11-25 | T3/T4 是否改用比 opus 更强的型号（可用性和成本收益未核实；裁决 7：本轮不换，换不换由主人定）；接 DeepSeek 后端时 `CLAUDE_CODE_EFFORT_LEVEL=max` 是否覆盖本表的思考深度（见 `deepseek.md`） |
+| Codex | 2026-12-12 | 各档具体型号不在本表固定，以本机模型目录（`assist-config.py models`）为准，首次运行写进 PLAYBOOK |
+| DeepSeek Harness（dsh） | 2026-12-04 | flash / pro 对应的 provider/model 名只是示意，以 `list_subagent_models` 返回为准 |
+| OpenCode | 2026-11-25 | 常用模型目录里实际有哪些 variant（第 5 节第 5 项）；按档位的 `hq-t*` 子代理还没实机派发过 |
+| Antigravity | 2026-12-09；2026-12-12 | 基础账号在 `agy models` 里能列出哪些模型（W 列以本机为准） |
+| DeepSeek 后端 | 2026-11-25 | `ANTHROPIC_DEFAULT_OPUS_MODEL` 显式设为 `deepseek-v4-pro` 是否被官方认可；`CLAUDE_CODE_EFFORT_LEVEL` 与按档位思考深度的关系；思考深度在 DeepSeek 上的实际效果 |
+| Kimi（辅助执行者） | 2026-12-08 | 路径一表里的 Kimi 模型还没用有 Kimi Code 订阅的账号实跑；路径二的模型名和是否支持 `--effort` |
+| 其他 / 降级模式 | 2026-11-25 | Cursor 命令行 `agent -p` 的 `--model` 参数（团队管理员可禁用 headless） |
+
 - 宿主文档第 3 节是该宿主映射的详细说明；本表的 Claude Code 行与 `hosts/claude-code.md` 保持一致，改一处同时改另一处。
 - **首次在新宿主上运行时**，主会话把实际用的映射写进项目 `.hq/PLAYBOOK.md` 的“选档偏好”（注明宿主），之后该宿主优先按 PLAYBOOK 的映射。
 - **effort 可能被环境变量覆盖（待实测，不下结论）**：Claude Code 接 DeepSeek 后端时官方建议设 `CLAUDE_CODE_EFFORT_LEVEL=max`，可能覆盖按档位设置的思考深度（见 `references/hosts/deepseek.md`）。此时本表的深度列可能不生效；复盘按 `flags` 的 `effort_env:max` 分组，样本不足前不据此调整档位。
@@ -108,6 +121,7 @@
    - **记录**：因资源或额度没开到用户希望的并发时，run 的 `throttle_events` 照常计数。复盘对比 `downgrade:user_allowed` 与同档未降的一次通过率和返工率；降档组一次通过率低 15 个百分点以上（每组至少 5 个任务）时，在汇报里提醒用户这种授权的代价。
 
 ## 变更记录
+- 未发布（2026-12-15，第 3 波 E5，档位数值不变，版本号未改）：“各宿主映射”加核实状态表，核实日期和待核实项分列，与各宿主文档第 3 节末尾一致；Claude Code 的 T3/T4 按裁决 7 不换，只把“是否改用更强型号”列为待核实项。
 - 未发布（2026-12-15，第 1 波 S5，文字一致性，档位数值不变，版本号未改）：dsh 映射行改为指向 `references/hosts/dsh.md` 第 3 节（原行与宿主文档不一致且含 dsh 不支持的 `medium`）；规则 3 写明阶段技能里 T3 侦察的例外；规则 10 写明辅助可在评审里提供额外意见、不算独立通过、最终裁决归主宿主（定稿裁决 3）。
 - 0.5.7（2026-12-14，插件 0.24.6）：规则 5 新增“发散型返工”：连续 2 轮冷审 FAIL 且新问题同类或落在上一轮新增规则边界上时，不升档、不在原会话续修，换新会话做根因设计复审，用户签字后再实现，修复轮只跑受影响面的校验；同模块连续 2 包只剩 Low 不再开新包。档位数值不变；依据 x-argus 返工审计，待复盘验证。
 - 2026-12-09：各宿主映射表补 Antigravity 行，规则 9 默认成本系数补 `Antigravity` 为 `low`（档位数值不变）。

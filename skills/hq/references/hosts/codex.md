@@ -41,6 +41,10 @@
 
 跨厂商记录：task 的 `model` 写成 `codex:<模型名>`。
 
+**本节映射的核实状态**（与 `calibration.md`“各宿主映射”的核实状态表同步改；不做每批探测）：
+- 核实日期：2026-12-12（codex-cli 0.177.3：原生子代理 `hq-t0…t4` 按档位派出、各思考深度级别逐个实测，见第 5 节、第 8 节）
+- 待核实项：各档具体型号不在本表固定，以本机模型目录（`assist-config.py models`）为准，首次运行写进 PLAYBOOK
+
 ## 4. 安装与调用
 
 - 技能：复制 `skills/hq/` 到 `~/.agents/skills/hq`（个人）或仓库 `.agents/skills/hq`。
