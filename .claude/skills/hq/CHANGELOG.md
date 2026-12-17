@@ -25,6 +25,73 @@
 
 ---
 
+## v0.25.1（2026-12-17）
+
+来源：x-miniapp 复盘 `.hq/retro/2026-12-17.md`（3 次运行 / 20 个任务，antigravity/A 形态 A 远程云端 devbox，基线 v0.25.0）。
+
+### 验证前移：high 级强制补负向/边界回归用例，code 级跨包接口补契约联调用例
+- **改动**（`skills/hq/references/brief-template.md` 验证段 `code`、`high` 两行；`skills/hq/SKILL.md` 第 8 步验证分级表 `high` 行“子会话做”列）：
+  - `brief-template.md` `code` 行补充“涉及跨模块/跨包接口调用时，补至少 1 条真实契约联调用例”。
+  - `brief-template.md` `high` 行改为在 code 级基础上必须按风险面补齐负向/边界用例（输入大小/OOM 上限、路径与权限边界、CORS/SSRF/沙箱隔离、并发与生命周期竞态、非法契约输入），并在 VERIFY 逐项列出新增负向用例名与结果；仅跑正向单测不得交付 `STATUS: DONE`。
+  - `SKILL.md` 第 8 步验证分级表 `high` 行“子会话做”列同行替换为“上一级 + 补负向/边界/并发/安全回归用例（VERIFY 逐项列出）”（不增行数）。
+- **原因/假设**：x-miniapp Run 1（t3/t4/t5）与 Run 2（m2-w1a/m2-w1b/m2-w1c/m2-w2a/m2-w2b/m2-w3a）中，high 与 code 级任务仅跑正向单测就交付，导致安全边界、OOM、并发竞态与跨包接口不匹配等 major 缺陷大面积漏到独立审核与合并环节——metrics 3g 与第 7 节 3 条非弱信号显示 verify high（n=9）漏网 4.22 问题/任务、7 任务漏过 major（共 13 个），verify code（n=3）漏网 2.33 问题/任务、2 任务漏过 major（共 4 个）。假设在不加码 doc 级、不强制全量测试的前提下，强制子会话自检补齐负向/边界与跨包契约用例，可把高风险与跨模块代码的 major 缺陷前移暴露。
+- **验收指标**：since 0.25.1（n ≥ 5），`by_verify_level[key=high].escaped_per_task <= 1.0`、`by_verify_level[key=high].escaped_major / n <= 0.25`（后者判定语法不支持除法，需复盘人工核对）、`by_verify_level[key=code].escaped_major == 0`，且 `drift_rate == 0`、`integration_pass_rate == 1.0`。
+- **验证方式**：指标
+- **验收判定**：`by_verify_level[key=high].escaped_per_task <= 1.0 n>=5 since=0.25.1`；`by_verify_level[key=code].escaped_major <= 0 n>=5 since=0.25.1`；`quality.overall.drift_rate <= 0 n>=5 since=0.25.1`；`quality.overall.integration_pass_rate >= 1.0 n>=5 since=0.25.1`
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-17.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
+
+### 审核与返工记录口径：原地修复 major 计 `rework` 与 `attempts+1`，批量后审须补写覆盖行
+- **改动**（`skills/hq/references/metrics-schema.md` task 表格 `attempts`、`review_outcome`、`independent_review` 三行；`skills/hq/SKILL.md` 第 9 步）：
+  - `metrics-schema.md` 明确 `review_outcome` 四值边界：`pass`（无实质问题）、`pass_with_fixes`（仅 minor 且无 major 退回）、`rework`（检出任一 major 缺陷或退回 worker 重做/修复，含通过 `message_worker` 复用原空闲 worker 原地修复）、`failed`（未通过/放弃）；`attempts` 补充审核退回同一 worker 修复 major 后重新交付时加 1；`independent_review` 补充先合入、后批量独立审核的任务在审核完成后须向同一 jsonl 追加该 `run_id`+`task_id` 的完整覆盖行（`record.py finish` 修订），补全 `independent_review` 并同步更新 `review_outcome` 与 `issues.severity_max`。
+  - `SKILL.md` 第 9 步紧缩重复表述后原地补充上述“选档与审核口径”硬性规则（防质量门槛指标失真，不搬出主文件）。
+  - **`SKILL.md` 仍变长的原因**：总行数不变（283 行），字节数 51,562 → 52,002（+440 字节，约 +0.85%）；已先删去第 9 步重复措辞（第 9 步 3,784 字节，仍低于 4,000 字节约束），增量来自留存在主文件的硬性记录口径（`review_outcome` 四值边界与批量后审补写、`kind="review"` 的 `verify_pass` 口径、收尾 `--lint` 自检）。
+- **原因/假设**：x-miniapp Run 1（t3/t4/t5）与 Run 2（m2-w1a/m2-w1b/m2-w1c/m2-w2a/m2-w2b/m2-w3a）共 9 个任务检出 17 个 major 后经 `message_worker` 原地修复却仍记 `attempts=1` + `pass_with_fixes`/`pass`，导致表观返工率 0.0%、一次通过率 100.0%，令 `--check-changelog` 质量护栏失效；Run 2 m2-w0/m2-w2a/m2-w2b/m2-w2c 共 4 任务被 m2-r1/m2-r2 归因 13 项（含 5 major）却漏写 `independent_review`，致 6d 漏统计。假设收紧硬性记录口径后，返工率、一次通过率与质量护栏恢复真实灵敏度，6d 与 `found_issues` 归因 100% 一致。
+- **验收指标**：改动后复盘中，被 `found_issues` 归因 ≥1 个 major 并退回修复的来源任务记为 `rework` 占比 = 100%（当前 0/9），被 `found_issues` 引用的非审核来源任务携带 `independent_review` 占比 = 100%（当前 8/12 = 66.7%）；需复盘时结合 `metrics.py --lint` 与 runs 明细人工核对。
+- **验证方式**：指标
+- **验收判定**：不适用：`metrics.py` 汇总 JSON 暂无“归因 major 记 rework 占比”和“被 `found_issues` 引用任务携带 `independent_review` 占比”字段，需复盘时结合 `--lint` 与 runs 明细核对。
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-17.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
+
+### 验证到位率口径：只读审核任务完整审阅即记 `verify_pass: true`
+- **改动**（`skills/hq/SKILL.md` 第 8 步第 3 条“独立审核”末句；`skills/hq/references/metrics-schema.md` `verify_pass` 行与 task 示例）：
+  - `SKILL.md` 原地改写该末句（不增行数），区分“被审/实现任务只做部分验证（如缺环境未实机运行）记 `verify_pass: "partial"`”与“只读审核任务（`kind: "review"`）只要完整审阅了规定范围的 diff/代码与契约并输出结构化发现清单，其自身 `verify_pass` 记 `true`（仅未审完规定范围时才记 `"partial"`）”。
+  - `metrics-schema.md` `verify_pass` 行同步写明上述口径；将 `t5`（完整审阅 diff 的 `kind: "review"` 示例）改为 `"verify_pass":true`，另增 `t6`（缺真机环境未实机验证的 `kind: "code"` 实现任务）说明 `"verify_pass":"partial"`。
+- **原因/假设**：x-miniapp 全部 3 次运行 5/5 个只读 `kind="review"` 任务（r1/r2/m2-r1/m2-r2/r-device）因无 shell 均被误标 `verify_pass="partial"`，占全部 7 个 partial 中的 5 个，将总体验证到位率虚降 25 个百分点（90.0% → 65.0%）、doc 级虚降 62.5 个百分点（100.0% → 37.5%）。假设区分两类任务口径后，验证到位率与 partial 数准确反映真实环境/测试缺口，消除多做独立审核反而压低验证到位率的扭曲。
+- **验收指标**：改动后复盘中，完成规定范围审阅的 `kind="review"` 任务 `verify_pass==true` 占比 = 100%（当前 0/5，需复盘人工核对），`by_verify_level[key=doc].verify_rate >= 0.9`（当前 37.5%，n ≥ 3）。
+- **验证方式**：指标
+- **验收判定**：`by_verify_level[key=doc].verify_rate >= 0.9 n>=3 since=0.25.1`
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-17.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
+
+### 规则标记与信号：`model:inherit` 入白名单，3h 基线行排除纯环境元标签，规则 9 信号排除未生效分档
+- **改动**（`skills/hq/scripts/metrics.py` 的 `NOTE_FLAG_RE`、`EXPORT_FLAGS`、`is_rule_flag`、`by_flag`、`extra_signals`、`build`；`skills/hq/references/metrics-schema.md` `flags` 行、3h 汇总口径与脱敏导出白名单；`tests/test_metrics_retro.py` 新增 3 个用例）：
+  - 在 `EXPORT_FLAGS`、`NOTE_FLAG_RE` 及 `metrics-schema.md` 中注册 `model:inherit`。
+  - `by_flag()` 归入 `(无标记)` 基线行的条件改为“不含调档或异常规则标记（`bias:*`、`downgrade:*`、`rate_limited`、`assist_unavailable:*`、`escalation:noop`）”，排除 `billing:*`、`model:inherit`、`effort_env:*` 等纯环境元标签。
+  - `extra_signals()` 对 `bias:+1(...)` 规则 9 信号排除带 `model:inherit`（实际未生效分档切换）的任务，仅当有效分档样本 ≥ 5 时触发。
+  - `tests/test_metrics_retro.py` 补充 3 个单元测试覆盖基线行排除环境标签、`--export-anon --raw` 保留 `model:inherit` 及 notes 边界提取、以及全量/混合 `model:inherit` 的规则 9 信号行为（改动前 3 个均失败，改动后全部通过）。
+- **原因/假设**：x-miniapp 全部 20/20 任务均含 `billing:gemini` 与 `model:inherit`，导致 3h 节 `(无标记)` 基线恒为 n=0 致对照失效、脱敏导出丢弃 `model:inherit`，且 6 个未实际切档的 `bias:+1(tier)` 任务触发无效规则 9 降档信号。假设分离环境元标签与规则标记后，可恢复 Antigravity 等宿主的 3h 对照基线，避免无效降档信号并保证脱敏导出字段完整。
+- **验收指标**：`tests/test_metrics_retro.py` 新增 3 个单测通过；下次复盘（总样本 n ≥ 5）全量带 `billing:*`/`model:inherit` 时 3h `(无标记)` 基线行 `n > 0`（当前 0）、`--export-anon --raw` 保留 `model:inherit`、全量 `model:inherit` 不再误报 `[flag bias:+1(tier)]` 信号（后两项需结合真实运行数据复盘人工核对）。
+- **验证方式**：指标（单元测试已实跑通过：`tests/test_metrics_retro.py`；另需真实运行数据验证 3h 基线与信号行为）
+- **验收判定**：`by_flag[key=(无标记)].n >= 1 n>=1 since=0.25.1`
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-17.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
+
+### 数据卫生收尾：`metrics.py --lint`、第 9 步自检接入与 Antigravity 形态 A/B 用量边界
+- **改动**（`skills/hq/scripts/metrics.py` 新增 `lint_runs`/`render_lint` 与 `--lint` CLI 入口；`skills/hq/SKILL.md` 第 9 步首段自检句；`skills/hq/references/hosts/antigravity.md` 第 2 节 `worker_usage` 行与第 5 节第 3 条；新增 `tests/test_metrics_lint.py` 6 个用例）：
+  - `metrics.py` 新增只读 `--lint` 模式（支持 `--format md|json` 及 `--project`/`--last`/`--since-version`/`--before-version` 过滤，发现告警退出码 1），检查：① 损坏行与关键字段覆盖 <50%；② 有 `tier_score` 却缺 `score` 的任务；③ `risk`/`kind`/`verify_level`/`review_outcome`/`capability_gaps.{kind,remedy,resolved_by}` 非法枚举值；④ `found_issues` 引用的 `origin_task_id` 缺 `independent_review`（`ran=true`）或 `findings`/`major` 计数不匹配。
+  - `SKILL.md` 第 9 步首段接入“写完运行 `scripts/metrics.py --lint` 确认损坏行数为 0、关键字段 ≥50%、无 score/批量审核漏写与枚举越界，并回填本批关闭的历史 `followups.fixed_in`”。
+  - `antigravity.md` 明确区分形态 B（本地可读 `transcript.jsonl` 累加 token，`cost_usd` 填 `null`）与形态 A（远程云端 devbox 容器内不落盘子代理 `logs/transcript.jsonl`，`tokens` 与 `cost_usd` 均填 `null`）。
+  - `tests/test_metrics_lint.py` 6 个用例覆盖干净数据通过、缺 `score`、枚举越界、`found_issues` 与 `independent_review` 缺漏/计数不匹配、损坏行与稀疏关键字段、只读与过滤器（改动前 6 个均失败，改动后全部通过）。
+- **原因/假设**：x-miniapp 3 次运行因无收尾数据卫生 lint，导致 `score` 覆盖率跌至 30.0%（缺 14/20）、Run 3 出现 2 处枚举越界（`risk:"medium"`、`resolved_by:"user_local_run"` 致 6f `other×1`）、Run 2 `m2-w1c` `findings=6` 与 `m2-r1` 5 条不匹配且 4 任务漏填 `independent_review`、Run 1 `t6` followup 未回填 `fixed_in`；且 `antigravity.md` 未说明形态 A 无子代理 `transcript.jsonl` 导致 tokens 0% 口径模糊。假设每批收尾运行 `--lint` 可即时拦截卫生问题、拉回 `score` 覆盖率并厘清形态 A 用量边界。
+- **验收指标**：`tests/test_metrics_lint.py` 6 个单测通过；下次复盘（n ≥ 10）`coverage.fields.score.rate >= 0.8`（当前 30.0%）、6f `other` 枚举越界数 = 0（当前 1）、`found_issues` 与 `independent_review` 不一致数 = 0（当前 1 处差值 + 4 处漏写；后两项需复盘人工核对并结合 `--lint` 确认）。
+- **验证方式**：指标（单元测试已实跑通过：`tests/test_metrics_lint.py`；覆盖率与卫生指标待真实运行数据验证）
+- **验收判定**：`coverage.fields.score.rate >= 0.8 n>=10 since=0.25.1`
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-17.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
+
+---
+
 ## v0.25.0（2026-12-15）
 
 来源：三方交叉评审定稿 `.hq/retro/2026-12-15-cross-review.md` 第 0 波到第 3 波。普通改动，不升版本号。本段分五批，新的在前：

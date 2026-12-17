@@ -1,12 +1,12 @@
-1835286493 376320 ./CHANGELOG.md
-1118589361 51562 ./SKILL.md
+2289921158 389152 ./CHANGELOG.md
+1289246896 52002 ./SKILL.md
 4160947334 23734 ./calibration.md
 1827270679 12688 ./references/backlog-schema.md
 3228154395 12598 ./references/blockers.md
-2837797012 11051 ./references/brief-template.md
+205390800 11357 ./references/brief-template.md
 3163976847 42637 ./references/federated-sessions.md
 3600468705 8712 ./references/handoff-template.md
-85269478 28897 ./references/hosts/antigravity.md
+120130213 29440 ./references/hosts/antigravity.md
 3440006115 17791 ./references/hosts/claude-code.md
 1109545669 23287 ./references/hosts/codex.md
 381364533 8284 ./references/hosts/deepseek.md
@@ -14,7 +14,7 @@
 1444801017 6421 ./references/hosts/generic.md
 454194308 10496 ./references/hosts/kimi.md
 3178269108 11560 ./references/hosts/opencode.md
-1181244591 80166 ./references/metrics-schema.md
+3254985660 81840 ./references/metrics-schema.md
 2525289901 5642 ./references/modes/assist.md
 1771152352 3604 ./references/modes/backlog.md
 2590717851 6893 ./references/modes/federated.md
@@ -59,7 +59,7 @@
 3764658400 102866 ./scripts/federated-locks.py
 2853050430 12516 ./scripts/fetch-page.py
 2933189 19825 ./scripts/merge-gate.py
-353148325 198062 ./scripts/metrics.py
+2984331251 205515 ./scripts/metrics.py
 2211628807 12579 ./scripts/preflight.py
 3793855179 24655 ./scripts/prototype-check.py
 2846064455 22949 ./scripts/prototype-walk.mjs
