@@ -25,7 +25,7 @@
 
 ---
 
-## 未发布
+## v0.25.3（2026-12-17）
 
 ### Antigravity 本机单目录收敛与 `dup_notes` 去噪：形态 B 统一落 `~/.agents/skills`，仅形态 A 写 `~/.gemini/skills`
 - **改动**（`adapters/hosts.tsv`、`install.sh`、`skills/hq/references/hosts/antigravity.md`、`README.md`、`README.zh-CN.md`、`tests/test_install.sh`）：
