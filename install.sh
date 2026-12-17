@@ -52,8 +52,8 @@ hq-orchestrator 安装脚本 v${HQ_VERSION}
                          per-host 每个工具装到自己的专属目录
                          例：--host claude,codex --layout per-host
   目录对照：~/.claude/skills 被 claude、opencode、cursor 读取；
-           ~/.agents/skills 被 codex、dsh、opencode、antigravity 读取；
-           ~/.gemini/skills（个人默认）与 ~/.gemini/config/skills 被 antigravity 读取（详见 adapters/skill-dirs.tsv）
+           ~/.agents/skills 被 codex、dsh、opencode、antigravity（本机默认）读取；
+           ~/.gemini/skills（云端形态 A 或已存在时使用）与 ~/.gemini/config/skills 被 antigravity 读取（详见 adapters/skill-dirs.tsv）
            dsh 也会读取 ~/.agents/skills，所以装过 codex 的不必再装 dsh
 
 ━━ 子代理档位模板（让 T0–T4 用不同模型，codex、opencode 有模板）━━
@@ -284,11 +284,26 @@ resolve_hosts() {
 }
 
 # 计算要装的目录 KEYS
+is_agy_form_a() {  # 形态 A（远程云端 devbox）或已有 ~/.gemini/skills 时个人主目录选 gemini-skills；本机形态 B 统一用 agents（~/.agents/skills）
+  [ -d "$HOME/.gemini/skills" ] && return 0
+  if [ -n "${HQ_ANTIGRAVITY_OPT_DIR:-}" ]; then
+    [ -d "$HQ_ANTIGRAVITY_OPT_DIR" ] && return 0
+  elif [ "${HQ_NO_CMD_DETECT:-0}" != 1 ]; then
+    [ -d /opt/antigravity/bin ] && return 0
+  fi
+  [ "${HQ_NO_CMD_DETECT:-0}" != 1 ] && command -v agy-plugin-proxy >/dev/null 2>&1 && return 0
+  return 1
+}
+host_prim() {  # $1=宿主名：返回该宿主在当前形态下的主目录 key
+  local i; i=$(host_idx "$1")
+  if [ "$1" = antigravity ] && [ "$scope" = user ] && is_agy_form_a; then echo gemini-skills
+  else echo "${H_PRIM[$i]}"; fi
+}
 KEYS=()
 plan_dirs() {
   local h i k
   if [ "$layout" = per-host ]; then
-    for h in "${HOSTS[@]}"; do i=$(host_idx "$h"); k=${H_PRIM[$i]}
+    for h in "${HOSTS[@]}"; do i=$(host_idx "$h"); k=$(host_prim "$h")
       if ! dir_path "$k" >/dev/null 2>&1; then
         local rk old_ifs=$IFS; IFS=,; k=""
         for rk in ${H_READS[$i]}; do dir_path "$rk" >/dev/null 2>&1 && { k=$rk; break; }; done
@@ -307,7 +322,7 @@ plan_dirs() {
       local n=0 p=0
       for h in "${left[@]}"; do
         reads "$h" "$k" && n=$((n+1))
-        i=$(host_idx "$h"); [ "${H_PRIM[$i]}" = "$k" ] && p=1
+        [ "$(host_prim "$h")" = "$k" ] && p=1
       done
       if [ $n -gt $bn ] || { [ $n -eq $bn ] && [ $n -gt 0 ] && [ $p -gt $bp ]; }; then best=$k; bn=$n; bp=$p; fi
     done
@@ -558,21 +573,23 @@ dup_notes() {
     echo "      Claude Code 同名技能个人优先，项目副本在本机不生效（云端会话用项目副本）；辅助脚本也会先用 ~/.hq/skill-path 指向的个人副本。只留一份最省事。"
     [ "$uv" != "$pv" ] && echo "      两份版本不同，本机实际跑的是个人副本 v${uv:-未知}。"
   done
-  # Antigravity 多目录并存检查：~/.gemini/skills、~/.gemini/config/skills、~/.agents/skills、项目 .agents/skills、项目 .claude/skills
-  local ag_cands=("$HOME/.gemini/skills/hq" "$HOME/.gemini/config/skills/hq" "$HOME/.agents/skills/hq" "$dp/.agents/skills/hq" "$dp/.claude/skills/hq")
-  local AG_P=() AG_V=() AG_R=() cand rp ver has_agy=0 idx=0
+  # Antigravity 多目录并存检查：
+  # - 本机形态 B 实际读取 ~/.gemini/config/skills、~/.agents/skills、项目 .agents/skills（不读项目 .claude/skills）
+  # - 云端形态 A 挂载 ~/.gemini/skills，其 lookup_skill 会盖过项目副本（含 .agents/skills 与 .claude/skills）
+  local ag_cands=("$HOME/.gemini/skills/hq" "$HOME/.gemini/config/skills/hq" "$HOME/.agents/skills/hq" "$dp/.agents/skills/hq")
+  local has_gem_skills=0
+  [ -f "$HOME/.gemini/skills/hq/SKILL.md" ] && { has_gem_skills=1; ag_cands+=("$dp/.claude/skills/hq"); }
+  local AG_P=() AG_V=() AG_R=() cand rp ver
   for cand in "${ag_cands[@]}"; do
     if [ -f "$cand/SKILL.md" ]; then
       rp=$(cd "$cand" && pwd -P)
       if ! in_list "$rp" ${AG_R[@]+"${AG_R[@]}"}; then
         ver=$(marker_version "$cand/.hq-install.json")
         AG_P+=("$cand"); AG_V+=("${ver:-无安装记录}"); AG_R+=("$rp")
-        [ $idx -lt 4 ] && has_agy=1
       fi
     fi
-    idx=$((idx+1))
   done
-  if [ ${#AG_P[@]} -ge 2 ] && [ $has_agy -eq 1 ]; then
+  if [ ${#AG_P[@]} -ge 2 ]; then
     local desc="" diff_v=0 first_v="" k
     for k in "${!AG_P[@]}"; do
       local tag="${AG_V[$k]}"; [ "$tag" != "无安装记录" ] && tag="v${tag}"
@@ -582,7 +599,11 @@ dup_notes() {
       [ "${AG_V[$k]}" = "无安装记录" ] && diff_v=1
     done
     echo "注意: Antigravity 多目录并存 hq：${desc}。"
-    echo "      加载优先级：个人账号级 ~/.gemini/skills 优先于 ~/.gemini/config/skills、~/.agents/skills 与项目副本（.agents/skills、.claude/skills）；远程云端容器（形态 A）的 lookup_skill 加载的是账号级挂载的 ~/.gemini/skills。"
+    if [ $has_gem_skills -eq 1 ]; then
+      echo "      加载优先级（云端形态 A）：账号级 ~/.gemini/skills 会被 lookup_skill 优先加载，盖过项目副本（.agents/skills、.claude/skills）与 ~/.agents/skills。"
+    else
+      echo "      加载优先级（本机形态 B）：工作区 .agents/skills > 全局 ~/.gemini/config/skills > ~/.agents/skills；建议用户级只保留 ~/.agents/skills 一份，避免重复加载或版本漂移。"
+    fi
     [ $diff_v -eq 1 ] && echo "      各副本版本不一致（或含无安装记录副本），Antigravity 可能仍在加载旧版；建议只留一份，或用 install.sh --update --host antigravity --force（形态 A 另经 /hq --update 调用 update_skill）同步到同一版本。"
   fi
   plug=$(find "$HOME/.claude/plugins/cache" -path '*hq-orchestrator*' -path '*/skills/hq/SKILL.md' 2>/dev/null | head -1)

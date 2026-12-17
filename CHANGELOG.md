@@ -25,6 +25,21 @@
 
 ---
 
+## 未发布
+
+### Antigravity 本机单目录收敛与 `dup_notes` 去噪：形态 B 统一落 `~/.agents/skills`，仅形态 A 写 `~/.gemini/skills`
+- **改动**（`adapters/hosts.tsv`、`install.sh`、`skills/hq/references/hosts/antigravity.md`、`README.md`、`README.zh-CN.md`、`tests/test_install.sh`）：
+  - **按形态自动选择主目录**：`adapters/hosts.tsv` 将 `antigravity` 默认主目录回归 `agents`（`~/.agents/skills`），`reads` 保留 `agents,gemini-skills,gemini-config`；`install.sh` 新增 `is_agy_form_a()` 与 `host_prim()`——本机形态 B（无 `/opt/antigravity/bin`、`agy-plugin-proxy` 与 `~/.gemini/skills`）无论 `--host antigravity`、`--host auto` 还是 `--layout per-host` 均只落唯一用户级目录 `~/.agents/skills`，不再凭空新建 `~/.gemini/skills`；仅在形态 A（云端 devbox）或已存在 `~/.gemini/skills` 时使用 `~/.gemini/skills` 并保留全部无记录接管与非孤儿保护。
+  - **收紧 `dup_notes()` 告警与优先级文案**：本机形态 B 不再把项目 `.claude/skills/hq`（仅 Claude Code 读取）误报为 Antigravity 多目录并存，仅在 `~/.gemini/config/skills`、`~/.agents/skills`、工作区 `.agents/skills` 真正并存时提示并按本机优先级（工作区 `.agents/skills` > 全局 `~/.gemini/config/skills` > `~/.agents/skills`）建议用户级只留 `~/.agents/skills` 一份；仅当 `~/.gemini/skills/hq` 存在（形态 A）时纳入项目 `.claude/skills/hq` 检查并提示账号级 `lookup_skill` 覆盖风险。
+- **原因/假设**：v0.25.2 在 macOS 本机实测发现，Antigravity 桌面端与 `agy` 已原生读取 `~/.agents/skills`，把默认主目录设为 `~/.gemini/skills` 会导致本机单装 `--host antigravity` 或 `--layout per-host` 凭空多出一份副本；同时在含 `.claude/skills/hq` 的仓库里跑 `--update --host auto` 会对本机不读取的 `.claude/skills` 弹出误报提示。假设按形态分流主目录并收紧 `dup_notes()` 判定后，本机用户只维护单一 `~/.agents/skills`，云端形态 A 仍完整保留 `~/.gemini/skills` 探测、非孤儿升级与 `update_skill` 同步。
+- **验收指标**：`tests/test_install.sh` 157 项全过（覆盖形态 B 不新建 `~/.gemini/skills`、形态 A 仍落 `~/.gemini/skills`、`dup_notes` 形态 B 不误报 `.claude/skills`、形态 A 仍告警 `.gemini/skills` 与 `.claude/skills` 并存）；`tests/test_release.sh` 与文档一致性/宿主单测全过；本机仓库实跑 `bash install.sh --list` 与 `--update --host auto` 无多余告警。
+- **验证方式**：回归：`tests/test_install.sh`、`tests/test_doc_consistency.py`、`tests/test_doc_wiring.py`、`tests/test_host_verification.py`、`tests/test_release.sh`（157 + 14 + 81 项全部通过）
+- **验收判定**：不适用：目录分流与告警去噪由固定回归测试把关。
+- **状态**：待验证
+- **复盘报告**：无（基于 v0.25.2 macOS 本机实测优化）
+
+---
+
 ## v0.25.2（2026-12-17）
 
 ### Antigravity 目录与升级适配：解除 `~/.gemini/skills` 废弃标记，补全形态 A 探测、无记录副本安全接管与 `update_skill` 流程

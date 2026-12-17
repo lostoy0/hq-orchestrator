@@ -108,9 +108,9 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 ## 4. 安装与调用
 
 - **安装与升级**：
-  - `./install.sh --host antigravity`（个人范围默认装到 `~/.gemini/skills`；`--scope project` 装到 `<项目>/.agents/skills`）。与 `codex` 同装且用默认 `--layout minimal` 时共用 `~/.agents/skills` 以免本机出现双份分裂（`--layout per-host` 则分别装到 `~/.agents/skills` 与 `~/.gemini/skills`）。
+  - `./install.sh --host antigravity`：**本机形态 B** 默认统一装到 `~/.agents/skills`（与 Codex / OpenCode / dsh 共享唯一用户级目录，不额外新建 `~/.gemini/skills`）；**云端形态 A**（检测到 `/opt/antigravity/bin`、`agy-plugin-proxy` 或已存在 `~/.gemini/skills`）默认装到 `~/.gemini/skills`；`--scope project` 统一装到 `<项目>/.agents/skills`。
   - `./install.sh --host auto` 同时探测形态 B（`agy`、`~/.gemini/antigravity-cli`、`~/.gemini/antigravity`、`~/.gemini/config/skills`）与形态 A（`/opt/antigravity/bin`、`agy-plugin-proxy`、`~/.gemini/skills`）。
-  - 对 Antigravity Customizations / `update_skill` 同步过来、缺少 `.hq-install.json` 的 `~/.gemini/skills/hq*` 既有副本，`--list` 与 `--update` 会明确识别并展示差异、默认不覆盖（退出码 3），确认后加 `--force` 备份至 `~/.hq-orchestrator/backup/` 并安全接管；云端容器（形态 A）持久化更新账号级技能须按 `../update.md` 第 4b 步经 `update_skill` 同步。云端项目可按需同时保留项目内副本（`.agents/skills/` 或 `.claude/skills/`），注意保持与账号级 `~/.gemini/skills` 版本一致（`install.sh --list` 会提示多目录并存与加载优先级）。
+  - 对 Antigravity Customizations / `update_skill` 同步过来、缺少 `.hq-install.json` 的 `~/.gemini/skills/hq*` 或 `~/.gemini/config/skills/hq*` 既有副本，`--list` 与 `--update` 会明确识别并展示差异、默认不覆盖（退出码 3），确认后加 `--force` 备份至 `~/.hq-orchestrator/backup/` 并安全接管；云端容器（形态 A）持久化更新账号级技能须按 `../update.md` 第 4b 步经 `update_skill` 同步。本机形态 B 建议用户级只留 `~/.agents/skills` 一份（优先级：工作区 `.agents/skills` > 全局 `~/.gemini/config/skills` > `~/.agents/skills`，不读项目 `.claude/skills`）；形态 A 下 `lookup_skill` 优先加载账号级 `~/.gemini/skills`（盖过项目 `.agents/skills` / `.claude/skills`），多目录并存时 `install.sh --list` 会按形态提示优先级。
 - **调用**：在云端、桌面端或 `agy` 会话里输入 `/hq <目标>`、`/hq --stay`、`/hq --stay --fed`（联邦常驻）、`/hq --pack [N]`、`/hq --lock`、`/hq --sync`、`/hq --unlock <id>`、`/hq --handoff`、`/hq --report`（即时出汇报/同步卡片）、`/hq --stop`（如 `/hq --stop --push`，安全刹车收口并推送）、`/hq-retro`、`/hq-plan` 等；也可以直接说中文短句（“进入联邦司令部模式”“打包 3 组启动包”“生成接班提示词”“出同步卡片”“安全停下”“收口并推送”）或粘贴三张协议卡片。非交互运行（仅本地）：`agy -p "/hq <目标>"`。
 - **找脚本**：按 `SKILL.md` 第 1 步“技能根”的顺序：当前生效的技能根 → `~/.hq/skill-path` → 那里的查找命令（已含 `~/.gemini/config/skills`）；脚本在 `<hq>/scripts/`。
 - **worktree 与归并**：

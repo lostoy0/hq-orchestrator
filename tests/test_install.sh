@@ -35,10 +35,15 @@ fresh; HOME="$T/h" DSH_HOME="$T/dh" bash "$INST" --host dsh --scope project --pr
 # 5c. all（v0.4 起为全部登记宿主 + 最小目录集合）：只装 ~/.agents 和 ~/.claude 两处
 fresh; inst --host all; rc=$?
 [ $rc = 0 ] && [ -f "$T/h/.claude/skills/hq/SKILL.md" ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.dsh" ] && [ ! -e "$T/h/.config" ] && [ ! -e "$T/h/.cursor" ] && ok "all 最小集合只装两处" || bad "all" "rc=$rc"
-# 5c'. all --layout per-host：六个工具各自的专属目录（含 antigravity 的 ~/.gemini/skills）
-fresh; inst --host all --layout per-host; rc=$?
+# 5c'. all --layout per-host：本机形态 B 装 5 处（codex 与 antigravity 统一用 ~/.agents/skills，不新建 ~/.gemini/skills）；形态 A 装 6 处（含 ~/.gemini/skills）
+fresh; HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host all --layout per-host >"$T/out" 2>&1; rc=$?
+n=0; for d in .claude/skills .agents/skills .dsh/skills .config/opencode/skills .cursor/skills; do [ -f "$T/h/$d/hq/SKILL.md" ] && n=$((n+1)); done
+[ $rc = 0 ] && [ $n = 5 ] && [ ! -e "$T/h/.gemini/skills" ] && ok "all per-host 本机形态 B 装 5 处且不新建 ~/.gemini/skills" || bad "all per-host form B" "rc=$rc n=$n"
+fresh; mkdir -p "$T/opt-agy"
+HOME="$T/h" HQ_NO_CMD_DETECT=1 HQ_ANTIGRAVITY_OPT_DIR="$T/opt-agy" bash "$INST" --host all --layout per-host >"$T/out" 2>&1; rc=$?
 n=0; for d in .claude/skills .agents/skills .gemini/skills .dsh/skills .config/opencode/skills .cursor/skills; do [ -f "$T/h/$d/hq/SKILL.md" ] && n=$((n+1)); done
-[ $rc = 0 ] && [ $n = 6 ] && ok "all per-host 六处都装" || bad "all per-host" "rc=$rc n=$n"
+[ $rc = 0 ] && [ $n = 6 ] && ok "all per-host 云端形态 A 装 6 处（含 ~/.gemini/skills）" || bad "all per-host form A" "rc=$rc n=$n"
+rm -rf "$T/opt-agy"
 
 # 5d. both 仍兼容：只装 claude + codex
 fresh; inst --host both; rc=$?
@@ -120,29 +125,36 @@ fresh; inst --host all; grep -q "注意: opencode 会从 2 个目录" "$T/out" &
 fresh; mkdir -p "$T/h/.cursor" "$T/h/.dsh"
 HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host auto >"$T/out" 2>&1; rc=$?
 [ $rc = 0 ] && [ -f "$T/h/.cursor/skills/hq/SKILL.md" ] && [ -f "$T/h/.dsh/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.claude" ] && ok "auto 检测到 cursor、dsh 并安装" || bad "auto" "rc=$rc"
-# 14b. antigravity（v0.19.0 起作宿主；个人默认 ~/.gemini/skills，与 codex 最小集合共用 ~/.agents/skills；项目范围 <项目>/.agents/skills）
-fresh; inst --host antigravity; rc=$?
-[ $rc = 0 ] && [ -f "$T/h/.gemini/skills/hq/SKILL.md" ] && [ -f "$T/h/.gemini/skills/hq-plan/SKILL.md" ] && [ ! -e "$T/h/.agents" ] && ok "antigravity/user 装到 ~/.gemini/skills" || bad "antigravity/user" "rc=$rc"
+# 14b. antigravity（本机形态 B 统一落 ~/.agents/skills 不多建目录；云端形态 A 或已有 ~/.gemini/skills 时落 ~/.gemini/skills；项目范围 <项目>/.agents/skills）
+fresh; HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host antigravity >"$T/out" 2>&1; rc=$?
+[ $rc = 0 ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && [ -f "$T/h/.agents/skills/hq-plan/SKILL.md" ] && [ ! -e "$T/h/.gemini" ] && ok "antigravity/user 本机形态 B 装到 ~/.agents/skills 且不新建 ~/.gemini/skills" || bad "antigravity/user form B" "rc=$rc"
+fresh; mkdir -p "$T/h/.gemini/skills"
+HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host antigravity >"$T/out" 2>&1; rc=$?
+[ $rc = 0 ] && [ -f "$T/h/.gemini/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.agents" ] && ok "antigravity/user 已有 ~/.gemini/skills 时装到 ~/.gemini/skills" || bad "antigravity/user form A" "rc=$rc"
 fresh; inst --host antigravity --scope project --project-dir "$T/p"; rc=$?
 [ $rc = 0 ] && [ -f "$T/p/.agents/skills/hq/SKILL.md" ] && [ ! -e "$T/p/.gemini" ] && ok "antigravity/project 装到 <项目>/.agents/skills" || bad "antigravity/project" "rc=$rc"
 fresh; inst --host antigravity --scope project --project-dir "$T/p" --layout per-host; rc=$?
 [ $rc = 0 ] && [ -f "$T/p/.agents/skills/hq/SKILL.md" ] && [ ! -e "$T/p/.gemini" ] && ok "antigravity/project per-host 退回到 <项目>/.agents/skills" || bad "antigravity/project per-host" "rc=$rc"
-fresh; inst --host codex,antigravity; rc=$?
+fresh; HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host codex,antigravity >"$T/out" 2>&1; rc=$?
 [ $rc = 0 ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.gemini" ] && [ ! -e "$T/h/.codex/skills" ] && grep -q "供 codex antigravity 读取" "$T/out" && ok "codex,antigravity 最小集合共用 ~/.agents/skills" || bad "min codex,antigravity" "rc=$rc"
-fresh; inst --host codex,antigravity --layout per-host; rc=$?
-[ $rc = 0 ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && [ -f "$T/h/.gemini/skills/hq/SKILL.md" ] && grep -q "注意: antigravity 会从 2 个目录" "$T/out" && ok "codex,antigravity per-host 两处都装并提示重复读取" || bad "per-host codex,antigravity" "rc=$rc"
+fresh; HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host codex,antigravity --layout per-host >"$T/out" 2>&1; rc=$?
+[ $rc = 0 ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.gemini" ] && ok "codex,antigravity 本机形态 B per-host 也只装 ~/.agents/skills（无重复目录）" || bad "per-host codex,antigravity form B" "rc=$rc"
+fresh; mkdir -p "$T/opt-agy"
+HOME="$T/h" HQ_NO_CMD_DETECT=1 HQ_ANTIGRAVITY_OPT_DIR="$T/opt-agy" bash "$INST" --host codex,antigravity --layout per-host >"$T/out" 2>&1; rc=$?
+[ $rc = 0 ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && [ -f "$T/h/.gemini/skills/hq/SKILL.md" ] && grep -q "注意: antigravity 会从 2 个目录" "$T/out" && ok "codex,antigravity 形态 A per-host 两处都装并提示重复读取" || bad "per-host codex,antigravity form A" "rc=$rc"
+rm -rf "$T/opt-agy"
 fresh; mkdir -p "$T/h/.gemini/antigravity-cli"
 HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host auto >"$T/out" 2>&1; rc=$?
-[ $rc = 0 ] && [ -f "$T/h/.gemini/skills/hq/SKILL.md" ] && ok "auto 按 ~/.gemini/antigravity-cli 检测到 antigravity（形态 B）" || bad "auto antigravity" "rc=$rc"
+[ $rc = 0 ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.gemini/skills" ] && ok "auto 按 ~/.gemini/antigravity-cli 检测到 antigravity（形态 B -> ~/.agents/skills）" || bad "auto antigravity" "rc=$rc"
 fresh; mkdir -p "$T/h/.gemini/antigravity"
 HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host auto >"$T/out" 2>&1; rc=$?
-[ $rc = 0 ] && [ -f "$T/h/.gemini/skills/hq/SKILL.md" ] && ok "auto 按 ~/.gemini/antigravity 检测到 antigravity（桌面端）" || bad "auto antigravity app" "rc=$rc"
+[ $rc = 0 ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.gemini/skills" ] && ok "auto 按 ~/.gemini/antigravity 检测到 antigravity（桌面端 -> ~/.agents/skills）" || bad "auto antigravity app" "rc=$rc"
 fresh; mkdir -p "$T/h/.gemini/skills"
 HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host auto >"$T/out" 2>&1; rc=$?
 [ $rc = 0 ] && [ -f "$T/h/.gemini/skills/hq/SKILL.md" ] && ok "auto 按 ~/.gemini/skills 检测到 antigravity（形态 A/Customizations）" || bad "auto antigravity skills" "rc=$rc $(tail -2 "$T/out")"
 fresh; mkdir -p "$T/h/.gemini/config/skills"
 HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host auto >"$T/out" 2>&1; rc=$?
-[ $rc = 0 ] && [ -f "$T/h/.gemini/skills/hq/SKILL.md" ] && ok "auto 按 ~/.gemini/config/skills 检测到 antigravity" || bad "auto antigravity config skills" "rc=$rc"
+[ $rc = 0 ] && [ -f "$T/h/.agents/skills/hq/SKILL.md" ] && [ ! -e "$T/h/.gemini/skills" ] && ok "auto 按 ~/.gemini/config/skills 检测到 antigravity（形态 B -> ~/.agents/skills）" || bad "auto antigravity config skills" "rc=$rc"
 fresh; mkdir -p "$T/opt-agy"
 HOME="$T/h" HQ_NO_CMD_DETECT=1 HQ_ANTIGRAVITY_OPT_DIR="$T/opt-agy" bash "$INST" --host auto >"$T/out" 2>&1; rc=$?
 [ $rc = 0 ] && [ -f "$T/h/.gemini/skills/hq/SKILL.md" ] && ok "auto 按 /opt/antigravity/bin（HQ_ANTIGRAVITY_OPT_DIR）检测到 antigravity（形态 A）" || bad "auto antigravity opt" "rc=$rc $(tail -2 "$T/out")"
@@ -430,11 +442,11 @@ inst --host claude --scope project --project-dir "$T/p"; inst --list --scope pro
 inst --uninstall --scope project --project-dir "$T/p"; rc=$?
 [ $rc = 0 ] && [ -z "$(ls -A "$T/p/.gemini/skills")" ] && ok "--uninstall 删除项目级 .gemini/skills 孤儿副本" || bad "C-20 proj gemini uninstall" "rc=$rc"
 
-# Antigravity ~/.gemini/skills 完整生命周期（安装 / --list / --update 不误判孤儿 / --uninstall）
-fresh; inst --host antigravity; rc=$?
+# Antigravity 形态 A ~/.gemini/skills 完整生命周期（安装 / --list / --update 不误判孤儿 / --uninstall）
+fresh; mkdir -p "$T/h/.gemini/skills"; inst --host antigravity; rc=$?
 [ $rc = 0 ] && [ -f "$T/h/.gemini/skills/hq/SKILL.md" ] && grep -q '"dir_key":"gemini-skills"' "$T/h/.gemini/skills/hq/.hq-install.json" \
   && [ "$(cat "$T/h/.hq/skill-path" 2>/dev/null)" = "$T/h/.gemini/skills/hq" ] \
-  && ok "antigravity 安装写入 ~/.gemini/skills 与安装记录、skill-path" || bad "agy lifecycle install" "rc=$rc"
+  && ok "antigravity 形态 A 安装写入 ~/.gemini/skills 与安装记录、skill-path" || bad "agy lifecycle install" "rc=$rc"
 inst --list; rc=$?
 [ $rc = 0 ] && grep -q '\.gemini/skills/hq  v' "$T/out" && ! grep -q '\.gemini/skills/hq.*孤儿' "$T/out" \
   && ok "--list 将 ~/.gemini/skills/hq* 识别为受管副本（非孤儿）" || bad "agy lifecycle list" "$(grep gemini "$T/out")"
@@ -481,13 +493,18 @@ inst --update --host antigravity --force; rc=$?
   && [ -n "$(find "$T/h/.hq-orchestrator/backup" -path '*/.gemini/skills/hq/SKILL.md' 2>/dev/null)" ] \
   && ok "update_skill 同步的副本经 --force 备份接管并补全安装记录" || bad "agy update_skill force" "rc=$rc $(tail -4 "$T/out")"
 
-# Antigravity 多目录并存 dup_notes 告警（~/.gemini/skills 与项目 .claude/skills、~/.agents/skills、~/.gemini/config/skills）
+# Antigravity 多目录并存 dup_notes 告警（云端形态 A ~/.gemini/skills 与项目 .claude/skills、~/.agents/skills；本机形态 B ~/.gemini/config/skills 与 ~/.agents/skills/项目 .agents/skills；不误报 ~/.agents/skills 与项目 .claude/skills）
 fresh; inst --host claude --scope project --project-dir "$T/p"
 mkdir -p "$T/h/.gemini/skills"; cp -R "$RD/skills/hq" "$T/h/.gemini/skills/hq"
 inst --list --scope project --project-dir "$T/p"; rc=$?
 [ $rc = 0 ] && grep -q "Antigravity 多目录并存" "$T/out" && grep -q '\.gemini/skills/hq' "$T/out" && grep -q '\.claude/skills/hq' "$T/out" \
-  && ok "dup_notes 告警 ~/.gemini/skills 与项目 .claude/skills 并存及优先级" || bad "dup agy proj-claude" "$(grep -A3 'Antigravity' "$T/out")"
-fresh; inst --host antigravity; inst --host codex
+  && ok "dup_notes 告警形态 A ~/.gemini/skills 与项目 .claude/skills 并存及优先级" || bad "dup agy proj-claude" "$(grep -A3 'Antigravity' "$T/out")"
+fresh; inst --host claude --scope project --project-dir "$T/p"
+HOME="$T/h" HQ_NO_CMD_DETECT=1 bash "$INST" --host antigravity >"$T/out" 2>&1
+inst --list --scope project --project-dir "$T/p"; rc=$?
+[ $rc = 0 ] && ! grep -q "Antigravity 多目录并存" "$T/out" \
+  && ok "dup_notes 本机形态 B 不误报 ~/.agents/skills 与项目 .claude/skills 并存" || bad "dup agy no false positive" "$(grep -A3 'Antigravity' "$T/out")"
+fresh; mkdir -p "$T/h/.gemini/skills"; inst --host antigravity; inst --host codex
 inst --list; rc=$?
 [ $rc = 0 ] && grep -q "Antigravity 多目录并存" "$T/out" && grep -q '\.gemini/skills/hq' "$T/out" && grep -q '\.agents/skills/hq' "$T/out" \
   && ok "dup_notes 告警 ~/.gemini/skills 与 ~/.agents/skills 并存" || bad "dup agy user-agents" "$(grep -A3 'Antigravity' "$T/out")"
@@ -495,7 +512,7 @@ fresh; mkdir -p "$T/h/.gemini/config/skills"; cp -R "$RD/skills/hq" "$T/h/.gemin
 inst --host antigravity --scope project --project-dir "$T/p"
 inst --list --scope project --project-dir "$T/p"; rc=$?
 [ $rc = 0 ] && grep -q "Antigravity 多目录并存" "$T/out" && grep -q '\.gemini/config/skills/hq' "$T/out" && grep -q '\.agents/skills/hq' "$T/out" \
-  && ok "dup_notes 告警 ~/.gemini/config/skills 与项目 .agents/skills 并存" || bad "dup agy config-proj" "$(grep -A3 'Antigravity' "$T/out")"
+  && ok "dup_notes 告警本机形态 B ~/.gemini/config/skills 与项目 .agents/skills 并存" || bad "dup agy config-proj" "$(grep -A3 'Antigravity' "$T/out")"
 
 # F7-5 (C-21) 本地改过 calibration.md：--update 列出差异、不改（退出码 3）；--force 覆盖但另存；会降级时拒绝；同版本同内容不重写
 fresh; inst --host claude; C="$T/h/.claude/skills/hq/calibration.md"; echo "| Claude Code | 我的自定义映射 |" >>"$C"
