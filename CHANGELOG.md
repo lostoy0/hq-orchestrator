@@ -25,7 +25,7 @@
 
 ---
 
-## 未发布
+## v0.25.2（2026-12-17）
 
 ### Antigravity 目录与升级适配：解除 `~/.gemini/skills` 废弃标记，补全形态 A 探测、无记录副本安全接管与 `update_skill` 流程
 - **改动**（`adapters/skill-dirs.tsv`、`adapters/hosts.tsv`、`install.sh`、`skills/hq/references/update.md`、`skills/hq/references/hosts/antigravity.md`、`README.md`、`README.zh-CN.md`、`tests/test_install.sh`）：

@@ -13,6 +13,7 @@
 | 安装脚本装的副本 | `<hq>/.hq-install.json` 存在 | 往下走第 2 步；`<ver>` 取其中的 `version` |
 | Claude Code 插件 | `<hq>` 在 `~/.claude/plugins/` 下 | 插件只能由用户在 Claude Code 里更新：告诉用户运行 `/plugin marketplace update hq-orchestrator-marketplace`，再在 `/plugin` 里更新 `hq-orchestrator`。仍执行第 2、3 步的 `--list`，检查有没有和插件并存的副本 |
 | 插件源码仓库 | `<hq>` 的上两级有 `install.sh` 和 `.claude-plugin/` | 这是开发副本，不处理；告诉用户在仓库里 `git pull` |
+| Antigravity Customizations 副本 | `<hq>` 在 `~/.gemini/skills` 或 `~/.gemini/config/skills` 且无 `.hq-install.json` | Antigravity 的 `update_skill` / Customizations 同步默认不保留 `.hq-install.json`；不要直接当“手动复制”停下：第 2 步从 `main` 或当前已知标签取 `install.sh`（配合 `--latest` 自动切到最新正式版），跑完第 3、4 步后走第 4b 步同步账号级技能 |
 | 没有安装记录 | 以上都不是 | 手动复制或 v0.3 及更早装的，脚本不处理。给出重装命令 `install.sh --host <宿主> --scope <user\|project> --force`，问用户要不要执行 |
 
 ## 2. 取安装脚本
@@ -50,14 +51,27 @@ bash "$T/install.sh" --update --latest --scope user
 
 脚本先暂存、核对整套新文件，全部成功才换上；任何一步失败都恢复原有副本。失败时：
 
-- 退出码 3（副本有本地改动，或已装的版本比要装的新）：脚本**没有改任何文件**，输出里有“本地改动”“不降级”和每个改过文件的差异。把差异转述给用户（文件多时列文件名和前几行），问用户：保留改动就不升级（或先把改动挪到项目自己的文件里，如 `.hq/PLAYBOOK.md`）；确定覆盖就加 `--force` 重跑同一条命令，旧副本会另存到 `~/.hq-orchestrator/backup/<时间>/`（`$HQ_CACHE_DIR` 可改）。不要自己决定加 `--force`。
+- 退出码 3（副本有本地改动、Antigravity 目录无安装记录需接管，或已装的版本比要装的新）：脚本**没有改任何文件**，输出里有“本地改动”“无安装记录（Antigravity）”“不降级”和每个改过文件的差异（若仅 `SKILL.md` 首尾空白不同，也会明确说明）。把差异转述给用户（文件多时列文件名和前几行），问用户：保留改动就不升级（或先把改动挪到项目自己的文件里，如 `.hq/PLAYBOOK.md`）；确定覆盖/接管就加 `--force` 重跑同一条命令，旧副本会另存到 `~/.hq-orchestrator/backup/<时间>/`（`$HQ_CACHE_DIR` 可改）。不要自己决定加 `--force`。
 - 退出码 5（下载失败、查不到版本、安装包不完整）：通常是不能联网。按 `blockers.md` 的 network 缺口处理，告诉用户在能联网的终端运行同样的命令，并把命令写全。已装副本没动过。
 - 退出码 6（写入失败）：已装副本已恢复原样（恢复不了时输出里写了旧副本在哪、怎么移回），把错误原样告诉用户（常见是目录没有写权限或磁盘满），不加 `--force` 重试。
 - 其他非 0：把错误原样告诉用户，不加 `--force` 重试。
 
+## 4b. Antigravity 专属：账号级 Customizations 同步（`update_skill`）
+
+在 Antigravity 宿主下，跑完第 4 步的 `install.sh --update --latest` 后，还须检查账号级 Customizations 技能（调用 `list_skills` 并核对 `~/.gemini/skills/hq*`）：
+
+- **何时执行**：当前处于 **形态 A（远程云端 devbox）**（只改容器本地 `~/.gemini/skills/` 不会持久化到账号 Customizations，重开容器会回退），或检测到账号级 `hq*` 仍停留在旧版本时。
+- **操作步骤**（先向用户说明新旧版本与影响，**经用户确认后再执行**）：
+  1. **构建干净暂存目录**：从 `install.sh --latest` 已下载的 `~/.hq-orchestrator/v<新版本>/skills/`（`$HQ_CACHE_DIR` 可改）复制全部 9 个技能（`hq`、`hq-retro`、`hq-plan`、`hq-prd`、`hq-research`、`hq-arch`、`hq-design`、`hq-blueprint`、`hq-launch`）到**工作区或用户主目录允许的路径内**（如 `<proj>/.hq/tmp-sync-skills/` 或 `~/.hq/tmp-sync-skills/`；**不要放在 `/tmp` 等工作区外路径**，`update_skill` 会拒绝工作区外目录）：
+     - 给 `hq` 附带仓库根的 `CHANGELOG.md`（复制到 `<暂存>/hq/CHANGELOG.md`）；
+     - 清除暂存目录内任何 `scope: project` 的安装记录（`rm -f <暂存>/*/.hq-install.json <暂存>/*/.hq-install.sum`），避免把项目元数据混进账号级 Customizations。
+  2. **逐个同步**：对全部 9 个技能依次调用 `update_skill(name=<技能名>, skill_dir=<暂存>/<技能名>)`。
+     - 已知行为（形态 A 已实测）：`update_skill` 会自动保留脚本可执行权限，但会剥离/裁剪 `SKILL.md` 首尾空白且不会保留 `.hq-install.json`（`install.sh --list` / `--update` 已兼容该情况）。
+  3. **清理与核验**：删除暂存目录（`rm -rf <暂存>`），再调用 `lookup_skill("hq")` 核验返回的 `SKILL.md` 与版本号/内容已立即切到新版。
+
 ## 5. 汇报
 
-1. **版本**：每份副本“旧版本 → 新版本”和路径。
+1. **版本**：每份副本“旧版本 → 新版本”和路径；若执行了第 4b 步，一并汇报 9 个技能的 `update_skill` 同步结果与 `lookup_skill("hq")` 核验结论。
 2. **改了什么**：读升级后副本里的 `CHANGELOG.md`（`<hq>/CHANGELOG.md`，随安装附带；没有时读下载缓存 `~/.hq-orchestrator/v<新版本>/CHANGELOG.md`，`$HQ_CACHE_DIR` 可改），列出旧版本之后各版本的标题；标了“不兼容”“不再支持”“移除”的改动单独写出来。移走的孤儿副本（输出里“移走孤儿副本”）和另存的旧副本（“另存到”）写明路径。
 3. **子代理模板和 Codex 放行规则**：`--update` 会把已装的 `hq-t0…t4` 模板和 `hq.rules` 与新版本比较，不同时输出 `注意:`、差异和刷新命令，但不自己改。把提醒转述给用户；用户同意后运行 `install.sh --update --with-agents`（模板，保留文件里填的模型和思考深度）或 `--with-codex-rules`（规则，放行路径沿用原文件），旧文件另存到备份目录。要换模型才用 `install.sh --host <宿主> --with-agents --model-map … --force` 重装。
 4. **重复安装**：脚本输出的 `注意:` 提醒原样转述，并给出建议（见 README.zh-CN.md“避免重复安装”）。

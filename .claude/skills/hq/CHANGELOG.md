@@ -25,6 +25,23 @@
 
 ---
 
+## v0.25.2（2026-12-17）
+
+### Antigravity 目录与升级适配：解除 `~/.gemini/skills` 废弃标记，补全形态 A 探测、无记录副本安全接管与 `update_skill` 流程
+- **改动**（`adapters/skill-dirs.tsv`、`adapters/hosts.tsv`、`install.sh`、`skills/hq/references/update.md`、`skills/hq/references/hosts/antigravity.md`、`README.md`、`README.zh-CN.md`、`tests/test_install.sh`）：
+  - **目录登记与 `LEGACY_DIRS` 解绑**：`install.sh` 将 `~/.gemini/skills` 移出 `LEGACY_DIRS`（仅保留原 Gemini CLI 项目级目录 `.gemini/skills` 作孤儿清理，继续拒绝 `--host gemini` 退出码 2）；`adapters/skill-dirs.tsv` 新增 `gemini-skills`（`~/.gemini/skills` / `-`）与 `gemini-config`（`~/.gemini/config/skills` / `-`）；`adapters/hosts.tsv` 将 `antigravity` 的专属目录设为 `gemini-skills`、`reads` 设为 `gemini-skills,gemini-config,agents`（单装 `antigravity` 落到 `~/.gemini/skills`，项目范围退回 `<项目>/.agents/skills`，与 `codex` 同装默认 `minimal` 共用 `~/.agents/skills` 防本机版本分裂，`per-host` 分别安装）。
+  - **形态 A 探测与 bash 3.2 兼容**：`hosts.tsv` 与 `install.sh` 的 `detect()` 支持多命令（`agy,agy-plugin-proxy`）及多目录（`~/.gemini/antigravity-cli`、`~/.gemini/antigravity`、`~/.gemini/skills`、`~/.gemini/config/skills`、`/opt/antigravity/bin`）；保持 `HQ_NO_CMD_DETECT=1` 屏蔽命令与系统绝对路径探测（另支持 `HQ_ANTIGRAVITY_OPT_DIR` 供回归测试），全程无关联数组且兼容 bash 3.2。
+  - **无 `.hq-install.json` 副本安全接管与 `dup_notes`**：`--list` 与 `--update` 识别 `~/.gemini/skills` / `~/.gemini/config/skills` 下由 Antigravity Customizations / `update_skill` 同步、缺少 `.hq-install.json` 的副本，对比新版本展示差异（兼容 `update_skill` 剥离点文件与裁剪 `SKILL.md` 首尾空白）、默认不覆盖（退出码 3），加 `--force` 才先备份至 `$CACHE/backup/` 后接管并补全全部 9 个技能及安装记录；旧版遗留的 `dir_key: gemini` 记录亦就地升级为 `antigravity` 而不当孤儿移走。`dup_notes()` 新增 Antigravity 多目录并存（`~/.gemini/skills`、`~/.gemini/config/skills`、`~/.agents/skills` 与项目 `.agents/skills` / `.claude/skills`）告警与加载优先级说明。
+  - **文档与升级流程**：`skills/hq/references/update.md` 新增第 4b 节 Antigravity 账号级 Customizations 同步流程（形态 A 或账号级停在旧版时经用户确认在工作区/主目录内建干净暂存目录、`hq` 附带 `CHANGELOG.md` 并剥离 `scope: project` 安装记录、逐个调用 `update_skill(name, skill_dir)` 同步 9 个技能、清理后 `lookup_skill("hq")` 核验）；同步更新 `skills/hq/references/hosts/antigravity.md`（§1.3、§4）与中英文 `README`。
+- **原因/假设**：v0.25.1 实测发现 `install.sh` 仍把 `~/.gemini/skills` 当废弃目录（有 `.hq-install.json` 会被 `--update` 当孤儿移走，无记录的 Customizations 副本则被跳过致 `lookup_skill` 长期停在旧版），`detect()` 漏检形态 A（`/opt/antigravity/bin`、`agy-plugin-proxy`、`~/.gemini/skills`），且云端 devbox 仅改本地磁盘不持久化。假设解绑 `LEGACY_DIRS`、补全形态 A 探测、引入差异展示+备份接管路径并在 `/hq --update` 补齐 `update_skill` 流程后，Antigravity 本地与云端形态的安装、检测、去重与升级均不再误删或遗漏个人技能副本。
+- **验收指标**：`tests/test_install.sh` 153 项全过（覆盖形态 A/B 探测、`~/.gemini/skills` 安装/列出/升级不误判孤儿/卸载、无 `.hq-install.json` 副本防误覆盖与 `--force` 备份接管、多目录 `dup_notes`、`--host gemini` 退出码 2 及 bash 3.2 多字节变量检查，改动前新增 21 项全部失败）；`tests/test_doc_consistency.py`、`tests/test_doc_wiring.py`、`tests/test_host_verification.py`、`tests/test_preflight.py`、`tests/test_release.sh` 及全量单测通过。
+- **验证方式**：回归：`tests/test_install.sh`、`tests/test_doc_consistency.py`、`tests/test_doc_wiring.py`、`tests/test_host_verification.py`、`tests/test_preflight.py`、`tests/test_release.sh`（改动前 21 项失败，改动后全部通过）
+- **验收判定**：不适用：安装、探测、接管、多目录提示与文档接线均由固定回归测试把关。
+- **状态**：待验证
+- **复盘报告**：无（基于 v0.25.1 Antigravity 形态 A 实测问题修复）
+
+---
+
 ## v0.25.1（2026-12-17）
 
 来源：x-miniapp 复盘 `.hq/retro/2026-12-17.md`（3 次运行 / 20 个任务，antigravity/A 形态 A 远程云端 devbox，基线 v0.25.0）。
