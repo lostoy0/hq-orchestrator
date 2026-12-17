@@ -746,13 +746,15 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.25.1/ins
 | `CODEX_AGENTS_DIR`、`OPENCODE_AGENTS_DIR` | 改放子代理模板的目录 | `CODEX_AGENTS_DIR=~/tmp/agents` |
 | `CODEX_RULES_DIR` | 改放 Codex 放行规则的目录 | `CODEX_RULES_DIR=~/tmp/rules` |
 
-**会装到哪里**：`--host auto` 按命令（`claude`、`codex`、`opencode`、`cursor-agent`）或配置目录（`~/.claude`、`~/.codex`、`~/.dsh`、`~/.config/opencode`、`~/.cursor`）检测本机装了哪些工具。很多工具会读同一个目录，默认只装到能覆盖所选工具的最少目录，同一工具不会读到两份；全部工具时只装两处：
+**会装到哪里**：`--host auto` 按命令（`claude`、`codex`、`opencode`、`agy`、`agy-plugin-proxy`、`cursor-agent`）或配置/运行目录（`~/.claude`、`~/.codex`、`~/.dsh`、`~/.config/opencode`、`~/.gemini/antigravity-cli`、`~/.gemini/antigravity`、`~/.gemini/skills`、`~/.gemini/config/skills`、`/opt/antigravity/bin`、`~/.cursor`）检测本机装了哪些工具。很多工具会读同一个目录，默认（`--layout minimal`）只装到能覆盖所选工具的最少目录，避免同机版本分裂；全部工具时只装两处（`~/.claude/skills` 与 `~/.agents/skills`），单独装 `antigravity`（或只在 Antigravity 环境/云端 devbox 跑 `--host auto`）则装到 `~/.gemini/skills`：
 
 | 目录（个人 / 项目范围） | 读取它的工具 |
 |---|---|
+| `~/.gemini/skills` / `-`（项目范围退回到 `<项目>/.agents/skills`） | antigravity（个人默认目录；Customizations 挂载目录） |
+| `~/.gemini/config/skills` / `-` | antigravity（`--list` / `--update` 纳入扫描） |
 | `~/.agents/skills` / `<项目>/.agents/skills` | codex、dsh、opencode、antigravity |
 | `~/.claude/skills` / `<项目>/.claude/skills` | claude、opencode、cursor |
-| 各工具专属目录（只装一个工具时使用） | `${DSH_HOME:-~/.dsh}/skills`、`~/.config/opencode/skills`、`~/.cursor/skills`（项目范围为 `.dsh/`、`.opencode/`、`.cursor/` 下的 `skills/`） |
+| 各工具专属目录（只装一个工具或 `--layout per-host` 时使用） | `${DSH_HOME:-~/.dsh}/skills`、`~/.config/opencode/skills`、`~/.cursor/skills`（项目范围为 `.dsh/`、`.opencode/`、`.cursor/` 下的 `skills/`） |
 
 OpenCode 同时读前两个目录，Claude Code 和 Codex 都装时它会看到两份同名技能，按其规则只加载一份。
 
@@ -816,6 +818,7 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 |---|---|---|
 | 个人副本（`~/.claude/skills/hq`）+ 项目内副本（`.claude/skills/hq`） | 同名技能个人优先：本地只加载个人副本，项目副本被**静默遮蔽**，不额外占 token。项目副本升级了、个人副本没升级时，本地跑的仍是旧版；云端会话读不到个人目录，用的是项目副本，本地和云端行为可能不一致 | 要支持云端就只留项目副本，删掉个人副本（`./install.sh --uninstall`）；只在本地用就只留个人副本。两份都留时保持同一版本 |
 | 插件 + 任意副本（个人或项目） | 插件技能带命名空间，两边**都会加载**：同时出现 `/hq` 和 `/hq-orchestrator:hq`，9 个技能的名字和描述在每个会话都多占一份上下文；模型可能选到任意一个，两份版本会慢慢不一致 | 二选一：只用插件就删掉副本；要在本地改插件、调试就保留，调试时明确用 `/hq` |
+| Antigravity 多目录并存（`~/.gemini/skills`、`~/.gemini/config/skills`、`~/.agents/skills` 与项目 `.agents/skills` / `.claude/skills`） | 个人账号级 Customizations（`~/.gemini/skills`）优先于 `~/.gemini/config/skills`、`~/.agents/skills` 与项目副本；在 Antigravity 远程云端容器（形态 A）中，`lookup_skill` 加载的是账号级挂载的 `~/.gemini/skills`，只升 `.claude/skills` 会导致 Antigravity 继续跑旧版 | 本机建议只留一份；必须并存时保持同一版本（`./install.sh --update --host antigravity --force`，形态 A 另经 `/hq --update` 调用 `update_skill` 同步账号级技能） |
 | 有个人副本（装过 `--scope user`）时用其他任何一份 | 安装脚本写的 `~/.hq/skill-path` 指向个人副本，`/hq` 找辅助脚本（`resources.sh`、`cli-worker.sh`、`metrics.py` 等）时先读它，插件或项目副本可能配着个人副本里的旧脚本运行 | 同上，只留一份；或保持版本一致 |
 
 技能列表只放名字和描述，完整的 `SKILL.md` 在调用时才加载，所以重复安装的 token 开销只在“插件 + 副本”时出现，且不大；主要风险是**跑的不是你以为的那个版本**。台账和运行记录（`.hq/`、`~/.claude/hq/runs/`）不受影响，几份写的是同一处。不确定本地装了哪些时，运行 `./install.sh --list`（项目副本加 `--scope project --project-dir <路径>`）和 `ls ~/.claude/skills ~/.claude/plugins` 查看。
@@ -846,8 +849,8 @@ mkdir -p ~/.claude/skills && cp -r skills/hq skills/hq-retro skills/hq-plan skil
 
 - `--update` 会把副本更新成**正在运行的这份脚本**的版本。加 `--latest` 时先用 git 查仓库最新的发布标签（vX.Y.Z），比脚本新就下载那个版本的脚本来执行；不加时不联网，要先拿到新版本的脚本（用新标签的一行命令，或先 `git pull`）。已装的版本比脚本新时拒绝（退出码 3），不会降级。
 - 改过已装的副本（比如在 `calibration.md` 里加了自己的映射）：`--update` 先列出改过的文件和差异，不改任何文件（退出码 3）。要保留就不升级，或把改动挪到项目自己的文件里（如 `.hq/PLAYBOOK.md`）；确定覆盖就加 `--force`，旧副本另存到 `~/.hq-orchestrator/backup/<时间>/`。v0.24.6 及更早装的副本没有文件清单，判断不了时也会先另存再更新。
-- 新版本新增的技能（如 v0.6.0 的 `hq-plan`、v0.9.0 的 `hq-blueprint` 和 `hq-launch`）：`--update` 会补装到已更新 `hq` 的目录里。新版本去掉的技能、以及已不再支持的目录（如 `~/.gemini/skills`）里的副本，`--list` 标为“孤儿”，`--update` 移到备份目录，`--uninstall` 删除。
-- `--update` 只处理有安装记录的副本。v0.3 及更早装的、或手动复制的副本会被跳过并提示，用 `./install.sh --host <宿主> --force` 重装一次，以后就能正常 `--update`。
+- 新版本新增的技能（如 v0.6.0 的 `hq-plan`、v0.9.0 的 `hq-blueprint` 和 `hq-launch`）：`--update` 会补装到已更新 `hq` 的目录里。新版本去掉的技能、以及已不再支持的目录（如原 Gemini CLI 项目级 `.gemini/skills`）里的副本，`--list` 标为“孤儿”，`--update` 移到备份目录，`--uninstall` 删除。个人 `~/.gemini/skills` 已归 Antigravity 正式管理，不再当孤儿处理。
+- `--update` 默认不静默覆盖没有安装记录的副本：其他目录里 v0.3 及更早装的或手动复制的副本会被跳过并提示（用 `./install.sh --host <宿主> --force` 重装一次即可）；对 `~/.gemini/skills` / `~/.gemini/config/skills` 下由 Antigravity Customizations 或 `update_skill` 同步、缺少 `.hq-install.json` 的副本，`--list` 与 `--update` 会明确识别并列出差异、默认不改（退出码 3），确认后加 `--force` 备份到 `~/.hq-orchestrator/backup/` 并安全接管。在 Antigravity 远程云端容器（形态 A）里，`/hq --update` 还会引导经 `update_skill` 把全部 9 个技能持久化到账号级 Customizations。
 - 子代理模板（`--with-agents` 装的 `hq-t0…t4`）和 Codex 放行规则（`hq.rules`）：`--update` 会和新版本比较，不同时列出差异和刷新命令，但不自己改。加 `--with-agents` 刷新模板（保留文件里填的模型和思考深度），加 `--with-codex-rules` 刷新规则，旧文件另存。要换模型用 `./install.sh --host <宿主> --with-agents --model-map '…' --force` 重装。
 - 升级后重开会话，宿主才会读到新技能（Claude Code 也可运行 `/reload-skills`）。
 

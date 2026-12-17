@@ -5,8 +5,9 @@
 set -u
 HQ_VERSION=0.25.1
 SKILLS=(hq hq-retro hq-plan hq-prd hq-research hq-arch hq-design hq-blueprint hq-launch)  # 安装的技能目录（skills/<名>）；新增技能加在这里
-# 已从登记表去掉、但以前装过副本的目录（key 个人范围 项目范围）：--list 标为孤儿，--update 移到备份目录，--uninstall 删除
-LEGACY_DIRS="gemini ~/.gemini/skills .gemini/skills"   # v0.13.0 移除 Gemini CLI
+# 已从登记表去掉、但以前装过副本的目录（key 个人范围 项目范围；- 表示该范围不适用）：--list 标为孤儿，--update 移到备份目录，--uninstall 删除
+# v0.13.0 移除 Gemini CLI：项目级 .gemini/skills 仍标孤儿；个人 ~/.gemini/skills 自 Antigravity 适配起归 gemini-skills 正式管理
+LEGACY_DIRS="gemini - .gemini/skills"
 HQ_REPO_URL_DEFAULT=https://github.com/lostoy0/hq-orchestrator.git
 
 usage() {
@@ -51,7 +52,8 @@ hq-orchestrator 安装脚本 v${HQ_VERSION}
                          per-host 每个工具装到自己的专属目录
                          例：--host claude,codex --layout per-host
   目录对照：~/.claude/skills 被 claude、opencode、cursor 读取；
-           ~/.agents/skills 被 codex、dsh、opencode、antigravity 读取（详见 adapters/skill-dirs.tsv）
+           ~/.agents/skills 被 codex、dsh、opencode、antigravity 读取；
+           ~/.gemini/skills（个人默认）与 ~/.gemini/config/skills 被 antigravity 读取（详见 adapters/skill-dirs.tsv）
            dsh 也会读取 ~/.agents/skills，所以装过 codex 的不必再装 dsh
 
 ━━ 子代理档位模板（让 T0–T4 用不同模型，codex、opencode 有模板）━━
@@ -223,21 +225,36 @@ fi
 expand() { local s=$1; s=${s/@DSH_HOME@/${DSH_HOME:-$HOME/.dsh}}; s=${s/#\~/$HOME}; printf '%s' "$s"; }
 host_idx() { local i; for i in "${!H_ID[@]}"; do [ "${H_ID[$i]}" = "$1" ] && { echo "$i"; return 0; }; done; return 1; }
 dir_idx()  { local i; for i in "${!D_KEY[@]}"; do [ "${D_KEY[$i]}" = "$1" ] && { echo "$i"; return 0; }; done; return 1; }
-dir_path() { local i; i=$(dir_idx "$1") || return 1
-  if [ "$scope" = project ]; then printf '%s/%s' "$pdir" "${D_PROJ[$i]}"; else expand "${D_USER[$i]}"; fi; }
-legacy_path() { local i; for i in "${!L_KEY[@]}"; do [ "${L_KEY[$i]}" = "$1" ] || continue
-  if [ "$scope" = project ]; then printf '%s/%s' "$pdir" "${L_PROJ[$i]}"; else expand "${L_USER[$i]}"; fi; return 0; done; return 1; }
+dir_path() { local i p; i=$(dir_idx "$1") || return 1
+  if [ "$scope" = project ]; then p=${D_PROJ[$i]}; [ "$p" = - ] && return 1; printf '%s/%s' "$pdir" "$p"
+  else p=${D_USER[$i]}; [ "$p" = - ] && return 1; expand "$p"; fi; }
+legacy_path() { local i p; for i in ${L_KEY[@]+"${!L_KEY[@]}"}; do [ "${L_KEY[$i]}" = "$1" ] || continue
+  if [ "$scope" = project ]; then p=${L_PROJ[$i]}; [ "$p" = - ] && return 1; printf '%s/%s' "$pdir" "$p"
+  else p=${L_USER[$i]}; [ "$p" = - ] && return 1; expand "$p"; fi; return 0; done; return 1; }
 reads() { local i; i=$(host_idx "$1"); case ",${H_READS[$i]}," in *",$2,"*) return 0;; esac; return 1; }
 in_list() { local x n=$1; shift; for x in "$@"; do [ "$x" = "$n" ] && return 0; done; return 1; }
 
-detect() {  # 本机装了哪些工具：检测命令（HQ_NO_CMD_DETECT=1 时跳过，测试用）或检测目录存在
+detect() {  # 本机装了哪些工具：检测命令与系统绝对路径（HQ_NO_CMD_DETECT=1 时跳过，测试用）或检测用户目录存在
   local i out=()
   for i in "${!H_ID[@]}"; do
-    local c=${H_CMD[$i]} d=${H_DIR[$i]} hit=0
-    if [ "${HQ_NO_CMD_DETECT:-0}" != 1 ] && [ "$c" != - ] && command -v "$c" >/dev/null 2>&1; then hit=1; fi
+    local c=${H_CMD[$i]} d=${H_DIR[$i]} hit=0 old_ifs=$IFS
+    if [ "${HQ_NO_CMD_DETECT:-0}" != 1 ] && [ "$c" != - ]; then
+      local cc; IFS=,
+      for cc in $c; do command -v "$cc" >/dev/null 2>&1 && hit=1; done
+      IFS=$old_ifs
+    fi
     if [ "$d" != - ]; then
-      local dd old_ifs=$IFS; IFS=,
-      for dd in $d; do [ -d "$(expand "$dd")" ] && hit=1; done
+      local dd; IFS=,
+      for dd in $d; do
+        if [ "$dd" = /opt/antigravity/bin ] && [ -n "${HQ_ANTIGRAVITY_OPT_DIR:-}" ]; then
+          [ -d "$HQ_ANTIGRAVITY_OPT_DIR" ] && hit=1
+        else
+          case "$dd" in
+            /*) [ "${HQ_NO_CMD_DETECT:-0}" != 1 ] && [ -d "$dd" ] && hit=1;;
+            *)  [ -d "$(expand "$dd")" ] && hit=1;;
+          esac
+        fi
+      done
       IFS=$old_ifs
     fi
     if [ "${H_ID[$i]}" = dsh ] && [ -n "${DSH_HOME:-}" ]; then hit=1; fi
@@ -272,6 +289,12 @@ plan_dirs() {
   local h i k
   if [ "$layout" = per-host ]; then
     for h in "${HOSTS[@]}"; do i=$(host_idx "$h"); k=${H_PRIM[$i]}
+      if ! dir_path "$k" >/dev/null 2>&1; then
+        local rk old_ifs=$IFS; IFS=,; k=""
+        for rk in ${H_READS[$i]}; do dir_path "$rk" >/dev/null 2>&1 && { k=$rk; break; }; done
+        IFS=$old_ifs
+      fi
+      [ -n "$k" ] || { echo "错误: 宿主 ${h} 在 ${scope} 范围没有可用目录" >&2; exit 2; }
       in_list "$k" ${KEYS[@]+"${KEYS[@]}"} || KEYS+=("$k"); done
     return
   fi
@@ -280,6 +303,7 @@ plan_dirs() {
   while [ ${#left[@]} -gt 0 ]; do
     local best="" bn=0 bp=0
     for k in "${D_KEY[@]}"; do
+      dir_path "$k" >/dev/null 2>&1 || continue
       local n=0 p=0
       for h in "${left[@]}"; do
         reads "$h" "$k" && n=$((n+1))
@@ -447,12 +471,49 @@ src_complete() {  # 安装包里每个技能都在
   echo "错误: 安装包不完整（来源 ${ROOT}），缺:${miss}；没有改动任何已装副本" >&2; exit 5
 }
 
+# 去掉文本首尾空白行与行尾空白（用于识别 Antigravity update_skill 裁剪 SKILL.md 首尾空白的场景）
+trim_ws() {
+  awk '{lines[NR]=$0} END{
+    a=1; while(a<=NR && lines[a]~/^[[:space:]]*$/) a++
+    b=NR; while(b>=a && lines[b]~/^[[:space:]]*$/) b--
+    for(i=a;i<=b;i++){ sub(/[[:space:]]+$/,"",lines[i]); if(i==a) sub(/^[[:space:]]+/,"",lines[i]); print lines[i] }
+  }' "$1"
+}
+# 对比无安装记录副本 $1（技能 $2）与当前新版本：返回 0 完全一致、2 仅 SKILL.md 首尾空白不同、1 有实际差异（输出相对路径）
+unmanaged_diff() {
+  sum_tmp; local want="$SUM_TMP/uwant" cur="$SUM_TMP/ucur" ch
+  src_sums "$2" >"$want"; sums "$1" >"$cur"
+  cmp -s "$want" "$cur" && return 0
+  LC_ALL=C sort "$want" >"$want.s"; LC_ALL=C sort "$cur" >"$cur.s"
+  ch=$(comm -3 "$want.s" "$cur.s" | sed 's/^[[:space:]]*//' | cut -d' ' -f3- | LC_ALL=C sort -u)
+  if [ "$ch" = "./SKILL.md" ] && [ -f "$1/SKILL.md" ] && [ -f "$ROOT/skills/$2/SKILL.md" ]; then
+    trim_ws "$1/SKILL.md" >"$SUM_TMP/t1"; trim_ws "$ROOT/skills/$2/SKILL.md" >"$SUM_TMP/t2"
+    cmp -s "$SUM_TMP/t1" "$SUM_TMP/t2" && return 2
+  fi
+  printf '%s\n' "$ch"
+  return 1
+}
+is_agy_dir() { [ "$1" = gemini-skills ] || [ "$1" = gemini-config ]; }
+dir_readers_json() {
+  local h out=()
+  if dir_idx "$1" >/dev/null 2>&1; then
+    for h in "${H_ID[@]}"; do reads "$h" "$1" && out+=("$h"); done
+  fi
+  if [ ${#out[@]} -gt 0 ]; then json_hosts "${out[@]}"; else printf '[]'; fi
+}
+normalize_marker_hosts() {  # $1=dir key $2=marker file：若原记录里没有当前仍登记的宿主（如旧 gemini），回落到目录读取者
+  local h l valid=0
+  l=$(marker_host_list "$2")
+  for h in $l; do host_idx "$h" >/dev/null 2>&1 && valid=1; done
+  if [ $valid -eq 1 ]; then marker_hosts "$2"; else dir_readers_json "$1"; fi
+}
 # 扫描已装副本（按安装记录，不按当前技能清单）：输出 “key|路径|状态|版本”，状态是
 #   managed 本脚本装的；orphan 本脚本装的，但当前版本已没有这个技能或已不支持这个目录；unmanaged 没有安装记录的同名技能
 scan_installed() {
   local k b d s i
-  for k in "${D_KEY[@]}" "${L_KEY[@]}"; do
-    if i=$(dir_idx "$k"); then b=$(dir_path "$k"); else b=$(legacy_path "$k"); fi
+  for k in "${D_KEY[@]}" ${L_KEY[@]+"${L_KEY[@]}"}; do
+    if i=$(dir_idx "$k"); then b=$(dir_path "$k") || continue
+    else b=$(legacy_path "$k") || continue; fi
     [ -d "$b" ] || continue
     for d in "$b"/*; do
       [ -d "$d" ] || continue; s=$(basename "$d")
@@ -463,35 +524,67 @@ scan_installed() {
     done
   done
 }
-orphan_why() { if dir_idx "$1" >/dev/null; then echo "当前版本已没有这个技能"; else echo "$1 目录已不再支持"; fi; }
-# --host 过滤（--update、--uninstall）：安装记录里的宿主；记录里没有宿主时按目录的读取者
+orphan_why() { if dir_idx "$1" >/dev/null; then echo "当前版本已没有这个技能"; else echo "${1} 目录已不再支持"; fi; }
+# --host 过滤（--update、--uninstall）：安装记录里的宿主；记录里没有有效宿主时按目录的读取者
 marker_host_list() { marker_hosts "$1" | tr -d '[]"' | tr ',' ' '; }
 host_match() {  # $1=key $2=副本：至少一个所选宿主用它
-  local h l; l=$(marker_host_list "$2/.hq-install.json")
-  if [ -n "$l" ]; then for h in $l; do in_list "$h" "${HOSTS[@]}" && return 0; done; return 1; fi
+  local h l valid=0; l=$(marker_host_list "$2/.hq-install.json")
+  for h in $l; do host_idx "$h" >/dev/null 2>&1 && valid=1; done
+  if [ $valid -eq 1 ]; then for h in $l; do in_list "$h" "${HOSTS[@]}" && return 0; done; return 1; fi
   dir_idx "$1" >/dev/null || return 1
   for h in "${HOSTS[@]}"; do reads "$h" "$1" && return 0; done; return 1
 }
 host_others() {  # $1=key $2=副本：用它但没被选中的宿主
-  local h l out=""; l=$(marker_host_list "$2/.hq-install.json")
-  if [ -z "$l" ] && dir_idx "$1" >/dev/null; then for h in "${H_ID[@]}"; do reads "$h" "$1" && l="$l $h"; done; fi
+  local h l out="" valid=0; l=$(marker_host_list "$2/.hq-install.json")
+  for h in $l; do host_idx "$h" >/dev/null 2>&1 && valid=1; done
+  if [ $valid -eq 0 ] && dir_idx "$1" >/dev/null; then l=""; for h in "${H_ID[@]}"; do reads "$h" "$1" && l="$l $h"; done; fi
   for h in $l; do in_list "$h" "${HOSTS[@]}" || out="$out${out:+,}$h"; done
   echo "$out"
 }
 
-# 重复安装检查：同一类目录个人和项目各有一份、或装了 Claude Code 插件又有副本时提醒（见 README.zh-CN.md“避免重复安装”）
+# 重复安装检查：同一类目录个人和项目各有一份、Antigravity 多目录并存、或装了 Claude Code 插件又有副本时提醒（见 README.zh-CN.md“避免重复安装”）
 dup_notes() {
   local dp=${pdir:-$PWD} i u p uv pv any=0 plug
   for i in "${!D_KEY[@]}"; do
-    u="$(expand "${D_USER[$i]}")/hq"; p="$dp/${D_PROJ[$i]}/hq"
-    [ -f "$u/SKILL.md" ] && any=1; [ -f "$p/SKILL.md" ] && any=1
-    [ -f "$u/SKILL.md" ] && [ -f "$p/SKILL.md" ] || continue
+    u=""; p=""
+    [ "${D_USER[$i]}" != - ] && u="$(expand "${D_USER[$i]}")/hq"
+    [ "${D_PROJ[$i]}" != - ] && p="$dp/${D_PROJ[$i]}/hq"
+    [ -n "$u" ] && [ -f "$u/SKILL.md" ] && any=1
+    [ -n "$p" ] && [ -f "$p/SKILL.md" ] && any=1
+    [ -n "$u" ] && [ -n "$p" ] && [ -f "$u/SKILL.md" ] && [ -f "$p/SKILL.md" ] || continue
     [ "$(cd "$u" && pwd -P)" = "$(cd "$p" && pwd -P)" ] && continue
     uv=$(marker_version "$u/.hq-install.json"); pv=$(marker_version "$p/.hq-install.json")
     echo "注意: 个人目录和项目里都装了 hq：${u}（v${uv:-未知}）、${p}（v${pv:-未知}）。"
     echo "      Claude Code 同名技能个人优先，项目副本在本机不生效（云端会话用项目副本）；辅助脚本也会先用 ~/.hq/skill-path 指向的个人副本。只留一份最省事。"
     [ "$uv" != "$pv" ] && echo "      两份版本不同，本机实际跑的是个人副本 v${uv:-未知}。"
   done
+  # Antigravity 多目录并存检查：~/.gemini/skills、~/.gemini/config/skills、~/.agents/skills、项目 .agents/skills、项目 .claude/skills
+  local ag_cands=("$HOME/.gemini/skills/hq" "$HOME/.gemini/config/skills/hq" "$HOME/.agents/skills/hq" "$dp/.agents/skills/hq" "$dp/.claude/skills/hq")
+  local AG_P=() AG_V=() AG_R=() cand rp ver has_agy=0 idx=0
+  for cand in "${ag_cands[@]}"; do
+    if [ -f "$cand/SKILL.md" ]; then
+      rp=$(cd "$cand" && pwd -P)
+      if ! in_list "$rp" ${AG_R[@]+"${AG_R[@]}"}; then
+        ver=$(marker_version "$cand/.hq-install.json")
+        AG_P+=("$cand"); AG_V+=("${ver:-无安装记录}"); AG_R+=("$rp")
+        [ $idx -lt 4 ] && has_agy=1
+      fi
+    fi
+    idx=$((idx+1))
+  done
+  if [ ${#AG_P[@]} -ge 2 ] && [ $has_agy -eq 1 ]; then
+    local desc="" diff_v=0 first_v="" k
+    for k in "${!AG_P[@]}"; do
+      local tag="${AG_V[$k]}"; [ "$tag" != "无安装记录" ] && tag="v${tag}"
+      desc="${desc}${desc:+、}${AG_P[$k]}（${tag}）"
+      if [ -z "$first_v" ]; then first_v="${AG_V[$k]}"
+      elif [ "${AG_V[$k]}" != "$first_v" ]; then diff_v=1; fi
+      [ "${AG_V[$k]}" = "无安装记录" ] && diff_v=1
+    done
+    echo "注意: Antigravity 多目录并存 hq：${desc}。"
+    echo "      加载优先级：个人账号级 ~/.gemini/skills 优先于 ~/.gemini/config/skills、~/.agents/skills 与项目副本（.agents/skills、.claude/skills）；远程云端容器（形态 A）的 lookup_skill 加载的是账号级挂载的 ~/.gemini/skills。"
+    [ $diff_v -eq 1 ] && echo "      各副本版本不一致（或含无安装记录副本），Antigravity 可能仍在加载旧版；建议只留一份，或用 install.sh --update --host antigravity --force（形态 A 另经 /hq --update 调用 update_skill）同步到同一版本。"
+  fi
   plug=$(find "$HOME/.claude/plugins/cache" -path '*hq-orchestrator*' -path '*/skills/hq/SKILL.md' 2>/dev/null | head -1)
   if [ -n "$plug" ]; then
     echo "注意: 还装了 Claude Code 插件（$(dirname "$plug")）。插件不归本脚本管，要在 Claude Code 里运行 /plugin marketplace update hq-orchestrator-marketplace，再在 /plugin 里更新。"
@@ -537,7 +630,8 @@ if [ "$action" = list ]; then
       case "$st" in
         managed) echo "  $p  v$v";;
         orphan) echo "  $p  v$v  （孤儿：$(orphan_why "$k")；--update 会移到备份目录，--uninstall 会删除）";;
-        *) echo "  $p  （无安装记录：旧版本或手动复制）";;
+        *) if is_agy_dir "$k"; then echo "  $p  （无安装记录：可能由 Antigravity Customizations / update_skill 同步或手动复制；可用 --update --host antigravity --force 核对差异并备份接管）"
+           else echo "  $p  （无安装记录：旧版本或手动复制）"; fi;;
       esac
     done
   fi
@@ -554,10 +648,22 @@ if [ "$action" = update ] || [ "$action" = uninstall ]; then
   [ -z "$mmap" ] || die2 "--model-map 只用于安装；--update --with-agents 沿用已装模板里的模型，换模型用 --host <宿主> --with-agents --model-map … --force"
   filter=0; if [ -n "$host" ]; then resolve_hosts "$host"; filter=1; fi
   all_rows=$(scan_installed)
-  legacy=$(printf '%s\n' "$all_rows" | grep '|unmanaged|' || true)
+  legacy=""; unm_agy=""
+  while IFS='|' read -r k p st v; do
+    [ "$st" = unmanaged ] || continue
+    if [ "$action" = update ] && is_agy_dir "$k" && { [ $filter -eq 0 ] || host_match "$k" "$p"; }; then
+      unm_agy="$unm_agy$k|$p|$st|$v
+"
+    else
+      legacy="$legacy$k|$p|$st|$v
+"
+    fi
+  done <<EOF
+$all_rows
+EOF
   if [ -n "$legacy" ]; then
     echo "提示: 以下副本没有安装记录（v0.3 及更早或手动复制），不会被处理；需要时用 --host <宿主> --force 重装或手动删除："
-    echo "$legacy" | while IFS='|' read -r k p st v; do echo "  $p"; done
+    printf '%s' "$legacy" | while IFS='|' read -r k p st v; do [ -n "$p" ] && echo "  $p"; done
   fi
   found=""
   while IFS='|' read -r k p st v; do
@@ -568,7 +674,11 @@ if [ "$action" = update ] || [ "$action" = uninstall ]; then
   done <<EOF
 $all_rows
 EOF
-  [ -n "$found" ] || { echo "没有找到本脚本安装的副本（${scope} 范围${host:+、--host $host}）。" >&2; exit 4; }
+  if [ "$action" = uninstall ]; then
+    [ -n "$found" ] || { echo "没有找到本脚本安装的副本（${scope} 范围${host:+、--host $host}）。" >&2; exit 4; }
+  else
+    [ -n "$found" ] || [ -n "$unm_agy" ] || { echo "没有找到本脚本安装的副本（${scope} 范围${host:+、--host $host}）。" >&2; exit 4; }
+  fi
 
   if [ "$action" = uninstall ]; then
     fail=0
@@ -610,8 +720,27 @@ EOF
   done <<EOF
 $found
 EOF
+  if [ -n "$unm_agy" ]; then
+    while IFS='|' read -r k p st v; do
+      [ -n "$p" ] || continue
+      s=$(basename "$p")
+      ch=$(unmanaged_diff "$p" "$s"); rc=$?
+      if [ $rc -eq 0 ]; then
+        echo "无安装记录（Antigravity）：${p}（内容与 v${HQ_VERSION} 一致，仅缺 .hq-install.json，可能由 update_skill 同步）"
+      elif [ $rc -eq 2 ]; then
+        echo "无安装记录（Antigravity）：${p}（仅 SKILL.md 首尾空白与 v${HQ_VERSION} 不同，典型 update_skill 行为，其余文件一致）"
+      else
+        echo "无安装记录（Antigravity）：${p}（可能由 Antigravity Customizations / update_skill 同步或手动复制，与 v${HQ_VERSION} 差异如下）"
+        ( IFS='
+'; show_changes "$p" "$s" $ch )
+      fi
+      problems=1
+    done <<EOF
+$unm_agy
+EOF
+  fi
   if [ $problems -eq 1 ] && [ $force -eq 0 ]; then
-    echo "没有改动任何文件。默认不覆盖本地改动、不降级；看过上面的差异，确定要更新就加 --force（旧副本另存到 ${CACHE}/backup/ 下）。" >&2
+    echo "没有改动任何文件。默认不覆盖本地改动、无安装记录副本或降级；看过上面的差异，确定要更新/接管就加 --force（旧副本另存到 ${CACHE}/backup/ 下）。" >&2
     exit 3
   fi
 
@@ -622,7 +751,7 @@ EOF
     s=$(basename "$p")
     if [ "$st" = orphan ]; then orphans="$orphans$k|$p|$v
 "; continue; fi
-    hj=$(marker_hosts "$p/.hq-install.json"); [ -n "$hj" ] || hj='[]'
+    hj=$(normalize_marker_hosts "$k" "$p/.hq-install.json")
     [ "$s" = hq ] && { [ -z "$first" ] && first=$p; added+=("$k|$(dirname "$p")|$hj"); }
     sum_tmp; sums "$p" >"$SUM_TMP/now"; src_sums "$s" >"$SUM_TMP/want"
     if [ "$v" = "$HQ_VERSION" ] && cmp -s "$SUM_TMP/now" "$SUM_TMP/want"; then
@@ -640,6 +769,18 @@ $p
     stage_skill "$s" "$p" "$k" "$hj" "$bak" "$msg" || { echo "失败：没有改动任何已装副本。" >&2; exit 6; }
   done <<EOF
 $found
+EOF
+  # --force 接管 Antigravity 目录里无安装记录的既有副本（旧副本先另存到 ${BK}）
+  while IFS='|' read -r k p st v; do
+    [ -n "$p" ] || continue
+    s=$(basename "$p")
+    hj=$(dir_readers_json "$k")
+    [ "$s" = hq ] && { [ -z "$first" ] && first=$p; added+=("$k|$(dirname "$p")|$hj"); }
+    msg="接管并更新 ${p}（无安装记录 -> v${HQ_VERSION}）"
+    if [ $dry -eq 1 ]; then echo "[dry-run] $msg"; continue; fi
+    stage_skill "$s" "$p" "$k" "$hj" 1 "$msg" || { echo "失败：没有改动任何已装副本。" >&2; exit 6; }
+  done <<EOF
+$unm_agy
 EOF
   # 新版本新增的技能（如 v0.6.0 的 hq-plan）：装进每个装了 hq 的目录，沿用 hq 的宿主记录
   for e in ${added[@]+"${added[@]}"}; do
@@ -801,7 +942,8 @@ for k in "${KEYS[@]}"; do base=$(dir_path "$k"); rd=$(readers_of "$k")
   for s in "${SKILLS[@]}"; do
     msg="安装 $s -> $base/${s}（供 $rd 读取）"
     if [ $dry -eq 1 ]; then echo "[dry-run] $msg"; continue; fi
-    stage_skill "$s" "$base/$s" "$k" "$(json_hosts $rd)" 0 "$msg" || { echo "失败：没有改动任何已装副本。" >&2; exit 6; }
+    bak=0; [ -e "$base/$s" ] && [ $force -eq 1 ] && bak=1
+    stage_skill "$s" "$base/$s" "$k" "$(json_hosts $rd)" "$bak" "$msg" || { echo "失败：没有改动任何已装副本。" >&2; exit 6; }
   done
   [ -z "$first" ] && first="$base/hq"
 done

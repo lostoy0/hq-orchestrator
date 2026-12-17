@@ -52,8 +52,8 @@ nproc; free -g 2>/dev/null || true
 
 ### 1.3 核实状态
 
-- **形态 B（本地）已实机核实（2026-12-09，agy 1.5.27 + Antigravity 桌面端，macOS，付费账号；W 通道思考深度 2026-12-12 在 agy 1.5.30 上复核，见 7.2）**：技能发现（`.agents/skills`、`~/.agents/skills`、`~/.gemini/config/skills`）；斜杠调用（`/hq` 及带 `disable-model-invocation: true` 的 `/hq-plan`）；`define_subagent`（同名重复定义报错 `already exists`）+ `invoke_subagent`（`inherit`/`flash_lite`/`flash`/`pro`、`Workspace="inherit"/"branch"/"share"`）；`send_message`；`manage_subagents list/kill`（`kill` 删除 worktree 和 `subagent-*` 分支，保留 `hq/<id>` 与 `transcript.jsonl`）；`schedule`/`manage_task`；子代理 `transcript.jsonl` 底层模型名与逐轮 token 读取；W 通道（含 `--new-project`、`be_cleanup`、`--dangerously-skip-permissions`、`--mode auto`、付费多模型族）。
-- **形态 A（远程云端 devbox）已实机核实（2026-12，Linux `2 vCPU / 7.8 GiB` 容器实践）**：仅支持 `Workspace: "inherit"`（需手动 `git worktree add`）、无 `agy` CLI、单会话子 Agent 生命周期上限 20、纯代码 5–6 路 / 重构建与 Docker 4–5 路甜点、`flock` 串行 Docker 集成测试与禁 `docker volume prune`、联邦多会话（F 通道）零冲突线性加速。
+- **形态 B（本地）已实机核实（2026-12-09，agy 1.5.27 + Antigravity 桌面端，macOS，付费账号；W 通道思考深度 2026-12-12 在 agy 1.5.30 上复核，见 7.2）**：技能发现（`~/.gemini/skills`、`~/.gemini/config/skills`、`~/.agents/skills`、`.agents/skills`）；斜杠调用（`/hq` 及带 `disable-model-invocation: true` 的 `/hq-plan`）；`define_subagent`（同名重复定义报错 `already exists`）+ `invoke_subagent`（`inherit`/`flash_lite`/`flash`/`pro`、`Workspace="inherit"/"branch"/"share"`）；`send_message`；`manage_subagents list/kill`（`kill` 删除 worktree 和 `subagent-*` 分支，保留 `hq/<id>` 与 `transcript.jsonl`）；`schedule`/`manage_task`；子代理 `transcript.jsonl` 底层模型名与逐轮 token 读取；W 通道（含 `--new-project`、`be_cleanup`、`--dangerously-skip-permissions`、`--mode auto`、付费多模型族）。
+- **形态 A（远程云端 devbox）已实机核实（2026-12，Linux `2 vCPU / 7.8 GiB` 容器实践）**：仅支持 `Workspace: "inherit"`（需手动 `git worktree add`）、无 `agy` CLI、单会话子 Agent 生命周期上限 20、纯代码 5–6 路 / 重构建与 Docker 4–5 路甜点、`flock` 串行 Docker 集成测试与禁 `docker volume prune`、联邦多会话（F 通道）零冲突线性加速；账号级 Customizations 挂载到 `~/.gemini/skills`（默认不含 `.hq-install.json`），仅写容器本地 `~/.gemini/skills/` 不会跨会话持久化，须经工作区/主目录内干净暂存目录调用 `update_skill(name, skill_dir)` 逐个同步全部 9 个技能（同步后 `lookup_skill("hq")` 立即生效且脚本带可执行权限，`update_skill` 会裁剪 `SKILL.md` 首尾空白且不保留 `.hq-install.json`）。
 
 ---
 
@@ -107,7 +107,10 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 
 ## 4. 安装与调用
 
-- **安装**：`./install.sh --host antigravity`（个人范围装到 `~/.agents/skills`，和 Codex 共用；`--scope project` 装到 `<项目>/.agents/skills`）。`./install.sh --host auto` 会同时检测 `agy` 命令、`~/.gemini/antigravity-cli` 和桌面端 `~/.gemini/antigravity`。云端容器项目建议同时保留项目内副本（如 `.agents/skills/` 或 `.claude/skills/`）随仓库拉取即可生效。
+- **安装与升级**：
+  - `./install.sh --host antigravity`（个人范围默认装到 `~/.gemini/skills`；`--scope project` 装到 `<项目>/.agents/skills`）。与 `codex` 同装且用默认 `--layout minimal` 时共用 `~/.agents/skills` 以免本机出现双份分裂（`--layout per-host` 则分别装到 `~/.agents/skills` 与 `~/.gemini/skills`）。
+  - `./install.sh --host auto` 同时探测形态 B（`agy`、`~/.gemini/antigravity-cli`、`~/.gemini/antigravity`、`~/.gemini/config/skills`）与形态 A（`/opt/antigravity/bin`、`agy-plugin-proxy`、`~/.gemini/skills`）。
+  - 对 Antigravity Customizations / `update_skill` 同步过来、缺少 `.hq-install.json` 的 `~/.gemini/skills/hq*` 既有副本，`--list` 与 `--update` 会明确识别并展示差异、默认不覆盖（退出码 3），确认后加 `--force` 备份至 `~/.hq-orchestrator/backup/` 并安全接管；云端容器（形态 A）持久化更新账号级技能须按 `../update.md` 第 4b 步经 `update_skill` 同步。云端项目可按需同时保留项目内副本（`.agents/skills/` 或 `.claude/skills/`），注意保持与账号级 `~/.gemini/skills` 版本一致（`install.sh --list` 会提示多目录并存与加载优先级）。
 - **调用**：在云端、桌面端或 `agy` 会话里输入 `/hq <目标>`、`/hq --stay`、`/hq --stay --fed`（联邦常驻）、`/hq --pack [N]`、`/hq --lock`、`/hq --sync`、`/hq --unlock <id>`、`/hq --handoff`、`/hq --report`（即时出汇报/同步卡片）、`/hq --stop`（如 `/hq --stop --push`，安全刹车收口并推送）、`/hq-retro`、`/hq-plan` 等；也可以直接说中文短句（“进入联邦司令部模式”“打包 3 组启动包”“生成接班提示词”“出同步卡片”“安全停下”“收口并推送”）或粘贴三张协议卡片。非交互运行（仅本地）：`agy -p "/hq <目标>"`。
 - **找脚本**：按 `SKILL.md` 第 1 步“技能根”的顺序：当前生效的技能根 → `~/.hq/skill-path` → 那里的查找命令（已含 `~/.gemini/config/skills`）；脚本在 `<hq>/scripts/`。
 - **worktree 与归并**：
