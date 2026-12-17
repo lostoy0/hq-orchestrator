@@ -186,6 +186,85 @@ class Flags(Base):
         self.assertNotIn("secret", p.stdout)
         self.assertNotIn("客户名", p.stdout)
 
+    def test_baseline_excludes_env_meta_flags(self):
+        recs = [runrec("r1", "0.25.1")]
+        # Pure environment metadata flags belong in the "(无标记)" baseline row
+        recs += [
+            task("r1", "e1", flags=["billing:gemini", "model:inherit"]),
+            task("r1", "e2", flags=["billing:deepseek", "effort_env:high"]),
+            task("r1", "e3", flags=["pack_model:current", "assist_auto_models"]),
+            task("r1", "e4", flags=["tier:not-applied"]),
+            task("r1", "e5"),
+        ]
+        # Rule adjustment / anomaly flags do NOT belong in "(无标记)" even when env tags are also present
+        recs += [
+            task("r1", "r1", flags=["billing:gemini", "model:inherit", "bias:+1(tier)"]),
+            task("r1", "r2", flags=["billing:gemini", "bias:+1(effort)"]),
+            task("r1", "r3", flags=["billing:gemini", "downgrade:user_allowed(-1)"]),
+            task("r1", "r4", flags=["billing:gemini", "rate_limited"]),
+            task("r1", "r5", flags=["billing:gemini", "assist_unavailable:quota"]),
+            task("r1", "r6", flags=["billing:gemini", "escalation:noop"]),
+        ]
+        self.data(recs)
+        rep = self.run_m()
+        g = {x["key"]: x for x in rep["by_flag"]}
+        self.assertEqual(g["(无标记)"]["n"], 5)
+        self.assertEqual(g["billing:gemini"]["n"], 7)
+        self.assertEqual(g["model:inherit"]["n"], 2)
+
+    def test_model_inherit_notes_and_export_anon(self):
+        recs = [
+            runrec("r1", "0.25.1"),
+            task("r1", "a", flags=["billing:gemini", "model:inherit"]),
+            task("r1", "b", notes="Antigravity A 默认 model:inherit 未切档"),
+            task("r1", "c", notes="fake_model:inherit_extra 不应匹配"),
+        ]
+        self.data(recs)
+        rep = self.run_m()
+        g = {x["key"]: x for x in rep["by_flag"]}
+        self.assertEqual(g["model:inherit"]["n"], 2)
+        p = subprocess.run([sys.executable, SCRIPT, self.d, "--export-anon", "--raw"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = json.loads(p.stdout)
+        by_tid = {r["task_id"]: r for r in out["records"] if r["type"] == "task"}
+        self.assertIn("model:inherit", by_tid["t1"].get("flags", []))
+        self.assertIn("model:inherit", by_tid["t2"].get("flags", []))
+        self.assertNotIn("model:inherit", by_tid["t3"].get("flags", []))
+
+    def test_rule9_signal_excludes_model_inherit(self):
+        # All 6 bias:+1(tier) tasks carry model:inherit (no actual tier switch) -> must NOT trigger rule 9 signal
+        recs = [runrec("r1", "0.25.1")]
+        recs += [task("r1", "b%d" % i, flags=["billing:gemini", "model:inherit", "bias:+1(tier)"]) for i in range(6)]
+        recs += [task("r1", "p%d" % i, flags=["billing:gemini", "model:inherit"]) for i in range(14)]
+        self.data(recs)
+        rep = self.run_m()
+        g = {x["key"]: x for x in rep["by_flag"]}
+        self.assertEqual(g["(无标记)"]["n"], 14)
+        self.assertEqual([s for s in rep["signals"] if s["scope"] == "flag bias:+1(tier)"], [])
+        # Anonymized summary must agree
+        anon = json.loads(subprocess.run([sys.executable, SCRIPT, self.d, "--export-anon"],
+                                         capture_output=True, text=True).stdout)["summary"]
+        self.assertEqual([s for s in anon["signals"] if s["scope"] == "flag bias:+1(tier)"], [])
+        self.assertEqual({x["key"]: x["n"] for x in anon["by_flag"]}["(无标记)"], 14)
+
+        # Mixed: 3 model:inherit + 4 effective -> effective sample < 5 -> still no signal
+        recs_lt5 = [runrec("r2", "0.25.1")]
+        recs_lt5 += [task("r2", "i%d" % i, flags=["bias:+1(tier)", "model:inherit"]) for i in range(3)]
+        recs_lt5 += [task("r2", "e%d" % i, flags=["bias:+1(tier)"]) for i in range(4)]
+        self.data(recs_lt5)
+        self.assertEqual([s for s in self.run_m()["signals"] if s["scope"] == "flag bias:+1(tier)"], [])
+
+        # Mixed: 2 model:inherit (even with rework) + 5 effective passing -> fires with n=5
+        recs_ge5 = [runrec("r3", "0.25.1")]
+        recs_ge5 += [task("r3", "i%d" % i, flags=["bias:+1(tier)", "model:inherit"], attempts=2, review_outcome="rework")
+                     for i in range(2)]
+        recs_ge5 += [task("r3", "e%d" % i, flags=["bias:+1(tier)"]) for i in range(5)]
+        self.data(recs_ge5)
+        sigs = [s for s in self.run_m()["signals"] if s["scope"] == "flag bias:+1(tier)"]
+        self.assertEqual(len(sigs), 1)
+        self.assertEqual(sigs[0]["n"], 5)
+        self.assertIn("规则 9 上调的任务一次通过率 100%", sigs[0]["message"])
+
 
 class VerifyLevels(Base):
     def test_escapes_by_level(self):

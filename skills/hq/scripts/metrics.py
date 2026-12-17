@@ -3,10 +3,16 @@
 
 Usage: metrics.py <file|dir...> [--format md|json] [--last N] [--project NAME]
                   [--since-version V] [--before-version V]
+       metrics.py <file|dir...> --lint [--format md|json] [--last N] [--project NAME]
+                  [--since-version V] [--before-version V]
        metrics.py <file|dir...> --check-changelog CHANGELOG.md [--format md|json]
        metrics.py <file|dir...> --export-anon [--raw] [--last N] [--project NAME]
        metrics.py <file|dir...> --check-run RUN_ID [--task-ids IDS|@FILE] [--fill-version V] [--format md|json]
        metrics.py <dir> --start-run RUN_ID [--format md|json]
+--lint checks records across runs for data-hygiene warnings (corrupt lines, key-field coverage <50%,
+tasks with tier_score but missing score, invalid enums on task / capability_gaps, and found_issues
+origin_task_id missing independent_review or mismatching findings/major counts) and exits 1 when any
+warning is found. It is read-only.
 --check-run validates one run's records (enum values, keys of nested objects, the run line and its task
 count, partial / conflicting lines, severity_max vs independent_review.major) and exits 1 when anything is
 wrong. It is read-only. Only two explicit options write: --start-run, called when a batch starts, records
@@ -1238,11 +1244,11 @@ def by_version(runs, extra=None, skip=frozenset()):
 # ASCII boundaries: "not rate_limited_at_all" or "x:billing:y" is not a marker (CJK neighbours are fine).
 NOTE_FLAG_RE = re.compile(r"(?<![A-Za-z0-9_:])(bias:\+1\((?:tier|effort|cost_low)\)|downgrade:user_allowed\(-\d{1,2}\)"
                           r"|rate_limited|assist_unavailable:[A-Za-z0-9_.-]+|assist_auto_models|effort_env:[A-Za-z0-9_-]+"
-                          r"|billing:[A-Za-z0-9_-]+|tier:not-applied)(?![A-Za-z0-9_])")
+                          r"|billing:[A-Za-z0-9_-]+|tier:not-applied|model:inherit)(?![A-Za-z0-9_])")
 FLAG_RE = re.compile(r"^[A-Za-z0-9_.:()+-]{1,48}$")
 # --export-anon keeps only these flags; a prefixed marker whose suffix is not listed becomes "<prefix>:other"
 EXPORT_FLAGS = {"bias:+1(tier)", "bias:+1(effort)", "rate_limited", "assist_auto_models", "tier:not-applied",
-                "escalation:noop"}
+                "escalation:noop", "model:inherit"}
 EXPORT_FLAG_SUFFIXES = {
     "billing": {"deepseek", "kimi", "moonshot", "codex", "openai", "anthropic", "claude", "gemini", "other"},
     "effort_env": {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"},
@@ -1275,13 +1281,23 @@ def task_flags(t):
     return out
 
 
+# Rule-adjustment or anomaly markers excluded from the "(无标记)" baseline row.
+# Pure environment meta-tags (billing:*, model:inherit, effort_env:*, pack_model:*, etc.) stay in the baseline.
+RULE_FLAG_PREFIXES = ("bias:", "downgrade:", "assist_unavailable:")
+RULE_FLAGS = frozenset({"rate_limited", "escalation:noop"})
+
+
+def is_rule_flag(x):
+    return x in RULE_FLAGS or x.startswith(RULE_FLAG_PREFIXES)
+
+
 def by_flag(tasks):
     g, plain = {}, []
     for t in tasks:
         fl = task_flags(t)
         for x in fl:
             g.setdefault(x, []).append(t)
-        if not fl:
+        if not any(is_rule_flag(x) for x in fl):
             plain.append(t)
     if not g:
         return []
@@ -1364,12 +1380,23 @@ def fp_deps(g):
     return [("review_outcome", g.get("cov_review")), ("attempts+review_outcome", g.get("cov_first_pass"))]
 
 
-def extra_signals(add, flags, levels, rec):
+def extra_signals(add, flags, levels, rec, tasks=None):
     for g in flags:
+        if g["key"].startswith("bias:+1"):
+            if tasks is not None:
+                eff = [t for t in tasks if g["key"] in task_flags(t) and "model:inherit" not in task_flags(t)]
+                erw, _ = rework_stats(eff)
+                eg = dict(fp_stats(eff), rework_rate=erw,
+                          cov_first_pass=cov_frac(eff, ("attempts", "review_outcome")),
+                          cov_review=cov_frac(eff, ("review_outcome",)))
+            else:
+                eg = g
+            rn = eg.get("first_pass_n", eg.get("reviewed_n", eg.get("n", 0)))
+            if rn >= 5 and eg["first_pass_rate"] == 1 and (eg["rework_rate"] or 0) == 0:
+                add("flag %s" % g["key"], "规则 9 上调的任务一次通过率 100%%、返工 0：可以小范围实验不上调", rn,
+                    prop=(eg["first_pass_k"], rn, FULL_PASS_FLOOR, "above"), deps=fp_deps(eg))
+            continue
         rn = g.get("first_pass_n", g.get("reviewed_n", g["n"]))
-        if rn >= 5 and g["key"].startswith("bias:+1") and g["first_pass_rate"] == 1 and (g["rework_rate"] or 0) == 0:
-            add("flag %s" % g["key"], "规则 9 上调的任务一次通过率 100%%、返工 0：可以小范围实验不上调", rn,
-                prop=(g["first_pass_k"], rn, FULL_PASS_FLOOR, "above"), deps=fp_deps(g))
         if rn >= 3 and g["key"].startswith("downgrade:") and g["first_pass_rate"] is not None and g["first_pass_rate"] < 0.6:
             add("flag %s" % g["key"], "规则 11 授权降档的任务一次通过率 %.0f%% (<60%%)：降档代价偏高" % (g["first_pass_rate"] * 100), rn,
                 prop=(g["first_pass_k"], rn, 0.6, "below"), deps=fp_deps(g))
@@ -2222,7 +2249,7 @@ def build(runs, corrupt):
     cov = coverage(tasks)
     sig = signals(tiers, models, (med(rs), len(rs)), effs, plan, sc, cov)
     add = make_add(sig)
-    extra_signals(add, flags, levels, rec)
+    extra_signals(add, flags, levels, rec, tasks)
     bs, ir = by_score(tasks), independent_review(tasks)
     quality_signals(add, bs, ir, effs, cov)
     cap = capability_gaps(runs)
@@ -3433,6 +3460,97 @@ def render_check_run(res):
     return "\n".join(L) + "\n"
 
 
+# ---------- --lint: cross-run data-hygiene warnings (read-only) ----------
+LINT_TASK_ENUMS = ("risk", "kind", "verify_level", "review_outcome")
+LINT_KINDS = ("corrupt_lines", "key_sparse", "missing_score", "invalid_enum", "review_mismatch")
+
+
+def lint_runs(runs, corrupt):
+    """Read-only data-hygiene lint across runs:
+    1. corrupt JSONL lines and key fields with <50% coverage;
+    2. tasks with tier_score but missing/empty score;
+    3. invalid enum values on task.{risk,kind,verify_level,review_outcome} and run.capability_gaps.{kind,remedy,resolved_by};
+    4. origin_task_id referenced by found_issues lacking independent_review (ran=true) or mismatching findings/major counts.
+    """
+    all_tasks = [t for r in runs.values() for t in r["tasks"]]
+    cov = coverage(all_tasks)
+    warnings = []
+    counts = {k: 0 for k in LINT_KINDS}
+
+    def add_w(kind, message, run_id=None, task_id=None, field=None):
+        counts[kind] += 1
+        warnings.append({"kind": kind, "run_id": run_id, "task_id": task_id, "field": field, "message": message})
+
+    if corrupt:
+        add_w("corrupt_lines", "损坏行 %d 条（不是合法 JSON 或不是对象）" % corrupt)
+    for k in cov["key_sparse"]:
+        add_w("key_sparse", "关键字段 %s 覆盖率 %s（< 50%%）" % (k, f(cov["fields"][k]["rate"], "p")), field=k)
+
+    for rid, r in runs.items():
+        for t in r["tasks"]:
+            tid = t.get("task_id") if isinstance(t.get("task_id"), str) and t["task_id"] else None
+            where = "[%s/%s]" % (rid, tid or "?")
+            ts_ = num(t.get("tier_score"))
+            if ts_ is not None and not VALID["score"](t):
+                add_w("missing_score", "%s 有 tier_score=%s 但缺少 score（5 维打分）" % (where, f(ts_, "d")),
+                      rid, tid, "score")
+            for k in LINT_TASK_ENUMS:
+                v = t.get(k)
+                if v is not None and not (isinstance(v, str) and v in ENUMS[k]):
+                    add_w("invalid_enum", "%s %s=%s 不在取值表内（%s）"
+                          % (where, k, json.dumps(v, ensure_ascii=False), "/".join(sorted(ENUMS[k]))), rid, tid, k)
+        run = r["run"] or {}
+        for j, g in enumerate(run.get("capability_gaps") if isinstance(run.get("capability_gaps"), list) else []):
+            if not isinstance(g, dict):
+                continue
+            for k, allowed in (("kind", GAP_KINDS), ("remedy", GAP_REMEDIES), ("resolved_by", GAP_RESOLVED)):
+                v = g.get(k)
+                if v is not None and not (isinstance(v, str) and v in allowed):
+                    fld = "capability_gaps[%d].%s" % (j, k)
+                    add_w("invalid_enum", "[%s/run] %s=%s 不在取值表内（%s）"
+                          % (rid, fld, json.dumps(v, ensure_ascii=False), "/".join(sorted(allowed))), rid, None, fld)
+        by_id = {t["task_id"]: t for t in r["tasks"] if isinstance(t.get("task_id"), str) and t["task_id"]}
+        attr = {}
+        for t in r["tasks"]:
+            for x in found_issues(t):
+                oid = x.get("origin_task_id")
+                o = by_id.get(oid) if isinstance(oid, str) else None
+                if o is None or o is t:
+                    continue
+                slot = attr.setdefault(oid, {"findings": 0, "major": 0})
+                slot["findings"] += 1
+                if x.get("severity") == "major":
+                    slot["major"] += 1
+        for oid, expected in attr.items():
+            o = by_id[oid]
+            where = "[%s/%s]" % (rid, oid)
+            ir = ir_rec(o)
+            if ir is None or ir.get("ran") is not True:
+                add_w("review_mismatch",
+                      "%s 被 found_issues 引用（%d 项，其中 major %d），但缺少有效的 independent_review（ran=true）"
+                      % (where, expected["findings"], expected["major"]), rid, oid, "independent_review")
+                continue
+            ir_f, ir_m = num(ir.get("findings")), num(ir.get("major"))
+            if ir_f != expected["findings"] or ir_m != expected["major"]:
+                add_w("review_mismatch",
+                      "%s independent_review 计数（findings=%s, major=%s）与 found_issues 归因计数（findings=%d, major=%d）不匹配"
+                      % (where, f(ir_f, "d"), f(ir_m, "d"), expected["findings"], expected["major"]),
+                      rid, oid, "independent_review")
+
+    return {"ok": not warnings, "runs": len(runs), "tasks": len(all_tasks), "corrupt_lines": corrupt,
+            "key_sparse": cov["key_sparse"], "counts": counts, "warnings": warnings}
+
+
+def render_lint(res):
+    L = ["# HQ 数据卫生检查（--lint）", ""]
+    ks = "、".join(res["key_sparse"]) if res["key_sparse"] else "无"
+    L.append("- run 数：%d；task 数：%d；损坏行数：%d；关键字段覆盖 <50%%：%s；告警 %d 条"
+             % (res["runs"], res["tasks"], res["corrupt_lines"], ks, len(res["warnings"])))
+    L += ["  - [%s] %s" % (w["kind"], w["message"]) for w in res["warnings"]]
+    L += ["", "结论：%s" % ("通过（无数据卫生告警）" if res["ok"] else "发现 %d 条数据卫生告警（改正后重跑）" % len(res["warnings"]))]
+    return "\n".join(L) + "\n"
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Summarize hq run records into a metrics report.")
     ap.add_argument("paths", nargs="*", help="jsonl files or directories")
@@ -3444,6 +3562,9 @@ def main(argv=None):
     ap.add_argument("--since-version", metavar="V",
                     help="only runs whose version in effect (plugin_version_at_start, else plugin_version) >= V")
     ap.add_argument("--before-version", metavar="V", help="only runs whose version in effect < V")
+    ap.add_argument("--lint", action="store_true",
+                    help="check records for data-hygiene warnings (corrupt lines, sparse key fields, missing score, "
+                         "invalid enums, found_issues vs independent_review mismatch); read-only, exit 1 on warnings")
     ap.add_argument("--check-changelog", metavar="CHANGELOG", help="evaluate `验收判定` lines of 待验证 entries")
     ap.add_argument("--check-run", metavar="RUN_ID",
                     help="validate one run's records (exit 1 on problems); read-only unless --fill-version is given")
@@ -3469,8 +3590,8 @@ def main(argv=None):
     if not a.paths:
         ap.error("paths are required")
     if a.start_run is not None:
-        if a.check_run or a.check_changelog or a.export_anon:
-            ap.error("--start-run cannot be combined with --check-run / --check-changelog / --export-anon")
+        if a.check_run or a.check_changelog or a.export_anon or a.lint:
+            ap.error("--start-run cannot be combined with --check-run / --check-changelog / --export-anon / --lint")
         if len(a.paths) != 1 or os.path.isfile(a.paths[0]):
             ap.error("--start-run takes exactly one directory (the runs directory, e.g. .hq/runs)")
         if not valid_run_id(a.start_run):
@@ -3478,6 +3599,8 @@ def main(argv=None):
         res = start_run(a.paths[0], a.start_run)
         sys.stdout.write(json.dumps(res, ensure_ascii=False, indent=2) + "\n" if a.format == "json" else render_start_run(res))
         return 0 if res["ok"] else 1
+    if a.lint and (a.check_run or a.check_changelog or a.export_anon):
+        ap.error("--lint cannot be combined with --check-run / --check-changelog / --export-anon")
     if a.check_run:
         ids = None
         if a.task_ids is not None:
@@ -3498,6 +3621,10 @@ def main(argv=None):
     if a.since_version or a.before_version:
         seen["runs_excluded_unversioned"] = unversioned(runs)
     runs = filter_versions(runs, a.since_version, a.before_version)
+    if a.lint:
+        res = lint_runs(runs, corrupt)
+        sys.stdout.write(json.dumps(res, ensure_ascii=False, indent=2) + "\n" if a.format == "json" else render_lint(res))
+        return 0 if res["ok"] else 1
     if a.check_changelog:
         st = {}
         res = check_changelog(a.check_changelog, runs, corrupt, st)
