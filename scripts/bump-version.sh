@@ -4,9 +4,9 @@
 # 用法：
 #   scripts/bump-version.sh --check
 #       核对各处版本号一致，不一致时逐处列出、退出 1。核对的地方：
-#         install.sh 的 HQ_VERSION（以它为准）、.claude-plugin/plugin.json 与 marketplace.json 的 version、
+#         install.sh 的 HQ_VERSION（以它为准）、skills/hq/VERSION、.claude-plugin/plugin.json 与 marketplace.json 的 version、
 #         README.md / README.zh-CN.md 的版本指针行（一行安装地址、下载缓存目录、HQ_REF 默认值、插件清单说明）、
-#         CHANGELOG.md 有这个版本的标题、项目内副本 .claude/skills/*/.hq-install.json 的版本
+#         CHANGELOG.md 有这个版本的标题、项目内副本 .claude/skills/*/.hq-install.json（及已存在时的 .claude/skills/hq/VERSION）的版本
 #   scripts/bump-version.sh <X.Y.Z> [--date YYYY-MM-DD] [--no-copy]
 #       把上面各处改成 X.Y.Z（只能往上升），CHANGELOG.md 第一个“## 未发布…”标题改成“## vX.Y.Z（日期，默认今天）”，
 #       再用 install.sh --update --force --scope project --host claude 刷新 .claude/skills/（--no-copy 跳过）；最后跑一遍 --check。
@@ -33,6 +33,12 @@ sedi() { sed -E "$1" "$2" >"$2.tmp.$$" && cat "$2.tmp.$$" >"$2" && rm -f "$2.tmp
 check() {
   local v bad=0 f n line got
   v=$(cur_version); is_ver "$v" || { echo "install.sh 的 HQ_VERSION 不是 X.Y.Z：'$v'"; return 1; }
+  if [ ! -f "$ROOT/skills/hq/VERSION" ]; then
+    echo "缺少 skills/hq/VERSION"; bad=1
+  else
+    got=$(tr -d '[:space:]' <"$ROOT/skills/hq/VERSION")
+    [ "$got" = "$v" ] || { echo "skills/hq/VERSION 的版本是 '${got}'，应为 $v"; bad=1; }
+  fi
   for f in $JSONS; do
     [ -f "$ROOT/$f" ] || { echo "缺少 $f"; bad=1; continue; }
     got=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$ROOT/$f")
@@ -57,6 +63,10 @@ EOT
     got=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$f")
     [ "$got" = "$v" ] || { echo "${f#$ROOT/} 的版本是 ${got}，应为 ${v}（发版时用本脚本刷新项目内副本）"; bad=1; }
   done
+  if [ -f "$ROOT/.claude/skills/hq/VERSION" ]; then
+    got=$(tr -d '[:space:]' <"$ROOT/.claude/skills/hq/VERSION")
+    [ "$got" = "$v" ] || { echo ".claude/skills/hq/VERSION 的版本是 '${got}'，应为 ${v}（发版时用本脚本刷新项目内副本）"; bad=1; }
+  fi
   [ $bad -eq 0 ] && echo "版本号一致：v$v"
   return $bad
 }
@@ -81,11 +91,12 @@ ver_gt "$new" "$old" || die2 "新版本号 $new 必须比当前 $old 大"
 grep -qE '^## 未发布' "$ROOT/CHANGELOG.md" || die2 "CHANGELOG.md 没有“## 未发布”段：先把这次发版的改动记进去"
 
 sedi "s/^HQ_VERSION=.*/HQ_VERSION=$new/" "$ROOT/install.sh"
+printf '%s\n' "$new" >"$ROOT/skills/hq/VERSION"
 for f in $JSONS; do sedi "s/(\"version\": *\")[^\"]*\"/\1$new\"/" "$ROOT/$f"; done
 for f in $READMES; do sedi "\\#$PTR# s/v[0-9]+\.[0-9]+\.[0-9]+/v$new/g" "$ROOT/$f"; done
 awk -v h="## v${new}（${date}）" '!done && /^## 未发布/ { print h; done=1; next } { print }' "$ROOT/CHANGELOG.md" >"$ROOT/CHANGELOG.md.tmp.$$" \
   && cat "$ROOT/CHANGELOG.md.tmp.$$" >"$ROOT/CHANGELOG.md" && rm -f "$ROOT/CHANGELOG.md.tmp.$$"
-echo "版本号 $old -> ${new}：install.sh、${JSONS}、${READMES}、CHANGELOG.md 标题"
+echo "版本号 ${old} -> ${new}：install.sh、skills/hq/VERSION、${JSONS}、${READMES}、CHANGELOG.md 标题"
 if [ $copy -eq 1 ]; then
   bash "$ROOT/install.sh" --update --force --scope project --project-dir "$ROOT" --host claude \
     || die2 "刷新项目内副本失败（见上）；版本号已改，修好后重跑 install.sh --update --force --scope project --host claude，或 git checkout 撤回"

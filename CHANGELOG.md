@@ -25,6 +25,62 @@
 
 ---
 
+## 未发布
+
+来源：x-miniapp 复盘 `.hq/retro/2026-12-21.md`（最近 10 次运行 / 36 个任务，antigravity 形态 A 远程云端容器，2026-12-20 ~ 2026-12-21）。
+
+### 外部 F 通道用时与分段活跃计时：`record.py mark --minutes`、多轮复用分段计 `active_min`、`efficiency()` 排除异步 F 任务
+- **改动**（`skills/hq/scripts/record.py`、`skills/hq/scripts/metrics.py`、`skills/hq/references/metrics-schema.md`、`tests/test_retro_20261221.py`）：
+  - `record.py`：`mark` 新增 `--minutes <N>`（仅 `channel == "F"`，记录同步卡片实报的外部用时写入 `actual_min`，重试时累加）；为多轮复用子代理引入分段活跃计时（`register` / `mark --dispatched` / `register --retry` 开启 `active_started_at`，`mark --claimed` 与成功 `finish` 结束当前活跃段累加至 `active_min`，不计空闲等待）。
+  - `metrics.py`：`efficiency()` 计算同步 run 的 `speedup`、`speedup_ceiling` 以及 `speedup>max_concurrency` / `task>wall` 数据矛盾校验时排除 `channel == "F"` 的异步外部任务（`--check-run` 的 `task>wall` 提醒同步排除 `channel == "F"`），但保留其在 `group()`（3a/3b/3c）和总体的 `actual/est` 统计与 `actual_cov` 覆盖率。
+  - `metrics-schema.md`：在 `actual_min` 与“汇总口径 → 效率 / 数据矛盾”同步写明上述口径。
+- **原因/假设**：x-miniapp 复盘中 `record.py` 禁止 `finish` 传 `actual_min` 且按单段首尾计时，致 9/9 F 通道任务（b4/S1,S2、b6/S3,S4,S5、b7/S6、b9/S9、b10/S7,S8）`actual_min=0`，且多轮复用子代理吞入等待时长，触发 4/10 run（b3/b4/b6/b11）时间矛盾并排除 18/36 任务的用时比。假设支持 F 通道实报用时、多轮分段活跃计时并排除异步 F 任务参与同步墙钟矛盾校验后，可消除 F 通道 `actual_min=0` 与虚假时间矛盾，恢复 100% 任务用时比与加速比可信度。
+- **验收指标**：`tests/test_retro_20261221.py` 回归测试通过；上线后连续 ≥3 个含 F 通道或多轮冷审的 run（since 0.25.4）中 F 通道 `actual_min > 0` 覆盖 100%（需复盘人工核对）、`efficiency[*].inconsistent` 为空（0 矛盾，需复盘人工核对）、各组 `ratio_excluded == 0` 且 `rework_rate` 不上升。
+- **验收判定**：`sum(by_tier[*].ratio_excluded) <= 0 n>=3 since=0.25.4`
+- **验证方式**：指标（单元测试已实跑通过：`tests/test_retro_20261221.py`；另需真实运行数据验证 F 通道覆盖与零时间矛盾）
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-21.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
+
+### 审核归因按 `stage` 分流：`found_issues[].stage` 区分合入前冷审与合入后集成审核，`escaped_major()` 优先尊重 `severity_by_stage`
+- **改动**（`skills/hq/references/metrics-schema.md`、`skills/hq/scripts/metrics.py`、`skills/hq/SKILL.md`、`tests/test_retro_20261221.py`）：
+  - `metrics-schema.md`：为 `found_issues[]` 新增可选枚举键 `stage`（`"review"` 合入前独立冷审 / `"integration"` 合入后集成审核），并在“审核归因”“漏网 major”“记录检查”“脱敏导出”同步口径。
+  - `metrics.py`：`LIST_KEYS`、`check_task()`、`anon_task()` 增加 `found_issues[].stage` 校验与脱敏（并保留 `issues.severity_by_stage`）；`attribute_detail()`、`integ()`、`is_major()` 按 `stage` 分流——仅 `stage == "integration"`（或兼容旧数据未写 `stage` 且来源任务 `issues.review == 0`）叠加到 `integration` 与 `escaped_major`；`escaped_major()` 优先尊重 `issues.severity_by_stage`（不再被 `extra` 无条件短路）。
+  - `SKILL.md`：第 8 步第 3 条就地替换原归因括号说明（0 净增行数），注明合入前记 `stage: "review"`、合入后记 `stage: "integration"`。
+  - **`SKILL.md` 仍变长的原因**：本批两处修改（第 8 步第 3 条 + 第 9 步补 `review_wait_min`）总行数保持 283 行不变，字节数 52,002 → 52,064（+62 字节，约 +0.12%），已紧缩原归因重复字句，增量来自必须留在主文件的硬性记录规则与 finish 字段名（第 9 步 3,804 字节，仍低于 4,000 字节约束）。
+- **原因/假设**：x-miniapp 跨 8 个 run（b2/b3/b4/b6/b7/b9/b10/b11）共 12 条合入前冷审任务记录 `found_issues=67`（含 6 个任务上的 major），36/36 任务直接 `issues.integration=0`、`issues.user=0`，但 `metrics.py` 无条件将 `found_issues` 归入 `integration` 并短路判 `escaped_major=True`，与 `issues.review` 1:1 重复计数并扭曲 3g 验证分级信号。假设按 `stage` 分流并优先尊重 `severity_by_stage` 后，可彻底区分合入前拦截与合入后漏网。
+- **验收指标**：`tests/test_retro_20261221.py` 与全量回归测试全绿；上线后 ≥3 个含合入前独立冷审且合入后无新缺陷的 run（since 0.25.4）中，合入前拦下的 major 不再计入 `by_verify_level[*].escaped_major`（`== 0`），`avg_issues_integration` 仅反映合入后发现的问题（需复盘结合 runs 明细人工核对）。
+- **验收判定**：`by_verify_level[key=high].escaped_major <= 0 n>=3 since=0.25.4`；`by_verify_level[key=code].escaped_major <= 0 n>=3 since=0.25.4`
+- **验证方式**：指标（单元测试已实跑通过：`tests/test_retro_20261221.py`；另需真实运行数据验证 3g 信号）
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-21.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
+
+### 非点文件版本回退与同步核验：`skills/hq/VERSION`、`installed_version()` 回退及 Antigravity `update_skill` 同步前检查
+- **改动**（`skills/hq/VERSION`、`skills/hq/scripts/metrics.py`、`scripts/bump-version.sh`、`install.sh`、`skills/hq/references/update.md`、`skills/hq/references/hosts/antigravity.md`、`tests/test_retro_20261221.py`）：
+  - `metrics.py`：`installed_version()` 在 `.hq-install.json` 与 `.claude-plugin/plugin.json` 之后增加非点文件回退，依次读取 `SKILL_DIR/VERSION` 与 `SKILL_DIR/SKILL.md` frontmatter 的 `version:` 字段。
+  - `skills/hq/VERSION`、`scripts/bump-version.sh`、`install.sh`：新增并同步维护顶层非点文件 `skills/hq/VERSION`（发版脚本核对与同步写入，安装脚本在 `stage_skill()` / `src_sums()` 写入并计入 `.hq-install.sum`）。
+  - `update.md`（第 4b 步）与 `hosts/antigravity.md`（第 1.3、4 节）：明确 `update_skill` 同步前必须核验 `<暂存>/hq/VERSION` 与 `<暂存>/hq/CHANGELOG.md` 均已就位，并同步后核验云端副本存在这两个非点文件。
+- **原因/假设**：Antigravity 形态 A 经 `update_skill` 同步会剥离点文件 `.hq-install.json` 且云端副本缺 `CHANGELOG.md`，导致 x-miniapp 10/10 run 全部报“版本未知”，按版本对比（3f）与 `--check-changelog` 失效。假设以顶层非点文件 `VERSION` + `SKILL.md` frontmatter 回退并在 `update_skill` 前强制核验 `VERSION` 与 `CHANGELOG.md` 就位后，云端形态 A 可自动写入 `plugin_version_at_start` 并恢复 `--check-changelog` 闭环。
+- **验收指标**：`tests/test_retro_20261221.py`、`tests/test_release.sh`、`tests/test_install.sh` 通过；经 `update_skill` 同步至 Antigravity 云端后连续 ≥3 个 run（since 0.25.4）中 `overview.runs_without_version` 为空（版本覆盖 100%），且 `metrics.py --check-changelog <hq>/CHANGELOG.md` 正常输出判定表（需云端实测人工核对）。
+- **验收判定**：不适用：`overview.runs_without_version` 是字符串列表而非数值，且 `--check-changelog` 需核验云端同步后的文件就位，待真实运行后人工核对。
+- **验证方式**：指标（单元测试与安装/发版脚本测试已实跑通过：`tests/test_retro_20261221.py`、`tests/test_release.sh`、`tests/test_install.sh`；另需 Antigravity 云端真实同步后核验）
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-21.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
+
+### 模型假设隔离与审核覆盖率修复：`model:assumed`、`record.py` 审核轮数提醒与 `review_wait_min` 自动计算、`review_rounds_coverage` 排除审核任务自身
+- **改动**（`skills/hq/references/federated-sessions.md`、`skills/hq/references/metrics-schema.md`、`skills/hq/scripts/record.py`、`skills/hq/scripts/metrics.py`、`skills/hq/SKILL.md`、`tests/test_retro_20261221.py`）：
+  - `federated-sessions.md`（0.6 节）、`metrics-schema.md`（`flags` 与脱敏导出）、`metrics.py`（`EXPORT_FLAGS`、`NOTE_FLAG_RE`）：规定 F 通道同步卡片未回报实际模型（`unknown`）而优先继承开工报备或按包推荐回填时必须打 `flags: ["model:assumed"]`，并将 `model:assumed` 加入脱敏导出白名单。
+  - `record.py`：在 `independent_review.ran=true` 且未传 `review` 文件也缺 `review_rounds` 时于 `alerts`（`missing_review_rounds`）和 `warnings` 提醒落盘 `.hq/reviews/<id>.json` 或在 `finish` 补录 `review_rounds`（无 `review` 文件时允许 `finish` 补录 `review_rounds`/`severity_by_round`）；新增 `mark --review-start` 并结合 `claimed_at` 与 `--review-start` 或关联审核任务（`parent`/`deps`/`found_issues`）派发时间自动计算 `review_wait_min`。
+  - `metrics.py`：`quality()` 将 `review_rounds_coverage` 分母改为非 `kind == "review"` 的已审任务（`review_rounds_base_n`，同步更新 `N_FIELD`、`render_md` 与 `metrics-schema.md`）。
+  - `SKILL.md`：第 9 步 `finish` 字段清单补入 `review_wait_min`（仅补 1 个字段名，不新增段落）。
+- **原因/假设**：x-miniapp 9/9 F 通道任务未实报模型静默兜底污染 3b 模型对比；`review_rounds` 覆盖率仅 30.6%（8/19 独立审核任务漏记，且分母包含 13 条无冷审轮数的 `kind == "review"` 审核任务自身）；`review_wait_min` 覆盖率 0.0%（`SKILL.md` 第 9 步漏列且 `record.py` 未自动计算）。假设标记 `model:assumed`、自动计算 `review_wait_min`、提醒补录 `review_rounds` 并修正分母后，可隔离假设模型污染并将两项覆盖率拉升至 ≥ 50%。
+- **验收指标**：`tests/test_retro_20261221.py` 通过；上线后连续 ≥3 个 run（since 0.25.4）中 `coverage.fields.review_rounds.rate >= 0.5`（独立审核任务 100% 记齐，需复盘人工核对）、`coverage.fields.review_wait_min.rate >= 0.5`、F 通道未实报模型时 `flags` 含 `model:assumed` 覆盖 100%（需复盘人工核对）。
+- **验收判定**：`coverage.fields.review_rounds.rate >= 0.5 n>=3 since=0.25.4`；`coverage.fields.review_wait_min.rate >= 0.5 n>=3 since=0.25.4`
+- **验证方式**：指标（单元测试已实跑通过：`tests/test_retro_20261221.py`；覆盖率与 `model:assumed` 标注待真实运行数据验证）
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-21.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
+
+---
+
 ## v0.25.3（2026-12-17）
 
 ### Antigravity 本机单目录收敛与 `dup_notes` 去噪：形态 B 统一落 `~/.agents/skills`，仅形态 A 写 `~/.gemini/skills`

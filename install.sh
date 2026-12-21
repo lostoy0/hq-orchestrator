@@ -357,8 +357,13 @@ sums() {  # 目录里每个文件的 “cksum 字节数 ./相对路径”，按�
   (cd "$1" && find . -type f ! -name .hq-install.json ! -name .hq-install.sum ! -name .DS_Store ! -path '*/__pycache__/*' \
      -exec cksum {} + ) | LC_ALL=C sort -k3
 }
-src_sums() {  # 安装包里技能 $1 装好后应有的清单（hq 另带仓库根的 CHANGELOG.md）
-  { sums "$ROOT/skills/$1"
+src_sums() {  # 安装包里技能 $1 装好后应有的清单（hq 另带仓库根的 CHANGELOG.md 与同步到 HQ_VERSION 的 VERSION）
+  { if [ "$1" = hq ]; then
+      sums "$ROOT/skills/$1" | awk '$3 != "./VERSION"'
+      printf '%s\n' "$HQ_VERSION" | cksum | awk '{print $1, $2, "./VERSION"}'
+    else
+      sums "$ROOT/skills/$1"
+    fi
     if [ "$1" = hq ] && [ -f "$ROOT/CHANGELOG.md" ]; then
       (cd "$ROOT" && cksum CHANGELOG.md) | awk '{print $1, $2, "./CHANGELOG.md"}'; fi
   } | LC_ALL=C sort -k3
@@ -384,7 +389,11 @@ local_changes() {
 show_changes() {  # $1=副本 $2=技能名，其余是 local_changes 列出的相对路径：给出本地文件与新版本的差异
   local c=$1 n=$2 f new; shift 2
   for f in "$@"; do
-    new=$(src_of "$n" "$f")
+    if [ "$n" = hq ] && [ "$f" = ./VERSION ]; then
+      sum_tmp; printf '%s\n' "$HQ_VERSION" >"$SUM_TMP/src_ver"; new="$SUM_TMP/src_ver"
+    else
+      new=$(src_of "$n" "$f")
+    fi
     if [ ! -e "$c/$f" ]; then echo "    本地删掉了 ${f#./}"
     elif [ ! -e "$new" ]; then echo "    本地新增 ${f#./}（新版本没有这个文件）"
     else
@@ -431,6 +440,8 @@ stage_skill() {  # $1=技能名 $2=目标路径 $3=dir key $4=hosts json $5=1 �
     cat "$TXR/err.$n" >&2; echo "错误: 复制 skills/$1 到 $(dirname "$2") 失败" >&2; return 1; fi
   if [ "$1" = hq ] && [ -f "$ROOT/CHANGELOG.md" ] && ! cp "$ROOT/CHANGELOG.md" "$t/CHANGELOG.md"; then
     echo "错误: 复制 CHANGELOG.md 失败" >&2; return 1; fi
+  if [ "$1" = hq ] && ! printf '%s\n' "$HQ_VERSION" >"$t/VERSION"; then
+    echo "错误: 写入 VERSION 失败" >&2; return 1; fi
   sums "$t" >"$TXR/sum.$n"; src_sums "$1" >"$TXR/want.$n"
   cmp -s "$TXR/sum.$n" "$TXR/want.$n" || { echo "错误: 暂存的 $1 与安装包不一致（复制不完整）" >&2; return 1; }
   if ! { cp "$TXR/sum.$n" "$t/.hq-install.sum" && write_marker "$t" "$3" "$4" "$1"; } 2>/dev/null; then
