@@ -10,9 +10,10 @@ Usage: metrics.py <file|dir...> [--format md|json] [--last N] [--project NAME]
        metrics.py <file|dir...> --check-run RUN_ID [--task-ids IDS|@FILE] [--fill-version V] [--format md|json]
        metrics.py <dir> --start-run RUN_ID [--format md|json]
 --lint checks records across runs for data-hygiene warnings (corrupt lines, key-field coverage <50%,
-tasks with tier_score but missing score, invalid enums on task / capability_gaps, and found_issues
-origin_task_id missing independent_review or mismatching findings/major counts) and exits 1 when any
-warning is found. It is read-only.
+tasks with tier_score but missing score, invalid enums on task / found_issues / capability_gaps,
+unknown keys on capability_gaps, missing review_rounds on reworked/independently-reviewed/multi-round tasks,
+missing run project or task host metadata, and found_issues origin_task_id missing independent_review or
+mismatching findings/major counts) and exits 1 when any warning is found. It is read-only.
 --check-run validates one run's records (enum values, keys of nested objects, the run line and its task
 count, partial / conflicting lines, severity_max vs independent_review.major) and exits 1 when anything is
 wrong. It is read-only. Only two explicit options write: --start-run, called when a batch starts, records
@@ -769,6 +770,7 @@ def group(tasks, keyf, skip=frozenset(), norm=None):
             "avg_tokens_incl_cache_read": mean(ctoks), "tokens_incl_cache_read_n": len(ctoks),
             "ratio_median": med(rs), "ratio_n": len(rs),
             "ratio_excluded": sum(1 for t in ts if id(t) in skip and ratio(t) is not None),
+            "assumed_model_n": sum(1 for t in ts if "model:assumed" in task_flags(t)),
         }))
     return out
 
@@ -2254,9 +2256,9 @@ def build(runs, corrupt):
     s_ = lambda t, k: t[k] if isinstance(t.get(k), str) else "unknown"
     hosts = group(tasks, lambda t: "%s/%s" % (s_(t, "host"), s_(t, "channel")), skip, norm)
     extra, unattr, unattr_major = attribute_runs(runs)
-    # 辅助执行者（v0.5.0 可选字段 assist）：null/缺失记为 main（主宿主自己的模型）
+    # 辅助执行者（v0.5.0 可选字段 assist）：null/缺失时 F 通道单列为 fed/<tier>，其余记为 main/<tier>（主宿主自己的模型）
     assist = group(tasks, lambda t: "assist:%s/%s" % (t["assist"], s_(t, "tier")) if isinstance(t.get("assist"), str) and t["assist"]
-                   else "main/%s" % s_(t, "tier"), skip)
+                   else ("fed/%s" % s_(t, "tier") if t.get("channel") == "F" else "main/%s" % s_(t, "tier")), skip)
     rs = [ratio(t) for t in tasks if id(t) not in skip and ratio(t) is not None]
     miss = [e["missing_records"] for e in effs if e["missing_records"] is not None]
     more = [e["extra_records"] for e in effs if e["extra_records"] is not None]
@@ -2493,7 +2495,8 @@ def render_md(rep):
                 "；".join(x for x in ("样本不足" if g["insufficient"] else "",
                                      "未审核 %d 条" % g["unreviewed_n"] if g["unreviewed_n"] else "",
                                      "尝试次数未知 %d 条" % g["attempts_unknown_n"] if g.get("attempts_unknown_n") else "",
-                                     "用时比排除矛盾 run 的 %d 条" % g["ratio_excluded"] if g["ratio_excluded"] else "") if x)]
+                                     "用时比排除矛盾 run 的 %d 条" % g["ratio_excluded"] if g["ratio_excluded"] else "",
+                                     "含假设模型 %d 条" % g["assumed_model_n"] if g.get("assumed_model_n") else "") if x)]
     gh2 = gh[:4] + ["一次通过率 95% 区间"] + gh[4:]
     def grow2(g):
         r = grow(g)
@@ -2508,8 +2511,8 @@ def render_md(rep):
     L += ["", "## 3a. 按档位", ""] + table(gh2, [grow2(g) for g in rep["by_tier"]])
     L += ["", "## 3b. 按模型/思考深度", ""] + table(gh2, [grow2(g) for g in rep["by_model"]])
     L += ["", "## 3c. 按宿主/通道", ""] + table(gh, [grow(g) for g in rep["by_host_channel"]])
-    if any(g["key"].startswith("assist:") for g in rep["by_assist"]):
-        L += ["", "## 3d. 辅助执行者 vs 主宿主（按档位；交接率≈被收回给主宿主的比例）", ""] + table(gh, [grow(g) for g in rep["by_assist"]])
+    if any(g["key"].startswith(("assist:", "fed/")) for g in rep["by_assist"]):
+        L += ["", "## 3d. 辅助执行者 / 联邦外部会话 vs 主宿主（按档位；交接率≈被收回给主宿主的比例）", ""] + table(gh, [grow(g) for g in rep["by_assist"]])
     p = rep["plan"]
     if p["n"]:
         L += ["", "## 3e. 计划预估档位 vs 实际（按计划执行的任务，plan_tier）", ""] + table(
@@ -3519,15 +3522,20 @@ def render_check_run(res):
 
 # ---------- --lint: cross-run data-hygiene warnings (read-only) ----------
 LINT_TASK_ENUMS = ("risk", "kind", "verify_level", "review_outcome")
-LINT_KINDS = ("corrupt_lines", "key_sparse", "missing_score", "invalid_enum", "review_mismatch")
+LINT_KINDS = ("corrupt_lines", "key_sparse", "missing_score", "invalid_enum", "unknown_key",
+              "review_mismatch", "missing_review_rounds", "missing_run_meta")
+MULTI_ROUND_REV_RE = re.compile(r"(?:^|[-_])R[2-9]\d*(?:$|[-_])", re.I)
 
 
 def lint_runs(runs, corrupt):
     """Read-only data-hygiene lint across runs:
     1. corrupt JSONL lines and key fields with <50% coverage;
     2. tasks with tier_score but missing/empty score;
-    3. invalid enum values on task.{risk,kind,verify_level,review_outcome} and run.capability_gaps.{kind,remedy,resolved_by};
-    4. origin_task_id referenced by found_issues lacking independent_review (ran=true) or mismatching findings/major counts.
+    3. invalid enum values on task.{risk,kind,verify_level,review_outcome}, found_issues[].{severity,stage}
+       and run.capability_gaps.{kind,remedy,resolved_by}, plus unknown keys on run.capability_gaps[] (e.g. status);
+    4. origin_task_id referenced by found_issues lacking independent_review (ran=true) or mismatching findings/major counts;
+    5. missing review_rounds on non-review tasks that had rework, independent_review.ran=true, or multi-round review tasks;
+    6. missing run.project or task.host metadata.
     """
     all_tasks = [t for r in runs.values() for t in r["tasks"]]
     cov = coverage(all_tasks)
@@ -3544,9 +3552,15 @@ def lint_runs(runs, corrupt):
         add_w("key_sparse", "关键字段 %s 覆盖率 %s（< 50%%）" % (k, f(cov["fields"][k]["rate"], "p")), field=k)
 
     for rid, r in runs.items():
+        run = r["run"]
+        if isinstance(run, dict) and not (isinstance(run.get("project"), str) and run["project"].strip()):
+            add_w("missing_run_meta", "[%s/run] 缺少 project（不同项目的同名 run 将无法区分）" % rid,
+                  rid, None, "project")
         for t in r["tasks"]:
             tid = t.get("task_id") if isinstance(t.get("task_id"), str) and t["task_id"] else None
             where = "[%s/%s]" % (rid, tid or "?")
+            if not (isinstance(t.get("host"), str) and t["host"].strip()):
+                add_w("missing_run_meta", "%s 缺少 host（3c 按宿主/通道会落入 unknown）" % where, rid, tid, "host")
             ts_ = num(t.get("tier_score"))
             if ts_ is not None and not VALID["score"](t):
                 add_w("missing_score", "%s 有 tier_score=%s 但缺少 score（5 维打分）" % (where, f(ts_, "d")),
@@ -3556,10 +3570,28 @@ def lint_runs(runs, corrupt):
                 if v is not None and not (isinstance(v, str) and v in ENUMS[k]):
                     add_w("invalid_enum", "%s %s=%s 不在取值表内（%s）"
                           % (where, k, json.dumps(v, ensure_ascii=False), "/".join(sorted(ENUMS[k]))), rid, tid, k)
-        run = r["run"] or {}
-        for j, g in enumerate(run.get("capability_gaps") if isinstance(run.get("capability_gaps"), list) else []):
+            for j, fi in enumerate(t.get("found_issues") if isinstance(t.get("found_issues"), list) else []):
+                if not isinstance(fi, dict):
+                    continue
+                sv = fi.get("severity")
+                if sv is not None and not (isinstance(sv, str) and sv in ("minor", "major")):
+                    fld = "found_issues[%d].severity" % j
+                    add_w("invalid_enum", "%s %s=%s 不在取值表内（major/minor）"
+                          % (where, fld, json.dumps(sv, ensure_ascii=False)), rid, tid, fld)
+                st = fi.get("stage")
+                if st is not None and not (isinstance(st, str) and st in FOUND_ISSUE_STAGES):
+                    fld = "found_issues[%d].stage" % j
+                    add_w("invalid_enum", "%s %s=%s 不在取值表内（integration/review）"
+                          % (where, fld, json.dumps(st, ensure_ascii=False)), rid, tid, fld)
+        run_d = run or {}
+        for j, g in enumerate(run_d.get("capability_gaps") if isinstance(run_d.get("capability_gaps"), list) else []):
             if not isinstance(g, dict):
                 continue
+            for bk in sorted(set(g) - LIST_KEYS["capability_gaps"]):
+                fld = "capability_gaps[%d].%s" % (j, bk)
+                hint = ("（旧写法请改用 resolved_by）" if bk == "status"
+                        else "（允许键：%s）" % "/".join(sorted(LIST_KEYS["capability_gaps"])))
+                add_w("unknown_key", "[%s/run] 未知键 %s%s" % (rid, fld, hint), rid, None, fld)
             for k, allowed in (("kind", GAP_KINDS), ("remedy", GAP_REMEDIES), ("resolved_by", GAP_RESOLVED)):
                 v = g.get(k)
                 if v is not None and not (isinstance(v, str) and v in allowed):
@@ -3568,7 +3600,9 @@ def lint_runs(runs, corrupt):
                           % (rid, fld, json.dumps(v, ensure_ascii=False), "/".join(sorted(allowed))), rid, None, fld)
         by_id = {t["task_id"]: t for t in r["tasks"] if isinstance(t.get("task_id"), str) and t["task_id"]}
         attr = {}
+        reviewers_by_oid = {}
         for t in r["tasks"]:
+            rv_tid = t.get("task_id") if isinstance(t.get("task_id"), str) and t["task_id"] else str(id(t))
             for x in found_issues(t):
                 oid = x.get("origin_task_id")
                 o = by_id.get(oid) if isinstance(oid, str) else None
@@ -3578,6 +3612,12 @@ def lint_runs(runs, corrupt):
                 slot["findings"] += 1
                 if x.get("severity") == "major":
                     slot["major"] += 1
+                reviewers_by_oid.setdefault(oid, set()).add(rv_tid)
+            if t.get("kind") == "review" and isinstance(t.get("task_id"), str) and MULTI_ROUND_REV_RE.search(rv_tid):
+                stem = re.sub(r"[-_]R[2-9]\d*(?:$|[-_].*)", "", rv_tid, flags=re.I)
+                stem = re.sub(r"^(?:REV|REVIEW)[-_]+", "", stem, flags=re.I)
+                if stem in by_id and stem != rv_tid:
+                    reviewers_by_oid.setdefault(stem, set()).add(rv_tid)
         for oid, expected in attr.items():
             o = by_id[oid]
             where = "[%s/%s]" % (rid, oid)
@@ -3593,6 +3633,24 @@ def lint_runs(runs, corrupt):
                       "%s independent_review 计数（findings=%s, major=%s）与 found_issues 归因计数（findings=%d, major=%d）不匹配"
                       % (where, f(ir_f, "d"), f(ir_m, "d"), expected["findings"], expected["major"]),
                       rid, oid, "independent_review")
+        for t in r["tasks"]:
+            if t.get("kind") == "review" or rounds_of(t) is not None:
+                continue
+            tid = t.get("task_id") if isinstance(t.get("task_id"), str) and t["task_id"] else None
+            where = "[%s/%s]" % (rid, tid or "?")
+            reasons = []
+            if t.get("review_outcome") == "rework":
+                reasons.append("review_outcome=rework")
+            ir = ir_rec(t)
+            if ir is not None and ir.get("ran") is True:
+                reasons.append("independent_review.ran=true")
+            revs = reviewers_by_oid.get(tid, set()) if tid else set()
+            if len(revs) >= 2 or any(MULTI_ROUND_REV_RE.search(rv_id) for rv_id in revs):
+                reasons.append("存在多轮审核任务（%s）" % "、".join(sorted(revs)))
+            if reasons:
+                add_w("missing_review_rounds",
+                      "%s %s 但缺少 review_rounds（补录冷审轮数或传 .hq/reviews/%s.json）"
+                      % (where, "、".join(reasons), tid or "<id>"), rid, tid, "review_rounds")
 
     return {"ok": not warnings, "runs": len(runs), "tasks": len(all_tasks), "corrupt_lines": corrupt,
             "key_sparse": cov["key_sparse"], "counts": counts, "warnings": warnings}
@@ -3621,7 +3679,8 @@ def main(argv=None):
     ap.add_argument("--before-version", metavar="V", help="only runs whose version in effect < V")
     ap.add_argument("--lint", action="store_true",
                     help="check records for data-hygiene warnings (corrupt lines, sparse key fields, missing score, "
-                         "invalid enums, found_issues vs independent_review mismatch); read-only, exit 1 on warnings")
+                         "invalid enums, unknown capability_gaps keys, missing review_rounds/run metadata, "
+                         "found_issues vs independent_review mismatch); read-only, exit 1 on warnings")
     ap.add_argument("--check-changelog", metavar="CHANGELOG", help="evaluate `验收判定` lines of 待验证 entries")
     ap.add_argument("--check-run", metavar="RUN_ID",
                     help="validate one run's records (exit 1 on problems); read-only unless --fill-version is given")

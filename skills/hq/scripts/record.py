@@ -68,8 +68,8 @@ REG_REQUIRED = ("task_id", "title", "kind", "risk", "tier", "channel", "verify_l
 JUDGEMENT = {"task_id", "verify_pass", "verify_evidence", "issues", "review_outcome", "user_corrections",
              "user_manual_adjust", "drift", "drift_note", "notes", "handoffs", "derived_tasks", "checkpoints",
              "found_issues", "followups", "tokens", "cost_usd", "tokens_incl_cache_read", "independent_review",
-             "review_rounds", "severity_by_round", "review_wait_min", "flags", "units_actual", "test_scope",
-             "test_min", "rework_rounds", "gate", "review"}
+             "review_rounds", "severity_by_round", "review_wait_min", "external_min", "flags", "units_actual",
+             "test_scope", "test_min", "rework_rounds", "gate", "review"}
 RUN_JUDGEMENT = {"goal", "integration_pass", "decisions", "autonomy_stops", "throttle_events", "max_concurrency",
                  "critical_path_min", "capability_gaps", "plugin_version", "standing_seq", "from_recommendation",
                  "recommended_next", "concurrency_limit", "target_shard_min", "reserved_slots", "max_overhead_ratio",
@@ -677,19 +677,28 @@ def build_row(a, reg, tid, j, prev, fs, prev_rows=None, batch_entries=None):
     fin = now()
     row["dispatched_at"], row["finished_at"] = t.get("dispatched_at"), fin
     f = fs[tid]
-    if t.get("reported_min") is not None:
-        total = _add_min(t.get("attempt_min"), t["reported_min"])
-    elif f["worker_minutes"] is not None:
-        total = _add_min(t.get("attempt_min"), f["worker_minutes"])
-    elif t.get("active_started_at") or t.get("active_min") is not None:
-        open_seg = minutes(t["active_started_at"], fin) if t.get("active_started_at") else 0
-        total = _add_min(t.get("attempt_min"), _add_min(t.get("active_min"), open_seg or 0))
+    if t.get("channel") == "F":
+        ext = j.get("external_min")
+        if ext is not None:
+            total = _add_min(t.get("attempt_min"), _fmt_min(ext))
+        elif t.get("reported_min") is not None:
+            total = _add_min(t.get("attempt_min"), t["reported_min"])
+        else:
+            # F channel runs asynchronously outside HQ: never fall back to HQ local dispatched_at -> end
+            total = None
+        row["actual_min"] = _fmt_min(total) if total is not None else None
     else:
-        end = (t.get("delivery") or {}).get("claimed_at") or fin
-        cur = minutes(t.get("dispatched_at"), end)
-        total = _add_min(t.get("attempt_min"), cur) if cur is not None else None
-    if total is not None:
-        row["actual_min"] = _fmt_min(total)
+        if f["worker_minutes"] is not None:
+            total = _add_min(t.get("attempt_min"), f["worker_minutes"])
+        elif t.get("active_started_at") or t.get("active_min") is not None:
+            open_seg = minutes(t["active_started_at"], fin) if t.get("active_started_at") else 0
+            total = _add_min(t.get("attempt_min"), _add_min(t.get("active_min"), open_seg or 0))
+        else:
+            end = (t.get("delivery") or {}).get("claimed_at") or fin
+            cur = minutes(t.get("dispatched_at"), end)
+            total = _add_min(t.get("attempt_min"), cur) if cur is not None else None
+        if total is not None:
+            row["actual_min"] = _fmt_min(total)
     row["delivery"] = {k: f[k] for k in ("exited", "committed", "claimed", "accepted", "integrated")}
     if t.get("items"):
         row["delivery"]["items_done"] = sorted(i for i, s in f["items"].items() if s["done"])
@@ -711,7 +720,7 @@ def build_row(a, reg, tid, j, prev, fs, prev_rows=None, batch_entries=None):
         if rw is not None:
             row["review_wait_min"] = rw
     for k, v in j.items():
-        if k in ("gate", "review"):
+        if k in ("gate", "review", "external_min"):
             continue
         if k == "flags":
             row["flags"] = sorted(set((t.get("flags") or []) + (v or [])))
@@ -744,18 +753,39 @@ def cmd_finish(a):
         if extra:
             probs_in.append("%s 传了事实字段或不认识的字段 %s：这些由脚本从登记表、worker 目录、门禁和审核记录补，主会话只填判断类字段（%s）"
                             % (tid, "、".join(extra), "、".join(sorted(JUDGEMENT - {"task_id", "gate", "review"}))))
+        if "external_min" in e and e["external_min"] is not None:
+            if tid in reg["tasks"] and reg["tasks"][tid].get("channel") != "F":
+                probs_in.append("%s 的 channel=%s，external_min 仅用于 channel=F 记录外部同步卡片实报用时"
+                                % (tid, reg["tasks"][tid].get("channel")))
+            ev = e["external_min"]
+            if isinstance(ev, bool) or not isinstance(ev, (int, float)) or not math.isfinite(ev) or ev < 0:
+                probs_in.append("%s 的 external_min 应是 ≥ 0 的数字" % tid)
     if probs_in:
         die("收尾没通过，什么都没写：\n  - " + "\n  - ".join(probs_in))
     prev_rows, _ = recorded_rows(a)
     fs = all_facts(reg, a.repo, a.integration)
     rows, problems, warnings = [], [], []
     for e in entries:
-        row = build_row(a, reg, e["task_id"], e, prev_rows.get(e["task_id"]), fs, prev_rows, entries)
+        tid = e["task_id"]
+        row = build_row(a, reg, tid, e, prev_rows.get(tid), fs, prev_rows, entries)
         problems += metrics.check_task(row)
+        if e.get("review"):
+            rr = row.get("review_rounds") or 0
+            ir_maj = ((row.get("independent_review") or {}).get("major") or 0) > 0
+            sbr_maj = any(d["C"] + d["H"] > 0 for d in (metrics.parse_sbr(row.get("severity_by_round")) or []))
+            has_maj = ir_maj or sbr_maj
+            if (rr >= 2 or has_maj) and row.get("review_outcome") in ("pass", "pass_with_fixes"):
+                why = "检出 Critical/High（major）缺陷" if has_maj else "经过 %d 轮审核退修" % rr
+                problems.append("[task %s] 审核记录 %s 显示%s，禁止记 review_outcome=%s："
+                                "按口径须记 rework（或 failed），退修重交付须用 register --retry 使 attempts >= 2"
+                                % (tid, e["review"], why, json.dumps(row["review_outcome"])))
+            elif (rr >= 2 or has_maj) and row.get("review_outcome") == "rework" and int(row.get("attempts") or 1) <= 1:
+                warnings.append("%s 审核记录显示多轮退修或检出 major 但 attempts=1：退回修复重交付请记 register --retry %s 使 attempts 累加"
+                                % (tid, tid))
         ir = row.get("independent_review")
         if isinstance(ir, dict) and ir.get("ran") is True and not e.get("review") and metrics.rounds_of(row) is None:
             warnings.append("%s 做了独立审核（independent_review.ran=true）但未传 review 文件且缺 review_rounds："
-                            "请落盘 .hq/reviews/%s.json 后重录，或补录 review_rounds" % (e["task_id"], e["task_id"]))
+                            "请落盘 .hq/reviews/%s.json 后重录，或补录 review_rounds" % (tid, tid))
         rows.append(row)
     res = {"ok": not problems, "run_id": a.run, "written": [], "problems": problems}
     if warnings:
@@ -766,9 +796,13 @@ def cmd_finish(a):
         with open(p, "a", encoding="utf-8") as fh:
             for row in rows:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        by_e = {e["task_id"]: e for e in entries}
         for row in rows:
             t = reg["tasks"][row["task_id"]]
             t["finished_at"] = row["finished_at"]
+            ext = (by_e.get(row["task_id"]) or {}).get("external_min")
+            if t.get("channel") == "F" and ext is not None:
+                t["reported_min"] = _fmt_min(ext)
             if t.get("active_started_at"):
                 seg = minutes(t["active_started_at"], row["finished_at"])
                 if seg is not None:
@@ -811,7 +845,10 @@ def cmd_close(a):
         fh.write(json.dumps(run, ensure_ascii=False) + "\n")
     files = metrics.collect_files([jsonl_path(a)])
     res = metrics.check_run(files, a.run, task_ids=list(reg["order"]), project=reg.get("project"))
-    out = {"ok": res["ok"], "run_id": a.run, "problems": res["problems"], "warnings": res["warnings"],
+    close_warnings = list(res["warnings"])
+    if "capability_gaps" not in run:
+        close_warnings.append("run 行未写 capability_gaps：无能力缺口请显式写 \"capability_gaps\": []，以免 6f 覆盖率偏低（不要省略）")
+    out = {"ok": res["ok"], "run_id": a.run, "problems": res["problems"], "warnings": close_warnings,
            "records": res.get("records")}
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0 if res["ok"] else 1

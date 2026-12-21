@@ -1,12 +1,17 @@
-"""Regression tests for 2026-12-21 x-miniapp retrospective improvements (items 1-4):
-1. record.py mark --minutes (F-channel) & segmented active_min timing; metrics.py efficiency() excludes F-channel
-   from synchronous speedup / contradiction checks while keeping group()/overall ratios.
+"""Regression tests for 2026-12-21 x-miniapp & x-argus retrospective improvements:
+1. record.py mark --minutes & finish external_min (F-channel, null when unreported, never falling back to HQ sync time),
+   segmented active_min timing; metrics.py efficiency() excludes F-channel from synchronous speedup / contradiction checks
+   while keeping group()/overall ratios.
 2. found_issues[].stage ("review"/"integration") validation, anonymization, and stage-based attribution;
-   escaped_major() respects issues.severity_by_stage first.
+   escaped_major() respects issues.severity_by_stage first; record.py finish hard guard rejecting pass/pass_with_fixes
+   when review file shows rounds >= 2 or Critical/High major.
 3. installed_version() non-dotfile fallbacks (SKILL_DIR/VERSION, SKILL_DIR/SKILL.md frontmatter);
    skills/hq/VERSION maintained by scripts/bump-version.sh and install.sh.
-4. model:assumed flag & EXPORT_FLAGS; record.py missing review_rounds alert/backfill & auto review_wait_min
-   (mark --review-start / associated review dispatch); quality() review_rounds_coverage excludes kind=="review".
+4. model:assumed flag, EXPORT_FLAGS, and 3b assumed_model_n remark; by_assist separates channel=="F" into fed/<tier>;
+   record.py missing review_rounds alert/backfill & auto review_wait_min; quality() review_rounds_coverage excludes
+   kind=="review".
+5. metrics.py --lint extensions (missing_review_rounds, missing_run_meta, capability_gaps[] unknown_key with
+   status->resolved_by hint, found_issues[].{severity,stage} invalid_enum); record.py close capability_gaps warning.
 """
 import json
 import os
@@ -549,6 +554,174 @@ class Item4ModelAssumedAndReviewCoverageTest(RecordTestBase):
                                         capture_output=True, text=True, check=True).stdout)
         self.assertEqual(res[0]["verdict"], "达到")
         self.assertEqual(res[0]["criteria"][0]["n"], 4)
+
+
+class Item5XArgusDeltaTest(RecordTestBase):
+    def test_f_channel_external_min_and_no_hq_sync_fallback(self):
+        self.register([
+            reg_task("S1", channel="F", est_min=100),
+            reg_task("S2", channel="F", est_min=100),
+            reg_task("a1", channel="A", est_min=20),
+        ])
+        # Shift dispatched_at / active_started_at way back so any fallback to HQ local time would produce ~53 min
+        reg = self.load_reg()
+        for tid in ("S1", "S2"):
+            reg["tasks"][tid]["dispatched_at"] = "2026-12-21T09:00:00Z"
+            reg["tasks"][tid]["active_started_at"] = "2026-12-21T09:00:00Z"
+        self.save_reg(reg)
+        # Non-F channel rejects external_min
+        r = self.finish([judgement("a1", external_min=15)], rc=2)
+        self.assertIn("channel=F", r.stderr)
+        # Invalid external_min rejected
+        for bad in (-5, True, "abc"):
+            self.finish([judgement("S1", external_min=bad)], rc=2)
+        # S1 uses external_min=129; S2 omits both --minutes and external_min -> actual_min MUST be None (not HQ time)
+        d = self.finish([judgement("S1", external_min=129), judgement("S2")])
+        self.assertTrue(d["ok"], d)
+        by_tid = {x["task_id"]: x for x in self.rows()}
+        self.assertEqual(by_tid["S1"]["actual_min"], 129)
+        self.assertNotIn("external_min", by_tid["S1"])
+        self.assertIsNone(by_tid["S2"]["actual_min"])
+        # Re-finishing S1 without external_min preserves reported_min (does not double-count or zero out)
+        self.finish([judgement("S1", notes="revised")])
+        self.assertEqual(self.rows()[-1]["actual_min"], 129)
+        # Retry accumulates prior external_min
+        self.rec("register", "--retry", "S1", "--repo", self.repo)
+        self.finish([judgement("S1", external_min=19)])
+        self.assertEqual(self.rows()[-1]["actual_min"], 148)
+
+    def test_finish_rejects_pass_or_pass_with_fixes_when_review_has_rework_or_major(self):
+        self.register([reg_task("t1", risk="high", verify_level="high"),
+                       reg_task("t2", risk="high", verify_level="high")])
+        rv_multi = os.path.join(self.tmp, "rv-multi.json")
+        with open(rv_multi, "w", encoding="utf-8") as fh:
+            json.dump({"independent": True, "trigger": "high", "rounds": [
+                {"findings": [{"severity": "Medium"}]},
+                {"findings": []},
+            ]}, fh)
+        rv_major = os.path.join(self.tmp, "rv-major.json")
+        with open(rv_major, "w", encoding="utf-8") as fh:
+            json.dump({"independent": True, "trigger": "high", "rounds": [
+                {"findings": [{"severity": "High"}]},
+            ]}, fh)
+        # Both pass and pass_with_fixes must be rejected (rc=1, nothing written)
+        for bad_out in ("pass", "pass_with_fixes"):
+            d = self.finish([judgement("t1", review=rv_multi, review_outcome=bad_out)], rc=1)
+            self.assertFalse(d["ok"])
+            self.assertTrue(any("禁止记 review_outcome" in p for p in d["problems"]), d["problems"])
+            d2 = self.finish([judgement("t2", review=rv_major, review_outcome=bad_out,
+                                        issues={"review": 1, "integration": 0, "user": 0, "severity_max": "major"})], rc=1)
+            self.assertFalse(d2["ok"])
+            self.assertTrue(any("Critical/High" in p for p in d2["problems"]), d2["problems"])
+        self.assertEqual(self.rows(), [])
+        # rework with attempts==1 succeeds but emits a warning reminding register --retry
+        d_warn = self.finish([judgement("t1", review=rv_multi, review_outcome="rework",
+                                        issues={"review": 1, "integration": 0, "user": 0, "severity_max": "minor"})])
+        self.assertTrue(d_warn["ok"], d_warn)
+        self.assertTrue(any("attempts=1" in w for w in d_warn.get("warnings", [])), d_warn)
+        # After register --retry, attempts==2 -> rework succeeds cleanly without the attempts=1 warning
+        self.rec("register", "--retry", "t2", "--repo", self.repo)
+        d_ok = self.finish([judgement("t2", review=rv_major, review_outcome="rework",
+                                      issues={"review": 1, "integration": 0, "user": 0, "severity_max": "major"})])
+        self.assertTrue(d_ok["ok"], d_ok)
+        self.assertFalse(any("attempts=1" in w for w in d_ok.get("warnings", [])), d_ok)
+
+    def test_close_warns_when_capability_gaps_omitted(self):
+        self.register([reg_task("t1")])
+        self.finish([judgement("t1")])
+        doc = {"goal": "demo", "integration_pass": True, "decisions": 1, "autonomy_stops": 0, "throttle_events": 0,
+               "max_concurrency": 1, "critical_path_min": 20, "plugin_version": "0.25.4"}
+        d1 = self.rec("close", "--file", "-", stdin=json.dumps(doc))
+        self.assertTrue(d1["ok"], d1)
+        self.assertTrue(any("capability_gaps" in w for w in d1["warnings"]), d1["warnings"])
+        # Explicit capability_gaps: [] clears the warning
+        doc["capability_gaps"] = []
+        d2 = self.rec("close", "--file", "-", stdin=json.dumps(doc))
+        self.assertTrue(d2["ok"], d2)
+        self.assertFalse(any("capability_gaps" in w for w in d2["warnings"]), d2["warnings"])
+
+    def test_by_assist_separates_f_channel_and_group_tracks_assumed_model(self):
+        rows = [
+            base_task("m1", channel="A", tier="T4", model="opus", effort="high"),
+            base_task("f1", channel="F", tier="T4", model="codex:gpt-5", effort="xhigh", flags=["model:assumed"]),
+            base_task("f2", channel="F", tier="T4", model="codex:gpt-5", effort="xhigh", flags=["model:assumed"]),
+            base_task("a1", channel="W", tier="T3", assist="codex", model="codex:gpt-5", effort="high"),
+            {"type": "run", "run_id": "r1", "project": "p", "tasks": 4, "integration_pass": True,
+             "plugin_version_at_start": "0.25.4", "plugin_version": "0.25.4"},
+        ]
+        p = os.path.join(self.tmp, "r1.jsonl")
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows))
+        rep = json.loads(subprocess.run([sys.executable, METRICS, p, "--format", "json"],
+                                        capture_output=True, text=True, check=True).stdout)
+        ba = {g["key"]: g for g in rep["by_assist"]}
+        self.assertEqual(ba["main/T4"]["n"], 1)
+        self.assertEqual(ba["fed/T4"]["n"], 2)
+        self.assertEqual(ba["assist:codex/T3"]["n"], 1)
+        bm = {g["key"]: g for g in rep["by_model"]}
+        self.assertEqual(bm["codex:gpt-5/xhigh"]["assumed_model_n"], 2)
+        self.assertEqual(bm["opus/high"]["assumed_model_n"], 0)
+        md = subprocess.run([sys.executable, METRICS, p, "--format", "md"],
+                            capture_output=True, text=True, check=True).stdout
+        self.assertIn("含假设模型 2 条", md)
+        self.assertIn("## 3d. 辅助执行者 / 联邦外部会话 vs 主宿主", md)
+        self.assertIn("fed/T4", md)
+        # Also verify 3d renders when ONLY channel=="F" exists (no assist field)
+        p_fed = os.path.join(self.tmp, "r2.jsonl")
+        with open(p_fed, "w", encoding="utf-8") as fh:
+            for x in (rows[0], rows[1], {"type": "run", "run_id": "r1", "project": "p", "tasks": 2,
+                                         "integration_pass": True, "plugin_version_at_start": "0.25.4"}):
+                fh.write(json.dumps(x, ensure_ascii=False) + "\n")
+        md_fed = subprocess.run([sys.executable, METRICS, p_fed, "--format", "md"],
+                                capture_output=True, text=True, check=True).stdout
+        self.assertIn("fed/T4", md_fed)
+        # Export-anon preserves assumed_model_n and fed/T4
+        anon = json.loads(subprocess.run([sys.executable, METRICS, p, "--export-anon"],
+                                         capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(anon["summary"]["by_assist"], rep["by_assist"])
+        self.assertEqual(anon["summary"]["by_model"], rep["by_model"])
+
+    def test_lint_catches_missing_rounds_meta_gap_unknown_key_and_found_issue_enums(self):
+        rows = [
+            # w1: rework + independent_review.ran=true without review_rounds, and missing host
+            base_task("w1", host=None, review_outcome="rework", attempts=2,
+                      independent_review={"ran": True, "trigger": "high", "findings": 1, "major": 0}),
+            # w2: looks like pass, no independent_review, but REV-w2-R2 exists (even with empty found_issues)
+            base_task("w2", review_outcome="pass", attempts=1),
+            # rev1: bad found_issues severity ("medium") and stage ("premerge")
+            base_task("REV-w1-R1", kind="review", verify_level="doc",
+                      found_issues=[{"severity": "minor", "origin_task_id": "w1", "stage": "review"},
+                                    {"severity": "medium", "origin_task_id": "w2", "stage": "premerge"}]),
+            base_task("REV-w2-R2", kind="review", verify_level="doc", found_issues=[]),
+            # run missing project and using legacy capability_gaps[].status key
+            {"type": "run", "run_id": "r1", "tasks": 4, "integration_pass": True,
+             "plugin_version_at_start": "0.25.4", "plugin_version": "0.25.4",
+             "capability_gaps": [{"kind": "host", "task_id": "w1", "remedy": "degrade",
+                                  "status": "resolved", "degraded": False, "user_accepted": None}]},
+        ]
+        # Remove host key completely on w1 so missing_run_meta triggers
+        del rows[0]["host"]
+        p = os.path.join(self.tmp, "r1.jsonl")
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows))
+        r = subprocess.run([sys.executable, METRICS, p, "--lint", "--format", "json"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        res = json.loads(r.stdout)
+        ws = res["warnings"]
+        # missing_run_meta: project + w1 host
+        meta = [w for w in ws if w["kind"] == "missing_run_meta"]
+        self.assertEqual({(w["task_id"], w["field"]) for w in meta}, {(None, "project"), ("w1", "host")})
+        # unknown_key: capability_gaps[0].status with resolved_by hint
+        uk = [w for w in ws if w["kind"] == "unknown_key"]
+        self.assertEqual(len(uk), 1)
+        self.assertEqual(uk[0]["field"], "capability_gaps[0].status")
+        self.assertIn("resolved_by", uk[0]["message"])
+        # invalid_enum: found_issues[1].severity and found_issues[1].stage
+        ie = [w for w in ws if w["kind"] == "invalid_enum"]
+        self.assertEqual({w["field"] for w in ie}, {"found_issues[1].severity", "found_issues[1].stage"})
+        # missing_review_rounds: both w1 and w2 (REV-w2-R2 caught even with empty found_issues!)
+        mrr = [w for w in ws if w["kind"] == "missing_review_rounds"]
+        self.assertEqual({w["task_id"] for w in mrr}, {"w1", "w2"})
 
 
 if __name__ == "__main__":

@@ -43,7 +43,7 @@
 | effort | 字符串 | 思考深度（low/medium/high/xhigh…） | 派发时（升降档后更新） |
 | channel | `A`/`B`/`C`/`D`/`W`/`F`/`main` | 派发通道。`W` 是 CLI 子进程 worker（`cli-worker.sh`）；`F` 是联邦外部会话（`federated-sessions.md`）；`main` 表示主会话自己做（含降级模式） | 派发时 |
 | est_min | 数字 | 预计用时（分钟） | 派发前 |
-| actual_min | 数字 | 实际用时（分钟）：从派发到 worker 交付的墙钟时间，**不含**等待审核、合并的时间；多轮复用子代理支持分段活跃计时（`record.py mark --claimed` 结束当前活跃段累加至 `active_min`，`mark --dispatched` 续做或 `register --retry` 再派开新段，不计空闲等待）；`channel: "F"` 用 `record.py mark --minutes <N>` 记录同步卡片实报的外部用时。其余取法见 `runtimes.md` 的 worker_usage | 审核归并后 |
+| actual_min | 数字或 null | 实际用时（分钟）：从派发到 worker 交付的墙钟时间，**不含**等待审核、合并的时间；多轮复用子代理支持分段活跃计时（`record.py mark --claimed` 结束当前活跃段累加至 `active_min`，`mark --dispatched` 续做或 `register --retry` 再派开新段，不计空闲等待）；`channel: "F"` 仅计外部实耗，通过 `record.py mark --minutes <N>` 或 `finish` 的 `external_min` 写入同步卡片实报用时，未回报时写 `null`（**禁止**回退为 HQ 同步耗时 `dispatched_at→end`）；`kind: "review"`（`REV-*`）仅计审核任务自身活跃耗时，拿不到写 `null`（不填整批 `wall_min`）。其余取法见 `runtimes.md` 的 worker_usage | 审核归并后 |
 | tokens | 整数或 null | 消耗 token，口径见下方“用量口径” | 子会话交付后，拿不到写 null |
 | tokens_incl_cache_read | 整数或 null（可选，2026-12-15 起） | **含缓存读取**的 token 总量。只拿得到总数、分不出缓存读取时（A 通道的 `subagent_tokens`）写这里，`tokens` 照样写 null；两个口径不相加、不互相回填，见“用量口径” | 子会话交付后，拿不到写 null |
 | cost_usd | 数字或 null | 花费（美元），**主要成本指标** | 同上 |
@@ -60,8 +60,8 @@
 | verify_evidence | 字符串 | 验证证据（命令输出摘要等），空表示没做验证或没给证据 | 审核时 |
 | verify_pass | 布尔或 `"partial"` | 验证是否通过。被审/实现任务只做了部分验证（如缺环境未实机运行）写 `"partial"`，并在 `verify_evidence` 写明缺了哪一步，不要为了好看写 `true`；只读审核任务（`kind: "review"`）只要完整审阅了规定范围的 diff/代码与契约并输出结构化发现清单，其自身 `verify_pass` 记 `true`（仅未审完规定范围时才记 `"partial"`） | 审核时 |
 | issues | `{review,integration,user,severity_max,severity_by_stage}` | 问题数：审核发现 / 合并时发现 / 用户反馈（≥ 0 的整数）；`severity_max` 取 `none`/`minor`/`major`，是整个任务最严重的一个。`severity_by_stage`（可选，2026-12-15 起）是 `{review, integration, user}`，每个环节发现的问题里最严重的一个（`none`/`minor`/`major`）：审核拦住了 major、用户又报了 minor 时写 `{"review":"major","user":"minor"}`，否则只看 `severity_max` 分不出 major 是不是漏到了用户（见“漏网 major”） | 审核、合并、用户反馈时更新 |
-| found_issues | `[{severity, origin_task_id, stage}]`（可选，v0.3.3 起；`stage` 可选） | 审核类任务（合入前独立冷审、合入后集成审核）**自己发现的**问题，每个问题一项：`severity` 取 `minor`/`major`，`origin_task_id` 是引入问题的任务的 `task_id`（同一 run），`stage`（可选）取 `"review"`（合入前独立冷审）或 `"integration"`（合入后集成审核）。仅 `stage: "integration"`（或兼容旧数据未写 `stage` 且来源任务 `issues.review == 0`）汇总时计入来源任务的 `integration` 问题数与漏网 major，不计入审核任务自己；合入前独立冷审（`stage: "review"`）不叠加到 `integration` 与漏网 major；合入后集成审核不要再把同一批问题重复写进来源任务的 `issues.integration` | 审核任务交付后 |
-| followups | `[{desc, fixed_in}]`（可选，v0.3.3 起） | 本任务留下的待修项（审核时“先合并、之后再修”的小问题）：`desc` 一句话描述；`fixed_in` 是修复它的版本号或 `run_id/task_id`，还没修写 `null`。修好后回填 `fixed_in`（直接改旧记录那一行的这个字段；不要另追加一条只含这个字段的行，那是残缺行，会被隔离） | 审核时登记，修复时回填 |
+| found_issues | `[{severity, origin_task_id, stage}]`（可选，v0.3.3 起；`stage` 可选） | 审核类任务（合入前独立冷审、合入后集成审核）**自己发现的**问题，每个问题一项：`severity` 取封闭二级枚举 `minor`/`major`（统一映射：`Critical`/`High` → `major`，`Medium`/`Low` → `minor`；阻断级 `Medium` 退修由 `review_outcome: "rework"` 与 `severity_by_round` 的 `M` 体现），`origin_task_id` 是引入问题的任务的 `task_id`（同一 run），`stage`（可选）取 `"review"`（合入前独立冷审）或 `"integration"`（合入后集成审核）。仅 `stage: "integration"`（或兼容旧数据未写 `stage` 且来源任务 `issues.review == 0`）汇总时计入来源任务的 `integration` 问题数与漏网 major，不计入审核任务自己；合入前独立冷审（`stage: "review"`）不叠加到 `integration` 与漏网 major；合入后集成审核不要再把同一批问题重复写进来源任务的 `issues.integration` | 审核任务交付后 |
+| followups | `[{desc, fixed_in}]`（可选，v0.3.3 起） | 本任务留下的待修项（审核时“先合并、之后再修”的小问题）：`desc` 一句话描述；`fixed_in` 是修复它的版本号、`run_id/task_id` 或已转入的外部待办编号（如 `B-017`），还没修且未转出写 `null`。延期 Low 转入外部待办或在后续批次修复完成后，须回填原记录的 `fixed_in`（直接改旧记录那一行的这个字段，或通过 `record.py finish` 追加完整修订行；不要另追加一条只含这个字段的行，那是残缺行，会被隔离） | 审核时登记，修复或转待办时回填 |
 | review_outcome | `pass`/`pass_with_fixes`/`rework`/`failed` | 审核结论：`pass`（无实质问题）、`pass_with_fixes`（仅 minor 且无 major 退回）、`rework`（检出任一 major 缺陷或退回 worker 重做/修复，含通过 `message_worker` 复用原空闲 worker 原地修复）、`failed`（未通过/放弃） | 审核时 |
 | user_corrections | 整数 | 用户纠正次数 | 发生时累加 |
 | assist | 字符串或 null | 可选（v0.5.0 起）。由辅助执行者完成时写 profile 名（如 `kimi`、`codex`），主宿主自己做的写 null 或省略。辅助失败被主宿主接手时仍写原 profile，靠 `handoffs` 区分 | 任务结束时 |
@@ -104,7 +104,7 @@
 | wall_min | 数字 | 总耗时（墙钟分钟） |
 | critical_path_min | 数字 | 关键路径预计用时（分钟） |
 | tasks | 整数 | 任务总数 |
-| max_concurrency | 整数 | 实际达到的最大并发 |
+| max_concurrency | 整数 | 实际达到的最大同步并发：同一时刻在 HQ 侧重叠运行的全部同步 task 数（包含并行的 `REV-*` 审核任务，不含异步外部 `channel: "F"` 会话） |
 | throttle_events | 整数 | 因资源不足降并发/排队的次数 |
 | autonomy_stops | 整数 | 因需要用户决定而停下的次数 |
 | decisions | 整数 | 主会话自行做出的重要决定数 |
@@ -117,7 +117,7 @@
 | concurrency_limit / target_shard_min | 整数 / 数字（可选，v0.11.0 起） | 本次的并发上限、分片目标时长；用于并发利用率和片数建议 |
 | reserved_slots / max_overhead_ratio | 整数 / 数字（可选） | 片数建议用：为再拆、公共文件修复等预留的并发槽数（没有时 0），子会话固定开销占一片时长的上限（没有时 0.3；可以是 0）。与 `scale.py shards` 的同名参数一致 |
 | assist_disabled | `[{profile,reason}]`（可选，v0.5.1 起） | 本次被停用（熔断）的辅助执行者及原因（`unavailable:<原因>` / `consecutive_failures` / `max_failures` / `same_as_host`）；没有就省略 |
-| capability_gaps | `[{kind, task_id, remedy, resolved_by, degraded, user_accepted}]`（可选，v0.12.0 起；格式版本仍是 v1） | 能力缺口：会话缺联网、缺密钥、要用户电脑、要购买等，每个缺口一项；没有缺口可省略或写 `[]`（写 `[]` 表示“本次检查过、没有缺口”）。主会话发现缺口、告知用户并给出补救方案时登记，解决或降级交付后回填 `resolved_by`/`degraded`/`user_accepted`。<br>`kind`：`network`（含“能搜不能打开原文”）/`credential`（缺密钥）/`local`（需要用户电脑上的东西：本地文件、已登录浏览器、真机、GUI）/`purchase`（需要账号或付费）/`tool`（工具或依赖缺失）/`permission`（操作被权限检查拒绝）/`host`（宿主能力缺失：无子代理、无联网工具）；其他值归 `other`。<br>`task_id`：受影响的任务 id，可为 null（影响整批）。<br>`remedy`：实际采用（或推荐、尚未执行）的补救：`env_change`（改环境设置）/`credential`（提供密钥）/`attach_local`（连接用户电脑）/`handoff_local`（交接给本地会话）/`purchase`/`install`/`permission_change`/`degrade`（降级）/`none`；其他值归 `other`。<br>`resolved_by`：`self`（当前会话自助发起的审批被批准）/`user`（用户自己操作：改设置、购买、提供密钥）/`local_session`（交接给本地会话完成）/`degraded`（降级交付）/`unresolved`（没解决）；其他值归 `other`，缺失按 `unresolved`。<br>`degraded`：布尔，有没有按降级方式交付产物（如只靠搜索摘要、`--offline`、跳过某项检查）。<br>`user_accepted`：布尔，降级是否经用户明确同意。`degraded` 为 true 且 `user_accepted` 不为 true，就是“未经同意的降级交付”（违反能力缺口协议）。不要把原始报错、密钥、路径等自由文本写进这个字段，它会进汇总和导出 |
+| capability_gaps | `[{kind, task_id, remedy, resolved_by, degraded, user_accepted}]`（可选，v0.12.0 起；格式版本仍是 v1） | 能力缺口：会话缺联网、缺密钥、要用户电脑、要购买等，每个缺口一项；**无缺口的 run 应显式写 `"capability_gaps": []`**（表示“本次检查过、没有缺口”，不要省略；`record.py close` 在省略时会提醒）。主会话发现缺口、告知用户并给出补救方案时登记，解决或降级交付后回填 `resolved_by`/`degraded`/`user_accepted`（**勿用旧键名 `status`**，`metrics.py --lint` 与 `--check-run` 会报错提示改用 `resolved_by`）。<br>`kind`：`network`（含“能搜不能打开原文”）/`credential`（缺密钥）/`local`（需要用户电脑上的东西：本地文件、已登录浏览器、真机、GUI）/`purchase`（需要账号或付费）/`tool`（工具、命令或依赖缺失）/`permission`（操作被权限检查拒绝）/`host`（宿主/容器环境能力或配额受限：无子代理、无联网工具、磁盘/内存配额不足）；其他值归 `other`。<br>`task_id`：受影响的任务 id，可为 null（影响整批）。<br>`remedy`：实际采用（或推荐、尚未执行）的补救：`env_change`（改环境设置）/`credential`（提供密钥）/`attach_local`（连接用户电脑）/`handoff_local`（交接给本地会话）/`purchase`/`install`/`permission_change`/`degrade`（降级）/`none`；其他值归 `other`。<br>`resolved_by`：`self`（当前会话自助发起的审批被批准）/`user`（用户自己操作：改设置、购买、提供密钥）/`local_session`（交接给本地会话完成）/`degraded`（降级交付）/`unresolved`（没解决）；其他值归 `other`，缺失按 `unresolved`。<br>`degraded`：布尔，有没有按降级方式交付产物（如只靠搜索摘要、`--offline`、跳过某项检查）。<br>`user_accepted`：布尔，降级是否经用户明确同意。`degraded` 为 true 且 `user_accepted` 不为 true，就是“未经同意的降级交付”（违反能力缺口协议）。不要把原始报错、密钥、路径等自由文本写进这个字段，它会进汇总和导出 |
 | stage / stage_mode / review_rounds / review_findings / open_assumptions（可选，v0.6.0 起） | 见 `stages/common.md` 第 8 节 | 阶段技能（如 `/hq-plan`）的运行：阶段名、模式、评审轮数、各级意见数、交给用户的待确认条数。`metrics.py` 报告 6g 节按蓝图编号（`<蓝图 run_id>-<阶段>` 归到 `stage: blueprint` 的 run）汇总这些字段和各自的缺失率，JSON 在 `stages`；阶段 run 不足 3 条时只列观察，缺失超过一半的字段出“数据不足”信号 |
 
 示例：
@@ -181,7 +181,7 @@
   - “partial 数”列和归因两列只在数据里有 `"partial"` / `found_issues` 时才出现，旧数据的报告不变。
 - 按档位、按模型/深度：一次通过率（已审核任务中 `attempts`=1 且审核通过的比例）、首轮无返工率、升档率、交接率、平均 cost_usd 和 tokens、actual/est 中位数。
   - **升档率只算向上**（2026-12-15 起）：`tier_changes` 里有一项 `to` 比 `from` 高的任务才算升档（JSON `escalation_rate`）；降档另算 `downgrade_rate`（分组 JSON、3h），6b 另列“降档任务数”和“方向不明”（JSON `adjust.downgraded`、`adjust.tier_change_unknown`）。3i 的升档率和“升档率偏高”信号同样只算向上。依据：旧口径把 T3→T2 也算升档，降档越多“升档率偏高”越容易触发（A-08）。
-  - **有值数**（v0.3.3）：3a/3b/3c/3d 分组表在 n 旁有“有值数 cost/tokens/ratio”列（JSON `cost_n`、`tokens_n`、`ratio_n`），是各均值、中位数实际用到的任务数；“5. 开销”表有“有值数 tokens/cost”（`tokens_n`、`cost_n`）。n 大而有值数小时均值不可靠，复盘引用均值时同时引用有值数。
+  - **有值数与假设模型标注**（v0.3.3；2026-12-21 起加假设模型数）：3a/3b/3c/3d 分组表在 n 旁有“有值数 cost/tokens/ratio”列（JSON `cost_n`、`tokens_n`、`ratio_n`），是各均值、中位数实际用到的任务数；“5. 开销”表有“有值数 tokens/cost”（`tokens_n`、`cost_n`）。n 大而有值数小时均值不可靠，复盘引用均值时同时引用有值数。组内含 `flags: ["model:assumed"]` 的任务时，JSON 带 `assumed_model_n`、表备注注明“含假设模型 N 条”，提醒复盘区分实报模型与兜底回填。3d（`by_assist`）将未填 `assist` 的 `channel == "F"` 任务单列为 `fed/<tier>`，不再混入主宿主 `main/<tier>`。
   - **归一化用时比**（v0.3.3）：分组 JSON 另有 `low_n`、`low_reviewed_n`、`low_first_pass_k`、`low_first_pass_rate`（只算 `risk`=low 的任务，通过率分母是 `low_reviewed_n`）和 `low_norm_ratio_median`、`low_norm_ratio_n`：每个任务的 actual/est 先除以所在 run 全部任务（所有档位，排除数据矛盾 run）actual/est 的中位数，再取该组 risk=low 任务的中位数。
   - **信号“可能降档”**（v0.3.3 起；2026-12-15 起改为看交集）：只看 `risk`=low 的任务，而且只用**同时**有归一化用时比、可用的 `attempts`、`review_outcome` 和 `verify_pass`（布尔或 `"partial"`）的任务（JSON `low_eligible_n`）；缺任一项的不进样本，也不挡信号。交集 ≥ 5 个、其中全部一次通过、全部首轮无返工、`verify_pass` 全部为 `true`（`low_eligible_ok_k` = `low_eligible_n`），且交集的归一化中位数（`low_eligible_norm_ratio_median`）< 0.7（留 1e-9 容差，恰好 0.7 的浮点误差不触发）才触发。信号的 `n` 是交集大小，置信度按 n/n 对 80%（`FULL_PASS_FLOOR`）计算；交集里 `review_rounds` 覆盖率 < 50% 时标“数据不足：review_rounds”（非关键字段，信号保留）。依据：用时只在一批任务上、审核和验证只在另一批上时，旧规则在交集为 0 的数据上给出 strong 降档（Codex 复现），冷审 4 轮才通过的任务也被当成“降档空间”（AG-08）。分组 JSON 另有 `low_eligible_first_pass_k`、`low_eligible_clean_k`、`low_eligible_verified_k`、`low_eligible_rounds_cov`；旧字段 `low_n`、`low_reviewed_n`、`low_first_pass_*`、`low_norm_ratio_*` 照旧给出（`low_first_pass_rate` 的分母是 `low_first_pass_n`）。归一化消除“整次运行都估时偏保守”的影响，只看低风险任务是为了不对中高风险任务给出降档提示。旧规则（全组一次通过率 100% 且原始 actual/est 中位数 < 0.7）已废弃。
   - **信号“估时偏保守”**（2026-12-15 起）：分组或总体的 actual/est 中位数 < 0.5（`ratio_n` ≥ 3，留 1e-9 容差）→“预估普遍偏长”，与“估时偏乐观”（> 1.5）对称，依赖同样是 `est_min+actual_min`。依据：以前只有偏乐观一个方向（A-21）。
@@ -280,6 +280,8 @@
 - 同一个 `run_id` 在给出的目录里属于几个项目时，加 `--project <项目名>` 指定检查哪一个，否则报重名。
 
 关键字段覆盖率 < 50% 只作提醒，不影响退出码；以下也只提醒：`risk` 为 high 而 `verify_level` 不是 high、又没有做独立审核；T3/T4 任务没有 `independent_review` 记录；`tier_score` 不等于 `score` 五维之和；某任务的 `actual_min` 大于 run 的 `wall_min`。JSON 结果另有 `records`（`basis`、`declared`、`recorded`、`missing`、`extra`、`unknown`、`missing_ids`、`extra_ids`）和 `quarantined`（被隔离的行数）。
+
+**跨批数据卫生检查（`--lint`）**：`metrics.py <目录…> --lint [--format md|json]`（只读，有告警退出码 1）扫描所有 run 的数据卫生问题：损坏行（`corrupt_lines`）、关键字段覆盖率 < 50%（`key_sparse`）、有 `tier_score` 但缺 `score`（`missing_score`）、task / `found_issues[].{severity,stage}` / `capability_gaps[]` 枚举越界（`invalid_enum`）、`capability_gaps[]` 未知键（`unknown_key`，旧键 `status` 提示改用 `resolved_by`）、`found_issues` 归因计数与来源任务 `independent_review` 不匹配（`review_mismatch`）、非审核类任务有 `review_outcome=="rework"` / `independent_review.ran==true` / 多轮审核任务（`REV-*-R2`/`R3`）却缺 `review_rounds`（`missing_review_rounds`）、以及 run 缺 `project` 或 task 缺 `host`（`missing_run_meta`）。
 
 **按任务清单核对（`--task-ids`）**：run 行的 `tasks` 是主会话收尾时自报的数，把它改成实有行数检查就能通过，所以只按条数核对时会提醒“没有提供任务清单”。把这批**应有**的任务编号交给它——来自台账的任务表或派发计划，不要从已写的记录里抄——就按编号比：`--task-ids t1,t2,t3`，或 `--task-ids @文件`（编号用逗号、空白或换行分隔，`#` 起注释；JSON 字符串数组也行）。清单里有而没有 task 记录的（缺）、有记录而不在清单里的（多）、没有 `task_id` 因而无法核对的行（未知）各列一条问题。
 

@@ -180,7 +180,7 @@ class FinishTest(RecordBase):
             json.dump({"independent": True, "trigger": "high", "rounds": [
                 {"findings": [{"severity": "Medium"}, {"severity": "Low"}, {"severity": "Low"}]},
                 {"findings": []}]}, fh)
-        self.finish([self.judgement("t1", gate=gate, review=review, review_outcome="pass_with_fixes",
+        self.finish([self.judgement("t1", gate=gate, review=review, review_outcome="rework",
                                     issues={"review": 3, "integration": 0, "user": 0, "severity_max": "minor"})])
         row = self.rows()[-1]
         self.assertTrue(row["scope_violation"])
@@ -226,7 +226,7 @@ class WarningsTest(RecordBase):
             json.dump({"independent": True, "trigger": "high", "rounds": [{"findings": [{"severity": "High"}]},
                                                                           {"findings": [{"severity": "Medium"}]},
                                                                           {"findings": [{"severity": "Medium"}]}]}, fh)
-        d = self.finish([self.judgement("t1", review=review, cost_usd=0.85, review_outcome="pass_with_fixes",
+        d = self.finish([self.judgement("t1", review=review, cost_usd=0.85, review_outcome="rework",
                                         issues={"review": 3, "integration": 0, "user": 0, "severity_max": "major"}),
                          self.judgement("t2", cost_usd=None, tokens=None)])
         kinds = {w["kind"] for w in d["alerts"]}
