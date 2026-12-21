@@ -110,7 +110,7 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 
 按第 3 节卡片 2 的 `/hq --sync` 流程，另加：
 - `push_policy: branch` 时：`git fetch origin hq/<会话ID>`（同机无远程就直接读本地分支）→ **合并前** `audit --target <目标分支> --candidate <取回的 hq/<会话ID> 提交>` 零越界（区间取法见第 3 节卡片 2）→ **按 `SKILL.md` 第 8 步审核**。外部执行端一律按“辅助执行者”的标准审：改动超过约 150 行，或档位 T3 及以上，另派只读独立审核 → 按 PLAYBOOK `merge_default` 合入 → `unlock --reason done|partial`。
-- runs 记录：`channel: "F"`，`model: "<执行端>:<模型>"`（取卡片的 `执行端`、`执行模型`；没写或写 `unknown` 就用包里推荐的，并在 `notes` 注明“未回报”），`effort` 同理，`actual_min` 取 `用时`。这样 `/hq-retro` 能按模型比较外部执行端的一次通过率。
+- runs 记录：`channel: "F"`，`host` 必须写齐（填当前 HQ 主会话所在宿主，避免 3c 落入 `unknown/F`）；`model: "<执行端>:<模型>"`（取卡片的 `执行端`、`执行模型`；未回报或写 `unknown` 时优先继承 `【HQ 开工报备】` 中的 `执行模型`，仍缺失才按包推荐模型回填，且**必须**在 `flags` 写入 `"model:assumed"` 并在 `notes` 注明“未回报”，隔离假设模型免污染 3b 模型对比），`effort` 同理；`actual_min` 仅计外部会话实耗——通过 `record.py mark --task <id> --minutes <N>` 或 `record.py finish` 传 `external_min` 写入同步卡片实报的 `用时`，卡片未回报用时写 `null`，**禁止**回退为 HQ 侧同步耗时（`dispatched_at→end`）。这样 `/hq-retro` 能按模型准确比较外部执行端的一次通过率与用时比。
 - `auto_relay` 补位时同样遵守 0.1 的 N 上限：空出几个位就补几个包，补的包同样 `--reserve`。
 
 ---

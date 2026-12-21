@@ -426,6 +426,13 @@ class Item3VersionFallbackTest(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 1)
         self.assertIn("skills/hq/VERSION", r.stdout)
+        # Ensure temp CHANGELOG has "## 未发布" regardless of whether repo HEAD is already released
+        cl_cp = os.path.join(cp_root, "CHANGELOG.md")
+        with open(cl_cp, encoding="utf-8") as fh:
+            cl_txt = fh.read()
+        if "\n## 未发布" not in "\n" + cl_txt:
+            with open(cl_cp, "w", encoding="utf-8") as fh:
+                fh.write("## 未发布\n\n### test\n\n" + cl_txt)
         # Running bump-version.sh updates skills/hq/VERSION and refreshes .claude/skills/hq/VERSION
         r = subprocess.run(["bash", BUMP, "9.8.7", "--date", "2027-01-02"],
                            env=dict(os.environ, HOME=home, HQ_RELEASE_ROOT=cp_root), capture_output=True, text=True)

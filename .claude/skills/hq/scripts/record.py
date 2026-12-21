@@ -5,7 +5,7 @@
   record.py register --run <run_id> --retry <任务号> [--tier T3 --model … --effort … --reason …]
   record.py mark     --run <run_id> --task <任务号,…> [--dispatched] [--exited] [--claimed DONE|PARTIAL]
                      [--items a,b] [--remaining c] [--accepted | --rejected] [--commit <sha> | --no-changes]
-                     [--blocked <原因>]
+                     [--blocked <原因>] [--minutes <分钟>] [--review-start]
   record.py ready    --run <run_id> [--repo .] [--integration hq/integration]
   record.py status   --run <run_id> [--repo .] [--integration hq/integration]
   record.py finish   --run <run_id> --file <判断.json|-> [--repo .] [--integration hq/integration]
@@ -37,6 +37,7 @@
 import argparse
 import importlib.util
 import json
+import math
 import os
 import re
 import subprocess
@@ -67,7 +68,8 @@ REG_REQUIRED = ("task_id", "title", "kind", "risk", "tier", "channel", "verify_l
 JUDGEMENT = {"task_id", "verify_pass", "verify_evidence", "issues", "review_outcome", "user_corrections",
              "user_manual_adjust", "drift", "drift_note", "notes", "handoffs", "derived_tasks", "checkpoints",
              "found_issues", "followups", "tokens", "cost_usd", "tokens_incl_cache_read", "independent_review",
-             "review_wait_min", "flags", "units_actual", "test_scope", "test_min", "rework_rounds", "gate", "review"}
+             "review_rounds", "severity_by_round", "review_wait_min", "external_min", "flags", "units_actual",
+             "test_scope", "test_min", "rework_rounds", "gate", "review"}
 RUN_JUDGEMENT = {"goal", "integration_pass", "decisions", "autonomy_stops", "throttle_events", "max_concurrency",
                  "critical_path_min", "capability_gaps", "plugin_version", "standing_seq", "from_recommendation",
                  "recommended_next", "concurrency_limit", "target_shard_min", "reserved_slots", "max_overhead_ratio",
@@ -100,6 +102,29 @@ def minutes(a, b):
         return None
     m = (tb - ta).total_seconds() / 60.0
     return int(m) if m == int(m) else round(m, 1)
+
+
+def _fmt_min(m):
+    if m is None:
+        return None
+    m = round(float(m), 1)
+    return int(m) if m == int(m) else m
+
+
+def _add_min(a, b):
+    if a is None and b is None:
+        return None
+    return _fmt_min((a or 0) + (b or 0))
+
+
+def _parse_minutes(s):
+    try:
+        v = float(s)
+    except (TypeError, ValueError):
+        die("--minutes 应是 ≥ 0 的数字：%s" % s)
+    if not math.isfinite(v) or v < 0:
+        die("--minutes 应是 ≥ 0 的数字：%s" % s)
+    return _fmt_min(v)
 
 
 def read_input(path):
@@ -184,8 +209,8 @@ def all_item_ids(reg):
 
 
 def new_delivery():
-    return {"exited": None, "committed": None, "claimed": None, "claimed_at": None, "accepted": None,
-            "no_changes": False, "commit": None, "items": {}, "remaining": [], "blocked": None}
+    return {"exited": None, "committed": None, "claimed": None, "claimed_at": None, "review_started_at": None,
+            "accepted": None, "no_changes": False, "commit": None, "items": {}, "remaining": [], "blocked": None}
 
 
 def validate_task(t, known):
@@ -224,8 +249,22 @@ def cmd_register(a):
             die("%s 还没有登记，不能重试" % a.retry)
         t = reg["tasks"][a.retry]
         ts = now()
-        prev = minutes(t.get("dispatched_at"), ts) if t.get("dispatched_at") else None
-        t["attempt_min"] = (t.get("attempt_min") or 0) + (prev or 0)
+        wf = worker_facts(t)
+        if t.get("reported_min") is not None:
+            t["attempt_min"] = _add_min(t.get("attempt_min"), t["reported_min"])
+            t["reported_min"] = None
+        elif wf.get("minutes") is not None:
+            t["attempt_min"] = _add_min(t.get("attempt_min"), wf["minutes"])
+            t["active_min"] = 0
+        elif t.get("active_started_at"):
+            seg = minutes(t["active_started_at"], ts)
+            if seg is not None:
+                t["active_min"] = _add_min(t.get("active_min"), seg)
+        elif t.get("active_min") is None and t.get("dispatched_at"):
+            end = (t.get("delivery") or {}).get("claimed_at") or ts
+            seg = minutes(t.get("dispatched_at"), end)
+            if seg is not None:
+                t["active_min"] = _add_min(t.get("active_min"), seg)
         t["attempts"] = int(t.get("attempts") or 1) + 1
         if a.tier and a.tier != t.get("tier"):
             if a.tier not in metrics.ENUMS["tier"]:
@@ -235,7 +274,15 @@ def cmd_register(a):
         for k in ("model", "effort"):
             if getattr(a, k):
                 t[k] = getattr(a, k)
+        d_old = t.get("delivery") or {}
+        if d_old.get("claimed_at") and d_old.get("review_started_at"):
+            rw = minutes(d_old["claimed_at"], d_old["review_started_at"])
+            if rw is not None:
+                t["last_review_wait_min"] = rw
         t["dispatched_at"] = ts
+        t["active_started_at"] = ts
+        if t.get("active_min") is None:
+            t["active_min"] = 0
         t["delivery"] = new_delivery()
         t["finished_at"] = None
         save_reg(a, reg)
@@ -287,7 +334,10 @@ def cmd_register(a):
         e.setdefault("deps", [])
         e.setdefault("owns", [])
         e["attempts"] = 1
-        e["dispatched_at"] = None if (e["deps"] or t.get("queued")) else ts
+        immediate = not (e["deps"] or t.get("queued"))
+        e["dispatched_at"] = ts if immediate else None
+        e["active_started_at"] = ts if immediate else None
+        e["active_min"] = 0 if immediate else None
         e["delivery"] = new_delivery()
         e["finished_at"] = None
         reg["tasks"][e["task_id"]] = e
@@ -413,6 +463,7 @@ def cmd_mark(a):
         die("--accepted 和 --rejected 只能给一个")
     if a.claimed and a.claimed not in ("DONE", "PARTIAL"):
         die("--claimed 只能是 DONE 或 PARTIAL")
+    rep_min = _parse_minutes(a.minutes) if a.minutes is not None else None
     ts = now()
     for tid in ids:
         t = reg["tasks"][tid]
@@ -423,15 +474,43 @@ def cmd_mark(a):
         wrong = [x for x in sel + rem if x not in declared]
         if wrong:
             die("%s 没有声明子项 %s（登记时的 items：%s）" % (tid, "、".join(wrong), "、".join(declared) or "无"))
-        if a.dispatched and not t.get("dispatched_at"):
-            t["dispatched_at"] = ts
+        if rep_min is not None:
+            if t.get("channel") != "F":
+                die("%s 的 channel=%s，--minutes 仅用于 channel=F 记录外部同步卡片实报用时" % (tid, t.get("channel")))
+            t["reported_min"] = rep_min
+        if a.dispatched:
+            if not t.get("dispatched_at"):
+                t["dispatched_at"] = ts
+            if not t.get("active_started_at"):
+                if d.get("claimed") and not a.claimed:
+                    if d.get("claimed_at") and d.get("review_started_at"):
+                        rw = minutes(d["claimed_at"], d["review_started_at"])
+                        if rw is not None:
+                            t["last_review_wait_min"] = rw
+                    d["claimed"] = None
+                    d["exited"] = None
+                    d["review_started_at"] = None
+                t["active_started_at"] = ts
+                if t.get("active_min") is None:
+                    t["active_min"] = 0
         if a.exited:
             d["exited"] = True
         if a.claimed:
+            if t.get("active_started_at"):
+                seg = minutes(t["active_started_at"], ts)
+                if seg is not None:
+                    t["active_min"] = _add_min(t.get("active_min"), seg)
+                t["active_started_at"] = None
+            elif t.get("active_min") is None and t.get("dispatched_at"):
+                seg = minutes(t["dispatched_at"], ts)
+                if seg is not None:
+                    t["active_min"] = _add_min(t.get("active_min"), seg)
             d["claimed"], d["claimed_at"] = a.claimed, ts
             for i in (sel if declared else []) or ([] if a.claimed == "PARTIAL" else declared):
                 d["items"].setdefault(i, {})["claimed"] = True
             d["remaining"] = rem
+        if a.review_start:
+            d["review_started_at"] = ts
         if a.commit:
             sha = resolve(reg.get("repo"), a.commit)
             if reg.get("repo") and not sha:
@@ -490,6 +569,11 @@ def alerts(reg, rows):
         if isinstance(rr, int) and rr >= limit:
             out.append({"kind": "review_rounds", "task_id": tid, "value": rr, "limit": limit,
                         "text": "%s 审核已 %d 轮（上限 %d）：仍有未决阻断就停下走根因复核或问用户，不自动通过（review-protocol.md）" % (tid, rr, limit)})
+        ir = r.get("independent_review")
+        if isinstance(ir, dict) and ir.get("ran") is True and metrics.rounds_of(r) is None:
+            out.append({"kind": "missing_review_rounds", "task_id": tid,
+                        "text": "%s 做了独立审核（independent_review.ran=true）但未传 review 审核记录文件且缺 review_rounds："
+                                "请落盘 .hq/reviews/%s.json 后通过 finish 的 review 字段重录，或在 finish 中补录 review_rounds" % (tid, tid)})
     budget = reg.get("budget_usd")
     costs = [r.get("cost_usd") for r in rows.values()]
     known = [c for c in costs if isinstance(c, (int, float)) and not isinstance(c, bool)]
@@ -537,7 +621,48 @@ def review_facts(path):
     return out
 
 
-def build_row(a, reg, tid, j, prev, fs):
+def auto_review_wait(reg, tid, prev_rows=None, batch_entries=None):
+    """Auto-compute review_wait_min from claimed_at and mark --review-start or associated review task's dispatched_at."""
+    t = reg["tasks"][tid]
+    if t.get("kind") == "review":
+        return None
+    d = t.get("delivery") or {}
+    claimed_at = d.get("claimed_at")
+    if claimed_at:
+        rs = d.get("review_started_at")
+        if rs:
+            w = minutes(claimed_at, rs)
+            if w is not None:
+                return w
+        target_ids = {tid} | set(t.get("items") or [])
+        assoc_rids = set()
+        for r_tid, rv in reg["tasks"].items():
+            if r_tid == tid or rv.get("kind") != "review":
+                continue
+            if rv.get("parent") in target_ids or (target_ids & set(rv.get("deps") or [])):
+                assoc_rids.add(r_tid)
+        for src in list((prev_rows or {}).values()) + list(batch_entries or []):
+            if not isinstance(src, dict):
+                continue
+            s_tid = src.get("task_id")
+            if not s_tid or s_tid == tid or s_tid not in reg["tasks"]:
+                continue
+            fi = src.get("found_issues")
+            if isinstance(fi, list) and any(isinstance(x, dict) and x.get("origin_task_id") == tid for x in fi):
+                assoc_rids.add(s_tid)
+        cands = []
+        for r_tid in assoc_rids:
+            dts = reg["tasks"][r_tid].get("dispatched_at")
+            if dts:
+                w = minutes(claimed_at, dts)
+                if w is not None:
+                    cands.append(w)
+        if cands:
+            return min(cands)
+    return t.get("last_review_wait_min")
+
+
+def build_row(a, reg, tid, j, prev, fs, prev_rows=None, batch_entries=None):
     t = reg["tasks"][tid]
     row = {"type": "task", "run_id": a.run}
     for k in ("project", "host"):
@@ -552,11 +677,28 @@ def build_row(a, reg, tid, j, prev, fs):
     fin = now()
     row["dispatched_at"], row["finished_at"] = t.get("dispatched_at"), fin
     f = fs[tid]
-    end = (t.get("delivery") or {}).get("claimed_at") or fin
-    cur = f["worker_minutes"] if f["worker_minutes"] is not None else minutes(t.get("dispatched_at"), end)
-    if cur is not None:
-        total = cur + (t.get("attempt_min") or 0)
-        row["actual_min"] = int(total) if total == int(total) else round(total, 1)
+    if t.get("channel") == "F":
+        ext = j.get("external_min")
+        if ext is not None:
+            total = _add_min(t.get("attempt_min"), _fmt_min(ext))
+        elif t.get("reported_min") is not None:
+            total = _add_min(t.get("attempt_min"), t["reported_min"])
+        else:
+            # F channel runs asynchronously outside HQ: never fall back to HQ local dispatched_at -> end
+            total = None
+        row["actual_min"] = _fmt_min(total) if total is not None else None
+    else:
+        if f["worker_minutes"] is not None:
+            total = _add_min(t.get("attempt_min"), f["worker_minutes"])
+        elif t.get("active_started_at") or t.get("active_min") is not None:
+            open_seg = minutes(t["active_started_at"], fin) if t.get("active_started_at") else 0
+            total = _add_min(t.get("attempt_min"), _add_min(t.get("active_min"), open_seg or 0))
+        else:
+            end = (t.get("delivery") or {}).get("claimed_at") or fin
+            cur = minutes(t.get("dispatched_at"), end)
+            total = _add_min(t.get("attempt_min"), cur) if cur is not None else None
+        if total is not None:
+            row["actual_min"] = _fmt_min(total)
     row["delivery"] = {k: f[k] for k in ("exited", "committed", "claimed", "accepted", "integrated")}
     if t.get("items"):
         row["delivery"]["items_done"] = sorted(i for i, s in f["items"].items() if s["done"])
@@ -570,11 +712,15 @@ def build_row(a, reg, tid, j, prev, fs):
         if row["delivery"]["committed"] is None and g.get("candidate"):
             row["delivery"]["committed"] = g["candidate"]
     if j.get("review"):
-        if j.get("independent_review") is not None:
-            die("%s 同时给了 review 记录和 independent_review：独立审核的事实从审核记录读" % tid)
+        if any(j.get(k) is not None for k in ("independent_review", "review_rounds", "severity_by_round")):
+            die("%s 同时给了 review 记录和 independent_review/review_rounds/severity_by_round：审核事实从审核记录读" % tid)
         row.update(review_facts(j["review"]))
+    if j.get("review_wait_min") is None:
+        rw = auto_review_wait(reg, tid, prev_rows, batch_entries)
+        if rw is not None:
+            row["review_wait_min"] = rw
     for k, v in j.items():
-        if k in ("gate", "review"):
+        if k in ("gate", "review", "external_min"):
             continue
         if k == "flags":
             row["flags"] = sorted(set((t.get("flags") or []) + (v or [])))
@@ -607,24 +753,61 @@ def cmd_finish(a):
         if extra:
             probs_in.append("%s 传了事实字段或不认识的字段 %s：这些由脚本从登记表、worker 目录、门禁和审核记录补，主会话只填判断类字段（%s）"
                             % (tid, "、".join(extra), "、".join(sorted(JUDGEMENT - {"task_id", "gate", "review"}))))
+        if "external_min" in e and e["external_min"] is not None:
+            if tid in reg["tasks"] and reg["tasks"][tid].get("channel") != "F":
+                probs_in.append("%s 的 channel=%s，external_min 仅用于 channel=F 记录外部同步卡片实报用时"
+                                % (tid, reg["tasks"][tid].get("channel")))
+            ev = e["external_min"]
+            if isinstance(ev, bool) or not isinstance(ev, (int, float)) or not math.isfinite(ev) or ev < 0:
+                probs_in.append("%s 的 external_min 应是 ≥ 0 的数字" % tid)
     if probs_in:
         die("收尾没通过，什么都没写：\n  - " + "\n  - ".join(probs_in))
     prev_rows, _ = recorded_rows(a)
     fs = all_facts(reg, a.repo, a.integration)
-    rows, problems = [], []
+    rows, problems, warnings = [], [], []
     for e in entries:
-        row = build_row(a, reg, e["task_id"], e, prev_rows.get(e["task_id"]), fs)
+        tid = e["task_id"]
+        row = build_row(a, reg, tid, e, prev_rows.get(tid), fs, prev_rows, entries)
         problems += metrics.check_task(row)
+        if e.get("review"):
+            rr = row.get("review_rounds") or 0
+            ir_maj = ((row.get("independent_review") or {}).get("major") or 0) > 0
+            sbr_maj = any(d["C"] + d["H"] > 0 for d in (metrics.parse_sbr(row.get("severity_by_round")) or []))
+            has_maj = ir_maj or sbr_maj
+            if (rr >= 2 or has_maj) and row.get("review_outcome") in ("pass", "pass_with_fixes"):
+                why = "检出 Critical/High（major）缺陷" if has_maj else "经过 %d 轮审核退修" % rr
+                problems.append("[task %s] 审核记录 %s 显示%s，禁止记 review_outcome=%s："
+                                "按口径须记 rework（或 failed），退修重交付须用 register --retry 使 attempts >= 2"
+                                % (tid, e["review"], why, json.dumps(row["review_outcome"])))
+            elif (rr >= 2 or has_maj) and row.get("review_outcome") == "rework" and int(row.get("attempts") or 1) <= 1:
+                warnings.append("%s 审核记录显示多轮退修或检出 major 但 attempts=1：退回修复重交付请记 register --retry %s 使 attempts 累加"
+                                % (tid, tid))
+        ir = row.get("independent_review")
+        if isinstance(ir, dict) and ir.get("ran") is True and not e.get("review") and metrics.rounds_of(row) is None:
+            warnings.append("%s 做了独立审核（independent_review.ran=true）但未传 review 文件且缺 review_rounds："
+                            "请落盘 .hq/reviews/%s.json 后重录，或补录 review_rounds" % (tid, tid))
         rows.append(row)
     res = {"ok": not problems, "run_id": a.run, "written": [], "problems": problems}
+    if warnings:
+        res["warnings"] = warnings
     if not problems:
         p = jsonl_path(a)
         os.makedirs(a.runs, exist_ok=True)
         with open(p, "a", encoding="utf-8") as fh:
             for row in rows:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        by_e = {e["task_id"]: e for e in entries}
         for row in rows:
-            reg["tasks"][row["task_id"]]["finished_at"] = row["finished_at"]
+            t = reg["tasks"][row["task_id"]]
+            t["finished_at"] = row["finished_at"]
+            ext = (by_e.get(row["task_id"]) or {}).get("external_min")
+            if t.get("channel") == "F" and ext is not None:
+                t["reported_min"] = _fmt_min(ext)
+            if t.get("active_started_at"):
+                seg = minutes(t["active_started_at"], row["finished_at"])
+                if seg is not None:
+                    t["active_min"] = _add_min(t.get("active_min"), seg)
+                t["active_started_at"] = None
         save_reg(a, reg)
         res["written"] = [r["task_id"] for r in rows]
         prev_rows.update({r["task_id"]: r for r in rows})
@@ -662,7 +845,10 @@ def cmd_close(a):
         fh.write(json.dumps(run, ensure_ascii=False) + "\n")
     files = metrics.collect_files([jsonl_path(a)])
     res = metrics.check_run(files, a.run, task_ids=list(reg["order"]), project=reg.get("project"))
-    out = {"ok": res["ok"], "run_id": a.run, "problems": res["problems"], "warnings": res["warnings"],
+    close_warnings = list(res["warnings"])
+    if "capability_gaps" not in run:
+        close_warnings.append("run 行未写 capability_gaps：无能力缺口请显式写 \"capability_gaps\": []，以免 6f 覆盖率偏低（不要省略）")
+    out = {"ok": res["ok"], "run_id": a.run, "problems": res["problems"], "warnings": close_warnings,
            "records": res.get("records")}
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0 if res["ok"] else 1
@@ -783,6 +969,8 @@ def main(argv=None):
     s.add_argument("--commit")
     s.add_argument("--no-changes", action="store_true")
     s.add_argument("--blocked")
+    s.add_argument("--minutes", help="仅 channel=F：同步卡片实报的外部用时（分钟）")
+    s.add_argument("--review-start", action="store_true", help="记录开始审核的时间戳（用于自动计算 review_wait_min）")
     for name, fn in (("ready", "列出可以派发的后继和要回流的项"), ("status", "交付状态与运行中告警（只读）")):
         s = sub.add_parser(name, help=fn)
         common(s, repo=True, integration=True)
