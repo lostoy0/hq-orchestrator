@@ -31,11 +31,25 @@
 
 | 档位 | 模型档次 | reasoning effort |
 |---|---|---|
-| T0 | 最快的小模型 | low |
-| T1 | 快速的中档模型 | low |
-| T2 | 中档模型 | medium |
-| T3 | 最强模型 | medium |
-| T4 | 最强模型 | high（必要时 xhigh；是否支持看模型目录的 `supported_reasoning_levels`） |
+| T0 | 最快的小模型（代码任务派 `hq-t1`，`calibration.md` 规则 12） | low |
+| T1 | 快速的中档模型 | medium |
+| T2 | 中档模型 | xhigh |
+| T3 | 最强模型 | high |
+| T4 | 最强模型 | high（和 T3 相同，升档无效时按 `calibration.md` 规则 5：先调研或拆小） |
+
+中档档位给的是最强模型时（如 T2 用 `gpt-6.3-astra`），深度按 `tier_effort.py` 取（T2 为 medium），不用 xhigh。是否支持某个深度看模型目录的 `supported_reasoning_levels`。T3 的独立审核用最强模型 / medium。
+
+**依据**（Artificial Analysis Coding Agent Index v2.1，Codex 里实测，2026-12-22 查询，来源同 `claude-code.md` 第 3 节）：
+
+| 模型 / 深度 | 得分 | 每任务花费 | 每任务用时 |
+|---|---|---|---|
+| gpt-6-luna / max | 26 | $0.19 | 23.5 分 |
+| gpt-6.2-sol / low、medium、high、xhigh | 37、45、47、50 | $0.33、$0.57、$0.76、$0.90 | 7.2、8.4、10.6、12.6 分 |
+| gpt-6.3-astra / low、medium、high、xhigh、max | 34、50、54、54、55 | $0.52、$1.05、$2.15、$3.35、$6.20 | 6.1、8.1、10.5、14.4、22.7 分 |
+
+- GPT 系在低深度掉分多，所以各档深度比抽象档位表高；astra 的 xhigh 不加分、贵 56%，T4 不用。
+- 赶时间的 T2（关键路径）可用 `gpt-6.3-astra`/medium：和 sol/xhigh 同为 50 分，用时约少三分之一，花费多约 17%。
+- 已装的 `hq-t*` 模板和已保存的配置不会自动改：用 `install.sh --host codex --with-agents --model-map auto --force` 或改 `--assist-effort` 更新。
 
 思考深度的准确取值见第 6 条。HQ 派活只用 `low`–`xhigh`；`max`、`ultra`、`persistent` 只在用户明确要求时用。
 

@@ -323,7 +323,7 @@ cost_weight: …            # 各计费方的额度成本，影响拿不准难�
 |---|---|
 | 平台（profile） | `codex`（装了 codex CLI 就能用，模型自动读取）；`kimi` 可以用原生 Kimi Code CLI（`kimi login` 登录、需 Kimi Code 订阅；没有沙箱），也可以经 `claude` CLI 接 Anthropic 兼容接口、要 `env_file`（见 `skills/hq/references/hosts/kimi.md`）；也可以用 `opencode`、`cursor`、`dsh` CLI，或 `antigravity`（Antigravity CLI `agy`，已实机运行，见 `skills/hq/references/hosts/antigravity.md`）。多个按顺序优先，前一个停用后用下一个 |
 | 档位 | 默认只有 **T0–T2** 交给辅助（`max_tier` 默认 T2）；明确设 `max_tier: T3` 或 `T4`（`--assist-max T3|T4`）时到该档的任务也交出去，产出必审。所有审核**始终由主宿主做**，用主宿主自己的映射（Claude Code 为 haiku/sonnet/opus，见 `skills/hq/references/hosts/claude-code.md` 第 3 节） |
-| 每档模型、思考深度 | 每个 profile 的 `models`、`effort` 按 T0、T1、T2（开了 T3、T4 再加到该档）分别填；codex 可以不填，按本机模型目录自动推荐（T3、T4 推荐强模型）；其他 CLI 开了 T3/T4 必须填到该档的模型；思考深度没填时 codex 按档位默认（T0/T1 low、T2/T3 medium、T4 high），其他 CLI 不传 |
+| 每档模型、思考深度 | 每个 profile 的 `models`、`effort` 按 T0、T1、T2（开了 T3、T4 再加到该档）分别填；codex 可以不填，按本机模型目录自动推荐（T3、T4 推荐强模型）；其他 CLI 开了 T3/T4 必须填到该档的模型；思考深度没填时按档位和模型由 `scripts/tier_effort.py` 推荐（如 gpt-6.2-sol 的 T1 medium、T2 xhigh，gpt-6.3-astra 的 T3 high） |
 | 和宿主的关系 | 配置不分宿主：在 Claude Code 里运行就用这份名单；在 Codex 里运行时 `codex` 和主宿主相同，自动跳过，用名单里的下一个（如 kimi） |
 | 生效顺序 | 用户级 `~/.hq/config.yaml`（所有项目）< 项目 `.hq/PLAYBOOK.md` 的 `assist`（只这个项目）< 本次 `/hq --assist …` 参数，**逐项**覆盖：项目里只改 T2 的模型，其余照用用户级 |
 
@@ -411,10 +411,10 @@ S=$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skill
 
 ```
 /hq --assist codex --save
-/hq --assist codex --assist-models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --assist-effort T0=low,T1=low,T2=medium --save
+/hq --assist codex --assist-models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --assist-effort T0=low,T1=medium,T2=xhigh --save
 ```
 ```bash
-python3 "$S" set --scope user --use codex --profile codex --models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --effort T0=low,T1=low,T2=medium
+python3 "$S" set --scope user --use codex --profile codex --models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --effort T0=low,T1=medium,T2=xhigh
 ```
 ```yaml
 assist:
@@ -422,7 +422,7 @@ assist:
   profiles:
     codex:
       models: {T0: gpt-6-luna, T1: gpt-6.2-sol, T2: gpt-6.2-sol}
-      effort: {T0: low, T1: low, T2: medium}
+      effort: {T0: low, T1: medium, T2: xhigh}
 ```
 
 #### Claude（Claude Code CLI）
@@ -553,21 +553,21 @@ assist:
 已实机运行（agy 1.5.27；思考深度在 1.5.30 上复核）。前提：装好并登录 Antigravity CLI，`agy models` 能列出模型（`agy` 不在 PATH 时设 `HQ_AGY_BIN`；付费账号会列出 `gemini-helium-*`、`gemini-4-hydrogen-*`、`gemini-4-carbon-*`、`gemini-4-neon-*`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*` 等多个模型族）。多数模型名自带思考深度后缀（`-low`、`-medium`、`-high`、`-xhigh`），这时不要再填 effort；也可以写不带后缀的名字（如 `gemini-helium`）再填 effort。各模型族能用的思考深度（agy 1.5.30 实测，helium 为 1.6.1）：helium、hydrogen、neon 为 low–xhigh；carbon、claude-opus、claude-sonnet 为 low–high；`gemini-pro-orchestrator*` 不能设；都没有 `none` 和 `max`。填了模型族没有的档位时，后端就近取档并记进 notes，不会让任务失败。后端会自动传 `--new-project` 隔离当前 worktree 并在退出/stop 后清理临时项目 JSON。workspace-write 沙箱不联网，需要联网的任务不要交给它；服务端忙时会报 503，hq 会停用它、把剩下的任务交回主宿主。详见 `skills/hq/references/hosts/antigravity.md`。
 
 ```
-/hq --assist antigravity --assist-models T0=gemini-helium-low,T1=gemini-helium-medium,T2=gemini-helium-high --save
+/hq --assist antigravity --assist-models T0=gemini-helium-medium,T1=gemini-helium-high,T2=gemini-helium-xhigh --save
 ```
 ```bash
-python3 "$S" set --scope user --use antigravity --profile antigravity --models T0=gemini-helium-low,T1=gemini-helium-medium,T2=gemini-helium-high
+python3 "$S" set --scope user --use antigravity --profile antigravity --models T0=gemini-helium-medium,T1=gemini-helium-high,T2=gemini-helium-xhigh
 ```
 ```yaml
 assist:
   use: [antigravity]
   profiles:
     antigravity:
-      models: {T0: gemini-helium-low, T1: gemini-helium-medium, T2: gemini-helium-high}
+      models: {T0: gemini-helium-medium, T1: gemini-helium-high, T2: gemini-helium-xhigh}
 ```
-不带后缀、用 effort 指定思考深度的写法（效果和上面相同，T3 再交出去时用 `xhigh`）：
+不带后缀、用 effort 指定思考深度的写法（效果和上面相同，T3 再交出去时用 Neon）：
 ```
-/hq --assist antigravity --assist-max T3 --assist-models T0=gemini-helium,T1=gemini-helium,T2=gemini-helium,T3=gemini-helium --assist-effort T0=low,T1=medium,T2=high,T3=xhigh --save
+/hq --assist antigravity --assist-max T3 --assist-models T0=gemini-helium,T1=gemini-helium,T2=gemini-helium,T3=gemini-4-neon --assist-effort T0=medium,T1=high,T2=xhigh,T3=xhigh --save
 ```
 
 #### 组合使用
@@ -591,9 +591,9 @@ assist:
   profiles:
     codex:
       models: {T0: gpt-6-luna, T1: gpt-6.2-sol, T2: gpt-6.2-sol}
-      effort: {T0: low, T1: low, T2: medium}
+      effort: {T0: low, T1: medium, T2: xhigh}
     antigravity:
-      models: {T0: gemini-helium-low, T1: gemini-helium-medium, T2: gemini-helium-high}
+      models: {T0: gemini-helium-medium, T1: gemini-helium-high, T2: gemini-helium-xhigh}
     kimi:                 # 原生 Kimi Code CLI；经 claude CLI 时加 cli: claude 和 env_file
       models: {T0: kimi-code/kimi-for-coding-highspeed, T1: kimi-code/k3, T2: kimi-code/k3}
 ```
@@ -946,7 +946,8 @@ PLAYBOOK 的 `runs_persist`：
 - **要不要编排**：编排有固定开销，小任务不开子会话。
 - **并行以总用时为准**：优先缩短关键路径；小而相关的任务打包，大任务且文件不重叠才拆开。
 - **难度分档**：按 `calibration.md` 5 维打分得到抽象档位 T0–T4，再按宿主映射成具体模型（Claude Code 为 haiku/low 到 opus/high）；选档算上失败重来的成本，看不准先调研。
-- **拿不准就往上选**（`calibration.md` 规则 9）：Codex、dsh、DeepSeek 后端额度更便宜，上调一整档；Claude Code 默认只把思考深度上调一级（T2 改用 opus/low），需求模糊或高风险时上调一整档（可在 PLAYBOOK 的 `cost_weight` 调整）。
+- **思考深度跟着模型走**：同名深度在不同模型上水平不同，派发、`/hq --pack --model <模型>`、辅助执行者、审核、交接都用 `scripts/tier_effort.py` 查该模型在这一档的深度，模型弱于档位时标 ⚠。
+- **拿不准就往上选**（`calibration.md` 规则 9）：Codex、dsh、DeepSeek 后端额度更便宜，上调一整档；Claude Code 默认只把思考深度上调一级（T2 改用 opus/low），需求模糊或高风险时上调一整档；T3 已是最强模型，不因拿不准上调，只有高风险或难以自动验证时把深度加到 high（可在 PLAYBOOK 的 `cost_weight` 调整）。
 - **档位只看难度、与并发数无关**（规则 11）：你说“尽量多开”、任务多、资源或额度紧张、遇到限流时，只会少开或排队，不会为多开而降模型或思考深度；只有你明确说“为了多开可以用低一点的模型”才降，且数据、安全、最高档任务和所有审核默认不降。
 - **动态调档**：子会话遇到超范围衍生任务、难度超预期或反复失败时发检查点；卡住就升一档新开会话从分支接着做，不做降档交接。
 - **运行位置路由**：需要本地资源的任务一定在本地跑，能并行的长任务放到云端，小任务在进程内执行。

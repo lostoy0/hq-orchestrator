@@ -323,7 +323,7 @@ Off by default. When a large goal splits into many subtasks, the host can keep t
 |---|---|
 | Platform (profile) | `codex` (works once the codex CLI is installed; models are read automatically); `kimi` can use the native Kimi Code CLI (log in with `kimi login`, needs a Kimi Code subscription; no sandbox) or go through the `claude` CLI against the Anthropic-compatible API with an `env_file` (see `skills/hq/references/hosts/kimi.md`); `opencode`, `cursor` and `dsh` CLIs also work, as does `antigravity` (the Antigravity CLI `agy`, run on a real machine; see `skills/hq/references/hosts/antigravity.md`). Several profiles are tried in order; when one is disabled the next is used |
 | Tiers | By default only **T0–T2** go to an assist worker (`max_tier` defaults to T2); set `max_tier: T3` or `T4` (`--assist-max T3|T4`) explicitly to hand out tasks up to that tier as well, whose output is always independently reviewed. All reviews **always stay with the host**, using the host's own mapping (Claude Code: haiku/sonnet/opus, see section 3 of `skills/hq/references/hosts/claude-code.md`) |
-| Model and effort per tier | Each profile's `models` and `effort` are set per T0, T1, T2 (plus T3/T4 when enabled); codex may leave them empty and get a suggestion from the local model catalog (a strong model for T3/T4); other CLIs must set models up to the enabled tier; an unset effort means the tier default for codex (T0/T1 low, T2/T3 medium, T4 high) and no `--effort` for other CLIs |
+| Model and effort per tier | Each profile's `models` and `effort` are set per T0, T1, T2 (plus T3/T4 when enabled); codex may leave them empty and get a suggestion from the local model catalog (a strong model for T3/T4); other CLIs must set models up to the enabled tier; an unset effort is recommended per tier and model by `scripts/tier_effort.py` (for example T1 medium, T2 xhigh on gpt-6.2-sol; T3 high on gpt-6.3-astra) |
 | Relation to the host | Settings are not per host: in Claude Code the list is used as is; inside Codex, `codex` is the host itself, is skipped, and the next profile (for example kimi) is used |
 | Precedence | user-level `~/.hq/config.yaml` (every project) < `assist` in the project's `.hq/PLAYBOOK.md` (that project only) < this run's `/hq --assist …` flags, **field by field**: a project that only changes the T2 model keeps everything else from the user level |
 
@@ -411,10 +411,10 @@ Needs: the `codex` CLI installed and logged in (`codex login`). Models may be le
 
 ```
 /hq --assist codex --save
-/hq --assist codex --assist-models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --assist-effort T0=low,T1=low,T2=medium --save
+/hq --assist codex --assist-models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --assist-effort T0=low,T1=medium,T2=xhigh --save
 ```
 ```bash
-python3 "$S" set --scope user --use codex --profile codex --models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --effort T0=low,T1=low,T2=medium
+python3 "$S" set --scope user --use codex --profile codex --models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --effort T0=low,T1=medium,T2=xhigh
 ```
 ```yaml
 assist:
@@ -422,7 +422,7 @@ assist:
   profiles:
     codex:
       models: {T0: gpt-6-luna, T1: gpt-6.2-sol, T2: gpt-6.2-sol}
-      effort: {T0: low, T1: low, T2: medium}
+      effort: {T0: low, T1: medium, T2: xhigh}
 ```
 
 #### Claude (Claude Code CLI)
@@ -553,21 +553,21 @@ assist:
 Run on a real machine (agy 1.5.27; efforts rechecked on 1.5.30). Needs: the Antigravity CLI installed and logged in, with `agy models` listing models (set `HQ_AGY_BIN` if `agy` is not on PATH; paid accounts list multiple model families such as `gemini-helium-*`, `gemini-4-hydrogen-*`, `gemini-4-carbon-*`, `gemini-4-neon-*`, `claude-sonnet-5-5-*`, `claude-opus-5-5-*`). Most model names carry their effort as a suffix (`-low`, `-medium`, `-high`, `-xhigh`), so leave effort out; or use a bare name (such as `gemini-helium`) and set effort. Efforts per model family (checked on agy 1.5.30, helium on 1.6.1): helium, hydrogen and neon low–xhigh; carbon, claude-opus and claude-sonnet low–high; `gemini-pro-orchestrator*` none; no family has `none` or `max`. An effort the family lacks is moved to the nearest level and noted, so the task does not fail. The backend passes `--new-project` to isolate the worktree and cleans up the temporary project JSON on exit/stop. The workspace-write sandbox has no network, so do not hand it tasks that need the network; when the service is busy it returns 503, and hq disables it and gives the remaining tasks back to the host. Details in `skills/hq/references/hosts/antigravity.md`.
 
 ```
-/hq --assist antigravity --assist-models T0=gemini-helium-low,T1=gemini-helium-medium,T2=gemini-helium-high --save
+/hq --assist antigravity --assist-models T0=gemini-helium-medium,T1=gemini-helium-high,T2=gemini-helium-xhigh --save
 ```
 ```bash
-python3 "$S" set --scope user --use antigravity --profile antigravity --models T0=gemini-helium-low,T1=gemini-helium-medium,T2=gemini-helium-high
+python3 "$S" set --scope user --use antigravity --profile antigravity --models T0=gemini-helium-medium,T1=gemini-helium-high,T2=gemini-helium-xhigh
 ```
 ```yaml
 assist:
   use: [antigravity]
   profiles:
     antigravity:
-      models: {T0: gemini-helium-low, T1: gemini-helium-medium, T2: gemini-helium-high}
+      models: {T0: gemini-helium-medium, T1: gemini-helium-high, T2: gemini-helium-xhigh}
 ```
-Bare names with effort instead (same result; `xhigh` when T3 is handed out too):
+Bare names with effort instead (same result; Neon when T3 is handed out too):
 ```
-/hq --assist antigravity --assist-max T3 --assist-models T0=gemini-helium,T1=gemini-helium,T2=gemini-helium,T3=gemini-helium --assist-effort T0=low,T1=medium,T2=high,T3=xhigh --save
+/hq --assist antigravity --assist-max T3 --assist-models T0=gemini-helium,T1=gemini-helium,T2=gemini-helium,T3=gemini-4-neon --assist-effort T0=medium,T1=high,T2=xhigh,T3=xhigh --save
 ```
 
 #### Combining
@@ -591,9 +591,9 @@ assist:
   profiles:
     codex:
       models: {T0: gpt-6-luna, T1: gpt-6.2-sol, T2: gpt-6.2-sol}
-      effort: {T0: low, T1: low, T2: medium}
+      effort: {T0: low, T1: medium, T2: xhigh}
     antigravity:
-      models: {T0: gemini-helium-low, T1: gemini-helium-medium, T2: gemini-helium-high}
+      models: {T0: gemini-helium-medium, T1: gemini-helium-high, T2: gemini-helium-xhigh}
     kimi:                 # native Kimi Code CLI; for the claude CLI route add cli: claude and env_file
       models: {T0: kimi-code/kimi-for-coding-highspeed, T1: kimi-code/k3, T2: kimi-code/k3}
 ```
@@ -946,7 +946,8 @@ Entirely voluntary, never uploaded automatically:
 - **Orchestrate or not**: orchestration has a fixed overhead, so small tasks do not get sub-sessions.
 - **Parallelism serves total wall time**: shorten the critical path first; bundle small related tasks, and split only large tasks whose files do not overlap.
 - **Difficulty tiers**: scored on 5 dimensions in `calibration.md` into abstract tiers T0–T4, then mapped per host to concrete models (on Claude Code, haiku/low through opus/high). Tier choice includes the cost of failing and redoing; when difficulty is unclear, research first.
-- **Round up when unsure** (`calibration.md` rule 9): Codex, dsh and DeepSeek backends have cheaper quotas and go up a full tier; Claude Code raises only the thinking depth by one level by default (T2 moves to opus/low instead), and a full tier when the task is ambiguous or high-risk (adjust with `cost_weight` in the PLAYBOOK).
+- **Depth follows the model**: the same depth name means different quality on different models, so dispatch, `/hq --pack --model <model>`, assist workers, reviews and handoffs all look up the depth with `scripts/tier_effort.py` and flag a model that is too weak for the tier.
+- **Round up when unsure** (`calibration.md` rule 9): Codex, dsh and DeepSeek backends have cheaper quotas and go up a full tier; Claude Code raises only the thinking depth by one level by default (T2 moves to opus/low instead), and a full tier when the task is ambiguous or high-risk. T3 already uses the strongest model and stays put; only high risk or hard-to-automate verification raises its depth to high (adjust with `cost_weight` in the PLAYBOOK).
 - **Tiers depend only on difficulty, never on concurrency** (rule 11): when you ask to "run as many as possible", or there are many tasks, tight resources or quota, or rate limits, HQ runs fewer at once or queues them; it never lowers a model or thinking depth to fit more workers. It only does so when you explicitly say lower models are fine in order to run more, and even then data, security, top-tier tasks and all reviews stay put by default.
 - **Dynamic re-tiering**: sub-sessions send a checkpoint on out-of-scope derived work, unexpected difficulty or repeated failure; a stuck task is handed to a new session one tier higher that continues from its branch. No downgrade handoffs.
 - **Run-location routing**: tasks that need local resources always run locally; long tasks that can run in parallel go to the cloud; small tasks run in-process.

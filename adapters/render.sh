@@ -93,10 +93,11 @@ BLOCKERS: <能力缺口：缺什么（联网/密钥/账号/工具/权限）、�
 B
 }
 
-while read -r tier effort cls desc; do
+while read -r tier effort codex_effort cls desc; do
   case "$tier" in ''|\#*) continue;; esac
   lo=$(printf '%s' "$tier" | tr 'T' 't'); name="hq-$lo"
   eval "m=\$M_$tier; me=\$E_$tier"
+  [ "$fmt" = codex ] && effort=$codex_effort
   [ -n "$me" ] && effort=$me
   f="$dst/$name.$ext"
   if [ "$fmt" = codex ]; then

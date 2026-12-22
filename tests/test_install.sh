@@ -310,7 +310,7 @@ done
 rm -rf "$T/r"; bash "$R" --format opencode --out "$T/r" --model-map 'T0=openai/m-small,T4=anthropic/m-big#max' >/dev/null 2>&1
 grep -qx 'model: openai/m-small#low' "$T/r/hq-t0.md" && grep -qx 'model: anthropic/m-big#max' "$T/r/hq-t4.md" && ! grep -q '^model:' "$T/r/hq-t2.md" && ok "opencode --model-map 生成 provider/model#variant" || bad "opencode map" "$(grep -h model "$T/r"/*.md)"
 rm -rf "$T/r"; bash "$R" --format codex --out "$T/r" --model-map 'T3=gpt-big' >/dev/null 2>&1
-grep -qx 'model = "gpt-big"' "$T/r/hq-t3.toml" && grep -qx 'model_reasoning_effort = "medium"' "$T/r/hq-t3.toml" && grep -q '^model = "<' "$T/r/hq-t0.toml" && ok "codex --model-map 填模型、其余保留占位符" || bad "codex map" "-"
+grep -qx 'model = "gpt-big"' "$T/r/hq-t3.toml" && grep -qx 'model_reasoning_effort = "high"' "$T/r/hq-t3.toml" && grep -q '^model = "<' "$T/r/hq-t0.toml" && ok "codex --model-map 填模型、其余保留占位符" || bad "codex map" "-"
 for m in 'T9=a/b' 'T0=' 'T0=nomodelslash' 'T0=a/b c'; do
   bash "$R" --format opencode --out "$T/r2" --model-map "$m" >/dev/null 2>&1; rc=$?
   [ $rc = 2 ] && ok "非法 --model-map '$m' 退出码 2" || bad "bad map '$m'" "rc=$rc"

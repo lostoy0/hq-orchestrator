@@ -30,7 +30,9 @@ matching any number of directories; `*` and `?` stay inside one segment;
 are the same file when the lock table sits on a case-insensitive volume (HQ_FED_CASE=sensitive|insensitive
 overrides the probe). File names that git reports are compared exactly as git prints them.
 
-Plan batches may carry optional pack metadata: title, tier (T0-T4), model, effort, est_min, pack_id.
+Plan batches may carry optional pack metadata: title, tier (T0-T4), model, effort, est_min, pack_id, kind, risk (0-2),
+hard_verify. With tier and model but no effort, the effort comes from tier_effort.py (per model family); render-prompt
+puts a ⚠ in the pack header when the model is too weak for the tier or the given effort differs from the recommended one.
 Pending reservations (render-cards --reserve) occupy write scopes like active locks until they
 expire (default 24h) or are converted by `lock` / cancelled by `unlock`.
 init, lock, unlock and render-cards --reserve hold an exclusive fcntl lock on FILE.lock for their whole
@@ -47,6 +49,7 @@ import contextlib
 import datetime
 import errno
 import functools
+import importlib.util
 import json
 import math
 import os
@@ -72,6 +75,17 @@ CODEX_CLIENT_MODES = {
     "ultra": "Codex 客户端模式：最高推理 + 自动分派子任务",
     "persistent": "Codex 客户端模式：长任务持续工作，需 codex-cli 0.177.0 以上",
 }
+KINDS = ("code", "docs", "research", "review", "config")
+
+
+def _load_tier_effort():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tier_effort.py")
+    spec = importlib.util.spec_from_file_location("hq_tier_effort", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 TS_FMT = "%Y-%m-%dT%H:%M:%SZ"
 DEFAULT_PENDING_TTL_H = 24
 LOCK_WAIT_S = 30
@@ -644,8 +658,26 @@ def normalize_batch(b, strict=True):
     return out
 
 
+def _tier_pick(meta):
+    """tier_effort.py's pick for a batch that has both tier and model."""
+    return _load_tier_effort().recommend(meta["tier"], meta["model"], meta.get("kind", "code"), meta.get("risk", 0),
+                                         meta.get("hard_verify", False))
+
+
+def tier_warnings(b):
+    """Header warnings: the model is too weak for the tier, or the given effort is not the recommended one."""
+    if not (b.get("tier") and b.get("model")):
+        return []
+    rec, out = _tier_pick(b), []
+    if rec["fit"] is False:
+        out.append("推荐的模型弱于 %s：%s；照出、不降档，换不换由用户决定" % (b["tier"], rec["note"]))
+    if rec["family"] and b.get("effort") != rec["effort"]:
+        out.append("思考深度写的是 %s，这个模型做 %s 建议 %s" % (b["effort"], b["tier"], rec["effort"]))
+    return out
+
+
 def normalize_meta(b, bid):
-    """Optional pack metadata: title, tier, model, effort, est_min, pack_id."""
+    """Optional pack metadata: title, tier, model, effort, est_min, pack_id, kind, risk, hard_verify."""
     meta = {}
     title = str(b.get("title") or "").strip()
     if title:
@@ -663,6 +695,23 @@ def normalize_meta(b, bid):
         if effort not in VALID_EFFORTS:
             die("批次 %s 的 effort 非法: %r（可选 %s）" % (bid, b.get("effort"), "/".join(VALID_EFFORTS)), 2)
         meta["effort"] = effort
+    kind = str(b.get("kind") or "").strip().lower()
+    if kind:
+        if kind not in KINDS:
+            die("批次 %s 的 kind 非法: %r（可选 %s）" % (bid, b.get("kind"), "/".join(KINDS)), 2)
+        meta["kind"] = kind
+    risk = b.get("risk")
+    if risk not in (None, ""):
+        if isinstance(risk, bool) or risk not in (0, 1, 2):
+            die("批次 %s 的 risk 非法: %r（5 维打分里的风险分，0、1 或 2）" % (bid, risk), 2)
+        meta["risk"] = int(risk)
+    hard = b.get("hard_verify")
+    if hard is not None:
+        if not isinstance(hard, bool):
+            die("批次 %s 的 hard_verify 必须是 true 或 false" % bid, 2)
+        meta["hard_verify"] = hard
+    if tier and model:
+        meta.setdefault("effort", _tier_pick(meta)["effort"])
     est = b.get("est_min")
     if est not in (None, ""):
         est_v = finite_number(est, "批次 %s 的 est_min" % bid)
@@ -1941,7 +1990,8 @@ def cmd_render_prompt(args):
                "cold_start": cold_start_hints(b["_brief"])}
         if b.get("model") or b.get("effort"):
             rec["recommend"] = {"model": b.get("model"), "effort": b.get("effort"),
-                                "effort_hint": effort_hint(b.get("model"), b.get("effort"))}
+                                "effort_hint": effort_hint(b.get("model"), b.get("effort")),
+                                "tier_warnings": tier_warnings(b)}
         results.append(rec)
     if args.out_dir:
         os.makedirs(args.out_dir, exist_ok=True)
@@ -1965,6 +2015,7 @@ def cmd_render_prompt(args):
             if b.get("est_min"):
                 head += " ｜ 预计 %s 分钟" % b["est_min"]
             block = [head, ""]
+            block += ["> ⚠ 选档：%s" % w for w in (r.get("recommend") or {}).get("tier_warnings", [])]
             for w in r["warnings"]:
                 block.append("> ⚠ 任务说明里有%s：%s（提示词要能发给任何模型，确认是任务内容本身需要，否则改掉）" % (
                     {"model_or_vendor_name": "模型/厂商名", "host_specific_tool": "宿主专有的工具或命令写法",

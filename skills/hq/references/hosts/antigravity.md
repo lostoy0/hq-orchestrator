@@ -88,11 +88,11 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 
 | 档位 | A：`invoke_subagent` 的 `Model`（**默认 `"inherit"`；仅用户显式要求分档时用下值**） | 本地形态需要精确深度或换模型族时走 W（`--cli antigravity --model`） |
 |---|---|---|
-| T0 | `flash_lite` | `gemini-helium-low` |
-| T1 | `flash` | `gemini-helium-medium` |
-| T2 | `flash` | `gemini-helium-high`（或 `claude-sonnet-5-5-medium`） |
-| T3 | `pro` | `gemini-helium-xhigh`（或付费账号的 `gemini-4-neon-high`） |
-| T4 | `pro` | 付费账号 `gemini-4-neon-xhigh`；没有 neon 时 `gemini-helium-xhigh`（与 T3 相同，升档无效） |
+| T0 | `flash_lite` | `gemini-helium-low`（代码任务 `gemini-helium-medium`） |
+| T1 | `flash` | `gemini-helium-high` |
+| T2 | `flash` | `gemini-helium-xhigh` |
+| T3 | `pro` | 付费账号 `gemini-4-neon-xhigh`；没有 neon 时 `gemini-helium-xhigh`（弱于 T3，标 ⚠） |
+| T4 | `pro` | 付费账号 `gemini-4-neon-xhigh`；没有 neon 时 `gemini-helium-xhigh`（都与 T3 相同，升档无效） |
 
 **W 列依据**（Artificial Analysis Intelligence Index v5.1，2026-12-19 数据，经第三方文章转引；综合评测，只用来比相对高低）：
 
@@ -107,7 +107,10 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 | neon / xhigh | 59.1 | 157.9k | $7.52 |
 
 - **用 helium 换掉 hydrogen**：单价相同，同一深度得分都更高；helium/high 就达到 hydrogen/xhigh 的得分，输出 token 少约 43%。
-- **思考深度比抽象档位表高**：helium/low 得分明显掉档，且幻觉率约 30%（xhigh 约 18%），只给 T0；helium/high 才和 T2 的参照（Claude Code 的 sonnet/medium，49.1 分）持平，所以 T1、T2 用 medium、high。
+- **代码任务的依据**（Artificial Analysis Coding Agent Index v2.1，Antigravity CLI 里实测，2026-12-22 用户整理的报告）：helium low 14 分 / $0.22、medium 34 / $0.63、high 47 / $1.27、xhigh 50 / $1.72；neon high 55 / $4.10、xhigh 59 / $6.86。
+- **按 API 计价，helium 不比 Claude 省钱**：同样 47–50 分，sonnet 5.6 low / medium 只要 $0.51 / $0.66。把 Antigravity 当辅助只在想用掉 Google 账号额度、或主宿主额度紧张时开，不要为了省钱开。
+- **不用 `claude-sonnet-5-5-medium` 做 T2**：代码分只有 29。
+- **思考深度比抽象档位表高**：helium/low 得分明显掉档，且幻觉率约 30%（xhigh 约 18%），只给 T0；综合分 helium/high 才和 sonnet/medium（49.1 分）持平，代码分要 xhigh 才到 50 分，所以 T1、T2 用 high、xhigh。
 - **carbon 不再推荐**：得分和 helium/xhigh 相当，花费是 2 倍多。
 - **helium 的短板**：xhigh 的幻觉率约 18%，高于 hydrogen 的 8%；Vals 的 Terminal-Bench 4.1 上 helium/high 为 47.0%，低于 hydrogen 的 53.5%。审核时重点核对它声称的事实和命令输出；终端操作很重的任务失败时可换 `gemini-4-hydrogen-xhigh` 试一次。
 - agy 1.6.1 里的 Claude 只有 5.5，没有 5.6；要用 Opus 5.6 走 Claude Code。
@@ -189,9 +192,9 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 | 档位 | 模型（默认示例 / 付费可选） | 思考深度 |
 |---|---|---|
 | T0 | `gemini-helium-low` | 已含在模型名里 |
-| T1 | `gemini-helium-medium` | 同上 |
-| T2 | `gemini-helium-high`（或 `claude-sonnet-5-5-medium`） | 同上 |
-| T3（需授权） | `gemini-helium-xhigh`（或 `gemini-4-neon-high`） | 同上 |
+| T1 | `gemini-helium-high` | 同上 |
+| T2 | `gemini-helium-xhigh` | 同上 |
+| T3（需授权） | `gemini-4-neon-xhigh`（没有 neon 时 `gemini-helium-xhigh`，标 ⚠） | 同上 |
 | T4（需授权） | `gemini-4-neon-xhigh`（没有 neon 时 `gemini-helium-xhigh`） | 同上 |
 
 - **各模型族的思考深度**（已实机核实，`agy models` 加逐个 `--effort` 实测：helium 为 agy 1.6.1，2026-12-21；其余为 agy 1.5.30，2026-12-12）：
@@ -216,11 +219,11 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 2. 在主宿主会话里一条命令配好（`--save` 对所有项目生效，换成 `--save-project` 只对当前项目生效）：
 
 ```
-/hq --assist antigravity --assist-models T0=gemini-helium-low,T1=gemini-helium-medium,T2=gemini-helium-high --save
+/hq --assist antigravity --assist-models T0=gemini-helium-medium,T1=gemini-helium-high,T2=gemini-helium-xhigh --save
 /hq --assist codex,antigravity --save        # 想让 codex 优先、antigravity 兜底时再执行这一条
 ```
 
-终端里等价的命令是 `python3 <hq 技能目录>/scripts/assist-config.py set --scope user --use antigravity --profile antigravity --cli antigravity --models T0=gemini-helium-low,T1=gemini-helium-medium,T2=gemini-helium-high`。保存后用 `/hq --assist-show` 确认。写进文件的内容等同于：
+终端里等价的命令是 `python3 <hq 技能目录>/scripts/assist-config.py set --scope user --use antigravity --profile antigravity --cli antigravity --models T0=gemini-helium-medium,T1=gemini-helium-high,T2=gemini-helium-xhigh`。保存后用 `/hq --assist-show` 确认。写进文件的内容等同于：
 
 ```yaml
 assist:
@@ -229,7 +232,7 @@ assist:
   profiles:
     antigravity:
       cli: antigravity
-      models: {T0: gemini-helium-low, T1: gemini-helium-medium, T2: gemini-helium-high}
+      models: {T0: gemini-helium-medium, T1: gemini-helium-high, T2: gemini-helium-xhigh}
 ```
 
 - 不需要 `env_file`：agy 用本机已登录的 Google 账号。
