@@ -5,6 +5,7 @@
 指定或推荐模型和思考深度的地方（/hq --pack、--fed、--assist、派发、审核、交接）都查这张表，不直接套用抽象档位的深度。
 
   tier_effort.py --tier T2 --model gpt-6.2-sol [--kind code|docs|research|review|config] [--risk 0|1|2] [--hard-verify]
+  tier_effort.py --tier T2 --model codex,antigravity     平台名或逗号列表：选出该档的首选，其余放进 alternates
   tier_effort.py --table            打印整张表（Markdown）
 
 输出 JSON：family（认出的模型族，null 为不认识、用抽象档位的默认）、effort、fit（false = 弱于这一档，null = 没有数据、
@@ -48,7 +49,30 @@ FAMILIES = (
     ("grok-4.7", r"grok-4\.7", ("high", "xhigh", "xhigh", "xhigh", "xhigh"), "T0", UNKNOWN),
     ("qwen3.8-max", r"qwen3\.8-max", ("high", "high", "high", "high", "high"), None, UNKNOWN),
 )
-CODE_T0 = {"gemini-helium": "medium", "gemini-hydrogen": "medium"}      # helium low 的代码分只有 14；hydrogen 综合分更低，按同样处理
+# 平台名 → T0–T4 的模型，和 hosts/*.md 第 3 节一致；T0 写成 (代码任务, 其他任务)。kimi 的 T0 用有数据的 K3.1 Pro。
+PLATFORMS = {
+    "claude": (("sonnet", "haiku"), "sonnet", "sonnet", "opus", "opus"),
+    "codex": (("gpt-6.2-sol", "gpt-6-luna"), "gpt-6.2-sol", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.3-astra"),
+    "antigravity": (("gemini-helium", "gemini-helium"), "gemini-helium", "gemini-helium", "gemini-4-neon", "gemini-4-neon"),
+    "deepseek": (("deepseek-flash", "deepseek-flash"),) + ("deepseek-flash",) * 4,
+    "kimi": (("kimi-code/k3.1-pro", "kimi-code/k3.1-pro"),) + ("kimi-code/k3.1-pro",) * 4,
+}
+PLATFORM_ALIASES = {"claude-code": "claude", "agy": "antigravity", "dsh": "deepseek"}
+NO_MAPPING = ("cursor", "opencode")       # 能用哪些模型取决于用户的账号，没有固定映射
+# 多个候选都胜任时谁优先：先比得分（差 1–2 分算持平），再比用时、花费。T3 的 astra 排在 neon 前面是用户的决定
+# （2026-12-22：neon 高 5 分，但用时和花费约为 3 倍）。
+PREFER = {
+    "T0": ("claude", "codex", "antigravity", "deepseek", "kimi"),
+    "T1": ("claude", "codex", "antigravity", "deepseek", "kimi"),
+    "T2": ("codex", "claude", "antigravity", "deepseek", "kimi"),
+    "T3": ("claude", "codex", "antigravity", "deepseek", "kimi"),
+    "T4": ("claude", "antigravity", "codex", "deepseek", "kimi"),
+}
+PREFER_T0_OTHER = ("antigravity", "claude", "codex", "deepseek", "kimi")
+VENDOR = (("claude", r"claude|opus|sonnet|haiku|fable"), ("codex", r"gpt"), ("antigravity", r"gemini"),
+          ("deepseek", r"deepseek"), ("kimi", r"kimi|k3"))
+# T0 的代码任务用 T1 映射（calibration.md 规则 12），low 明显掉分的在这里加深：helium 14 分，sol 37 分；hydrogen 综合分比 helium 低，按同样处理
+CODE_T0 = {"gemini-helium": "medium", "gemini-hydrogen": "medium", "gpt-sol": "medium"}
 SUFFIX = re.compile(r"[-#](none|minimal|low|medium|high|xhigh|max|ultra|persistent)$")
 
 
@@ -82,6 +106,46 @@ def recommend(tier, model, kind="code", risk=0, hard_verify=False):
     return {"tier": tier, "model": model, "family": name, "effort": effort, "fit": fit, "note": note}
 
 
+def names_in(spec):
+    return [x.strip() for x in str(spec or "").split(",") if x.strip()]
+
+
+def is_choice(spec):
+    """True when the spec is a platform name or a comma list, so a concrete model still has to be picked."""
+    names = names_in(spec)
+    low = [n.lower() for n in names]
+    return len(names) > 1 or "," in str(spec or "") or \
+        any(PLATFORM_ALIASES.get(n, n) in PLATFORMS or n in NO_MAPPING for n in low)
+
+
+def pick(tier, spec, kind="code", risk=0, hard_verify=False):
+    """recommend() for the best candidate of a platform name / comma list, the others in `alternates`.
+    ValueError when the list is empty, uses `auto`, or names a platform without a fixed mapping."""
+    i, cands = TIERS.index(tier), []
+    for name in names_in(spec):
+        plat = PLATFORM_ALIASES.get(name.lower(), name.lower())
+        if plat in NO_MAPPING:
+            raise ValueError("%s 没有固定的模型映射（取决于你的账号），请写具体模型名" % name)
+        if plat == "auto":
+            raise ValueError("auto 不能和其他名字一起写")
+        if plat in PLATFORMS:
+            model = PLATFORMS[plat][i]
+            if i == 0:
+                model = model[0 if kind == "code" else 1]
+        else:
+            model = name
+            plat = next((v for v, rx in VENDOR if re.search(rx, name.lower())), None)
+        if model not in [c["model"] for c in cands]:
+            cands.append(dict(recommend(tier, model, kind, risk, hard_verify), platform=plat))
+    if not cands:
+        raise ValueError("没有写任何模型或平台名")
+    order = PREFER_T0_OTHER if tier == "T0" and kind != "code" else PREFER[tier]
+    # 稳定排序：胜任的在前、没有数据的居中、不胜任的最后；同一平台按用户写的顺序
+    cands.sort(key=lambda c: ({True: 0, None: 1, False: 2}[c["fit"]],
+                              order.index(c["platform"]) if c["platform"] in order else len(order)))
+    return dict(cands[0], alternates=cands[1:])
+
+
 def table():
     def cap(top):
         return "没有数据" if top == UNKNOWN else top or "不建议"
@@ -112,7 +176,11 @@ def main(argv=None):
         return 0
     if not a.tier or not (a.model or "").strip():
         ap.error("需要 --tier 和 --model，或 --table")
-    print(json.dumps(recommend(a.tier, a.model, a.kind, a.risk, a.hard_verify), ensure_ascii=False))
+    try:
+        out = (pick if is_choice(a.model) else recommend)(a.tier, a.model, a.kind, a.risk, a.hard_verify)
+    except ValueError as e:
+        ap.error(str(e))
+    print(json.dumps(out, ensure_ascii=False))
     return 0
 
 

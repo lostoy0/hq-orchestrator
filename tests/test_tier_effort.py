@@ -24,7 +24,8 @@ class RecommendTest(unittest.TestCase):
         self.assertEqual(self.efforts("opus"), ["low", "low", "low", "medium", "high"])
         self.assertEqual(self.efforts("claude-sonnet-5-6"), ["low", "low", "medium", "xhigh", "xhigh"])
         self.assertEqual(self.efforts("gpt-6.3-astra"), ["low", "medium", "medium", "high", "high"])
-        self.assertEqual(self.efforts("gpt-6.2-sol"), ["low", "medium", "xhigh", "xhigh", "xhigh"])
+        self.assertEqual(self.efforts("gpt-6.2-sol"), ["medium", "medium", "xhigh", "xhigh", "xhigh"])
+        self.assertEqual(self.efforts("gpt-6.2-sol", kind="docs")[0], "low")
         self.assertEqual(self.efforts("gemini-helium"), ["medium", "high", "xhigh", "xhigh", "xhigh"])
         self.assertEqual(self.efforts("gemini-helium", kind="docs")[0], "low")
 
@@ -80,6 +81,53 @@ class RecommendTest(unittest.TestCase):
         self.assertEqual(run("tier_effort.py", "--tier", "T1").returncode, 2)
 
 
+class PlatformTest(unittest.TestCase):
+    def picks(self, spec, **kw):
+        return [(p["model"], p["effort"]) for p in (te.pick(t, spec, **kw) for t in te.TIERS)]
+
+    def test_codex_and_antigravity_cover_every_tier(self):
+        self.assertEqual(self.picks("codex"), [("gpt-6.2-sol", "medium"), ("gpt-6.2-sol", "medium"), ("gpt-6.2-sol", "xhigh"),
+                                               ("gpt-6.3-astra", "high"), ("gpt-6.3-astra", "high")])
+        self.assertEqual(self.picks("agy"), [("gemini-helium", "medium"), ("gemini-helium", "high"), ("gemini-helium", "xhigh"),
+                                             ("gemini-4-neon", "xhigh"), ("gemini-4-neon", "xhigh")])
+        self.assertEqual(self.picks("codex", kind="docs")[0], ("gpt-6-luna", "medium"))
+
+    def test_list_picks_one_and_keeps_the_rest(self):
+        for spec in ("codex,antigravity", " Antigravity , CODEX "):      # the order written does not matter
+            got = [te.pick(t, spec) for t in te.TIERS]
+            self.assertEqual([p["platform"] for p in got], ["codex", "codex", "codex", "codex", "antigravity"])
+            self.assertTrue(all(len(p["alternates"]) == 1 and p["fit"] for p in got))
+
+    def test_weak_candidates_come_last_but_are_kept(self):
+        p = te.pick("T3", "kimi,deepseek,gpt-6.2-sol,opus")
+        self.assertEqual((p["model"], p["effort"]), ("opus", "medium"))
+        self.assertEqual([a["fit"] for a in p["alternates"]], [False] * 3)
+        self.assertFalse(te.pick("T3", "kimi")["fit"])
+
+    def test_what_counts_as_a_choice(self):
+        for s in ("codex", "Claude", "dsh", "opus,codex", "cursor"):
+            self.assertTrue(te.is_choice(s), s)
+        for s in ("opus", "gpt-6.2-sol", "auto", "kimi-code/k3.1-pro", "some-model", ""):
+            self.assertFalse(te.is_choice(s), s)
+        for s in ("cursor", "codex,opencode", "auto,codex", ","):
+            with self.assertRaises(ValueError):
+                te.pick("T2", s)
+
+    def test_platform_models_are_known_and_in_the_host_docs(self):
+        docs = {"claude": "claude-code", "codex": "codex", "antigravity": "antigravity", "deepseek": "deepseek", "kimi": "kimi"}
+        for plat, row in te.PLATFORMS.items():
+            with open(os.path.join(ROOT, "skills", "hq", "references", "hosts", docs[plat] + ".md"), encoding="utf-8") as f:
+                doc = f.read()
+            for m in row[0] + row[1:]:
+                self.assertIsNotNone(te.family_of(m), m)
+                self.assertIn(m, doc, plat)
+
+    def test_cli(self):
+        r = run("tier_effort.py", "--tier", "T4", "--model", "codex,antigravity")
+        self.assertEqual(json.loads(r.stdout)["alternates"][0]["model"], "gpt-6.3-astra")
+        self.assertEqual(run("tier_effort.py", "--tier", "T1", "--model", "cursor").returncode, 2)
+
+
 class PackTest(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()
@@ -121,6 +169,23 @@ class PackTest(unittest.TestCase):
         h = self.header(tier="T1", model="gpt-6.3-astra", effort="low")
         self.assertIn("推荐 gpt-6.3-astra / low", h)
         self.assertIn("建议 medium", h)
+
+    def test_platform_list_is_resolved_per_pack(self):
+        h = self.header(tier="T2", model="codex,antigravity")
+        self.assertIn("推荐 gpt-6.2-sol / xhigh", h)
+        self.assertIn("备选：gemini-helium / xhigh", h)
+        self.assertNotIn("⚠", h)
+        h = self.header(tier="T4", model="codex,antigravity")
+        self.assertIn("推荐 gemini-4-neon / xhigh", h)
+        self.assertIn("付费账号", h)
+        r = run("federated-locks.py", "render-cards", "--plan", self.plan(tier="T3", model="codex,antigravity"), "--markdown")
+        self.assertIn("执行模型: gpt-6.3-astra / high", r.stdout)
+
+    def test_platform_needs_a_tier_and_a_mapping(self):
+        for b in ({"model": "codex"}, {"tier": "T1", "model": "cursor"}, {"tier": "T1", "model": "codex,auto"}):
+            r = run("federated-locks.py", "render-prompt", "--plan", self.plan(**b), "--markdown")
+            self.assertEqual(r.returncode, 2, b)
+            self.assertIn("S1", r.stderr)
 
     def test_no_model_or_unknown_model(self):
         self.assertNotIn("推荐", self.header(tier="T2"))

@@ -48,6 +48,7 @@ disable-model-invocation: true
 |---|---|
 | 逐档数据、来源、查询日期 | `skills/hq/references/model-data.md` |
 | 每个模型的深度和胜任档位；新模型加一行 | `skills/hq/scripts/tier_effort.py` 的 `FAMILIES`、`CODE_T0` |
+| 平台名对应的各档模型、多平台时谁优先 | 同一脚本的 `PLATFORMS`、`PREFER`（注明用户决定的顺序不自动改） |
 | 各宿主推荐的模型 | `skills/hq/references/hosts/*.md` 第 3 节（含核实日期和待核实项） |
 | 映射表、核实状态、变更记录 | `skills/hq/calibration.md`（核实状态要和宿主文档一致） |
 | 子代理模板的深度 | `adapters/tiers.tsv`，改后运行 `bash adapters/render.sh --all` |

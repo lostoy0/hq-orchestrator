@@ -55,7 +55,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.26.0/ins
 | `/hq <目标>` | 统筹完成一个目标（一批） | `/hq 给 api 加导出 CSV，并补齐测试和文档` |
 | `/hq --stay [目标]` | 常驻模式：本会话一批接一批地统筹，直到你说“退出常驻”；不给目标时先探索项目、给出推荐再等你选 | `/hq --stay`<br>`/hq --stay 先把导出 CSV 做完` |
 | `/hq --backlog [清单路径] [版本或任务]` | 按 `/hq-plan` 产出的计划清单执行；不给版本时取第一个还有待办的版本 | `/hq --backlog R1`<br>`/hq --backlog B-003,B-004`<br>`/hq --backlog docs/plan/backlog.json R2` |
-| `/hq --pack [N] [--model <名\|auto>] [--push branch\|direct] [--sop lite\|full] [目标]` | 任意宿主可用：拉出一批可并行的外部任务包（默认最多 5 个），每包 = 模型中立的启动提示词 + 开工报备；你手动发给任意模型的会话执行，完工卡片贴回 HQ 审核归并。没开工的包会预留写界，下次打包不重叠。详见[跨模型外部任务包](#跨模型外部任务包一个主会话任意模型并行干活) | `/hq --pack`<br>`/hq --pack 3 --model auto`<br>`/hq --pack 2 --model gpt-6.2-sol 给 api 加导出 CSV` |
+| `/hq --pack [N] [--model <平台名,…\|auto\|模型名>] [--push branch\|direct] [--sop lite\|full] [目标]` | 任意宿主可用：拉出一批可并行的外部任务包（默认最多 5 个），每包 = 模型中立的启动提示词 + 开工报备；你手动发给任意模型的会话执行，完工卡片贴回 HQ 审核归并。没开工的包会预留写界，下次打包不重叠。详见[跨模型外部任务包](#跨模型外部任务包一个主会话任意模型并行干活) | `/hq --pack`<br>`/hq --pack 3 --model auto`<br>`/hq --pack 2 --model codex,antigravity 给 api 加导出 CSV` |
 | `/hq --fed` | 联邦多会话模式（F 通道）：开启全局写锁、成对启动包与收口自动接力；可和 `--stay`、`--backlog` 组合 | `/hq --stay --fed`<br>`/hq --fed --backlog R1` |
 | `/hq --lock` | 登记外部会话的写锁；直接粘贴 `【HQ 开工报备】` 也会自动触发 | `/hq --lock` 后粘贴开工报备 |
 | `/hq --sync` | 拉取外部会话的提交、零越界审计、审核合入并释锁，自动给出下一批包；直接粘贴 `【HQ 同步汇报卡片】` 也会自动触发 | `/hq --sync` 后粘贴同步卡片 |
@@ -604,15 +604,16 @@ assist:
 
 ```text
 /hq --pack                     # 默认最多 5 个包，模型用当前会话的模型
+/hq --pack --model codex,antigravity <目标>   # 推荐：写你能用的平台，每个包按难度选出模型和思考深度
 /hq --pack 3 --model auto      # 3 个包，按难度逐包推荐模型（可以跨厂商）
-/hq --pack --model <模型名> <目标>  # 先规划这个目标，所有包都推荐用这个模型
 ```
 
 | 参数 | 作用 | 例子 |
 |---|---|---|
 | `N` | 最多几个包，默认 `min(5, 能零冲突并行的就绪任务数)`；正在做的和预留的包也计入 | `/hq --pack 3` |
-| `--model <名>` | 所有包都推荐这个模型；它弱于某个任务的档位时标 ⚠，不降档 | `/hq --pack --model gpt-6.2-sol` |
+| `--model <平台名,…>` | **推荐写法**。可写 `claude`、`codex`、`antigravity`、`deepseek`、`kimi`，一个或多个；每个包按难度给出首选模型和思考深度，其他平台列为备选 | `/hq --pack --model codex`<br>`/hq --pack --model codex,antigravity` |
 | `--model auto` | 按难度逐包推荐模型，可以跨厂商 | `/hq --pack --model auto` |
+| `--model <模型名>` | 进阶：所有包锁定同一个模型，只在你想指定型号时用。简单任务可能浪费，难任务它不够强时标 ⚠、不降档；型号会随版本过时。Cursor、OpenCode 没有固定映射，要用这种写法 | `/hq --pack --model <模型名>` |
 | `--push branch` | 执行端推到 `hq/<会话ID>`，由 HQ 审核合入（默认） | `/hq --pack --push branch` |
 | `--push direct` | 执行端自审、本地校验通过后 rebase 直推目标分支 | `/hq --pack 2 --push direct` |
 | `--sop lite` | 一个会话一个 worktree 的精简流程，提示词由脚本生成（默认） | `/hq --pack --sop lite` |
@@ -621,7 +622,7 @@ assist:
 
 **一次完整的流程**（以 2 个包为例）：
 
-1. 在主会话（HQ）输入：`/hq --pack 2 --model auto`。每个包显示包头（档位、推荐模型和思考深度、该执行端怎么设思考深度、预计用时），下面是“启动提示词”和“开工报备”两段。
+1. 在主会话（HQ）输入：`/hq --pack 2 --model codex,antigravity`。每个包显示包头（档位、推荐模型和思考深度、备选、该执行端怎么设思考深度、预计用时），下面是“启动提示词”和“开工报备”两段。
 2. 打开执行端的新会话（任意模型、任意机器，同一个 git 仓库），按包头设好模型和思考深度，粘贴 S1 的启动提示词。S2 同样发给另一个会话。
 3. 执行端开工后，把它的【HQ 开工报备】贴回 HQ（自动当作 `/hq --lock`）。
 4. 执行端完工输出【HQ 同步汇报卡片】，贴回 HQ（自动当作 `/hq --sync`）：HQ 拉取分支、检查没有越界、审核合入、释放写锁，并自动给出下一批包。

@@ -27,6 +27,19 @@
 
 ## 未发布
 
+### `/hq --pack --model` 支持平台名和逗号列表
+- **改动**（`skills/hq/scripts/tier_effort.py`、`federated-locks.py`、`skills/hq/SKILL.md`、`calibration.md`、`references/federated-sessions.md`、`references/modes/federated.md`、两份 README、`.claude/skills/hq-update-models/`）：
+  - `--model codex,antigravity`：每个包按档位选出具体模型和思考深度作首选，其余平台列为备选。可用 `claude`、`codex`、`antigravity`、`deepseek`、`kimi`；`cursor`、`opencode` 没有固定映射，要写具体模型名（退出码 2）。
+  - 首选顺序：先比得分（差 1–2 分算持平），再比用时、花费；T3 的 gpt-6.3-astra 先于 gemini-4-neon、T4 反过来，是用户的决定（2026-12-22）。
+  - `gpt-6.2-sol` 做 T0 代码任务由 low 改为 medium，与规则 12（T0 代码用 T1 映射）一致。
+  - 文档主推平台名写法，`--model <具体模型>` 保留为进阶用法。单个模型名、`auto` 和旧计划的行为不变。
+- **原因/假设**：以前平台名被当成不认识的模型，只给通用深度，也不提示强弱；写死型号会让所有档位用同一个模型，型号还会过时。
+- **验收指标**：平台名和列表在 T0–T4 都给出具体模型和对应深度；不支持的写法报错。
+- **验收判定**：不适用：脚本行为由回归测试覆盖。
+- **验证方式**：回归：`tests/test_tier_effort.py`（`PlatformTest`、`PackTest`）
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ### 修正 Codex 文档里 T0 思考深度与实际不一致
 - **改动**（两份 README、`adapters/codex/README.md`、`skills/hq/references/playbook-template.md`、`skills/hq/scripts/assist-config.py`）：Codex 示例、模板默认值说明和 PLAYBOOK 占位值里的 T0 由 low 改为 medium；`assist-config.py show` 对“未设”深度的说明由旧的固定默认值改为“按档位和模型推荐（tier_effort.py）”。只改文字，选档逻辑不变。
 - **原因/假设**：v0.26.0 已把 Codex T0 改为 medium，这几处没有同步，照抄示例会存成旧深度。
