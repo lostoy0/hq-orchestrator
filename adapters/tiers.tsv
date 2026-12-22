@@ -2,7 +2,7 @@
 # 档位  思考深度  Codex思考深度  模型档次（占位说明）  适合的任务
 # Codex 单列一栏：GPT 系在低思考深度掉分比其他模型多（依据见 skills/hq/references/hosts/codex.md 第 3 节）；其他宿主用第 2 列。
 # 改这里后运行 adapters/render.sh --all 重新生成 adapters/*/agents/；tests/test_install.sh 会检查生成结果与仓库一致。
-T0  low     low     最快的小模型      查找汇总、改名、格式化、改文案、简单脚本。
+T0  low     medium  最快的小模型      查找汇总、改名、格式化、改文案、简单脚本。
 T1  low     medium  快速的中档模型    需求明确的单文件改动、给清晰函数补测试。
 T2  medium  xhigh   中档模型          有明确规格的多文件功能、能复现的普通 bug。
 T3  medium  high    最强模型          跨模块改动、根因不明的 bug、性能/并发、安全相关。

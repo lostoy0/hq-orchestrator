@@ -31,7 +31,7 @@
 
 | 档位 | 模型档次 | reasoning effort |
 |---|---|---|
-| T0 | 最快的小模型（代码任务派 `hq-t1`，`calibration.md` 规则 12） | low |
+| T0 | 最快的小模型（代码任务派 `hq-t1`，`calibration.md` 规则 12） | medium |
 | T1 | 快速的中档模型 | medium |
 | T2 | 中档模型 | xhigh |
 | T3 | 最强模型 | high |
@@ -47,6 +47,7 @@
 | gpt-6.2-sol / low、medium、high、xhigh | 37、45、47、50 | $0.33、$0.57、$0.76、$0.90 | 7.2、8.4、10.6、12.6 分 |
 | gpt-6.3-astra / low、medium、high、xhigh、max | 34、50、54、54、55 | $0.52、$1.05、$2.15、$3.35、$6.20 | 6.1、8.1、10.5、14.4、22.7 分 |
 
+- T0 的小模型用 medium：gpt-6-luna 综合分（Intelligence Index v5.1）low 只有 9，medium 16，和 haiku/low 的 17 相当，每任务仍只要约 $0.05。想更稳可用 `gpt-6.2-sol`/low（综合 36、代码 37，$0.22–0.33）。
 - GPT 系在低深度掉分多，所以各档深度比抽象档位表高；astra 的 xhigh 不加分、贵 56%，T4 不用。
 - 赶时间的 T2（关键路径）可用 `gpt-6.3-astra`/medium：和 sol/xhigh 同为 50 分，用时约少三分之一，花费多约 17%。
 - 已装的 `hq-t*` 模板和已保存的配置不会自动改：用 `install.sh --host codex --with-agents --model-map auto --force` 或改 `--assist-effort` 更新。

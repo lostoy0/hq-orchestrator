@@ -44,11 +44,34 @@ class RecommendTest(unittest.TestCase):
     def test_name_forms_and_unknown_models(self):
         for m, fam in (("codex:gpt-6.3-astra", "gpt-astra"), ("anthropic/claude-opus-5-6#high", "opus"),
                        ("claude-opus-5-6[1m]", "opus"), ("gemini-helium-xhigh", "gemini-helium"),
-                       ("claude-sonnet-5-5-medium", "claude-5.5"), ("claude-opus-5-5", "claude-5.5"),
+                       ("claude-sonnet-5-5-medium", "claude-sonnet-5.5"), ("claude-opus-5-5", "claude-opus-5.5"),
+                       ("deepseek-official/deepseek-flash", "deepseek-flash"), ("opencode/deepseek-v4.1-flash-free", "deepseek-flash"),
+                       ("deepseek-v4-pro", "deepseek-pro"), ("kimi-code/k3.1-pro", "kimi-k3.1-pro"), ("k3.1-pro[1m]", "kimi-k3.1-pro"),
+                       ("glm-5.3-flash", "glm-5.3-flash"), ("z/glm-5.3", "glm-5.3"), ("gemini-4-hydrogen-xhigh", "gemini-hydrogen"),
+                       ("opencode/big-pickle", None),
                        ("kimi-code/k3", None), ("gpt-7-sol", None), ("claude-opus-6", None)):
             self.assertEqual(te.recommend("T2", m)["family"], fam, m)
         r = te.recommend("T3", "kimi-code/k3")
         self.assertEqual((r["effort"], r["fit"]), ("medium", None))
+
+    def test_efforts_stay_below_max(self):
+        for f in te.FAMILIES:
+            self.assertTrue(set(f[2]) <= {"low", "medium", "high", "xhigh"}, f[0])
+        for m in ("deepseek-flash", "kimi-code/k3.1-pro"):          # these only accept low / high / max
+            self.assertEqual(self.efforts(m), ["low", "high", "high", "high", "high"])
+
+    def test_known_family_without_comparable_data_has_null_fit(self):
+        r = te.recommend("T1", "deepseek-v4-pro", kind="docs")
+        self.assertEqual((r["family"], r["fit"]), ("deepseek-pro", None))
+        self.assertFalse(te.recommend("T1", "deepseek-v4-pro")["fit"])
+        self.assertTrue(te.recommend("T1", "deepseek-flash")["fit"])
+        self.assertFalse(te.recommend("T1", "kimi-code/k3.1-pro")["fit"])
+
+    def test_every_family_is_documented(self):
+        with open(os.path.join(ROOT, "skills", "hq", "references", "model-data.md"), encoding="utf-8") as f:
+            doc = f.read()
+        for f in te.FAMILIES:
+            self.assertIn("`%s`" % f[0], doc)
 
     def test_cli(self):
         r = run("tier_effort.py", "--tier", "T1", "--model", "gpt-6.3-astra")

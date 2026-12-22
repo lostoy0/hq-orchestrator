@@ -1712,7 +1712,7 @@ EFFORT_HINTS = [
     (("gemini-pro-orchestrator",), "Antigravity 的 orchestrator 模型不能设思考深度，用默认"),
     (("gemini-4-carbon",), "在 Antigravity 里选同名后缀的模型（carbon 最高 high，xhigh 选 high）"),
     (("gemini", "antigravity"), "在 Antigravity 里选同名后缀的模型（如 -xhigh）；只有思考等级开关的界面：low 选 low，其余选 high"),
-    (("kimi", "moonshot", "deepseek", "qwen", "glm"), "只有思考开/关时：low 关思考，其余开思考"),
+    (("kimi", "moonshot", "deepseek", "qwen", "glm"), "只有 low/high/max 三级时：medium 选 high，xhigh 也先选 high；只有思考开/关时：low 关思考，其余开思考"),
 ]
 
 

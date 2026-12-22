@@ -111,7 +111,9 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 - **按 API 计价，helium 不比 Claude 省钱**：同样 47–50 分，sonnet 5.6 low / medium 只要 $0.51 / $0.66。把 Antigravity 当辅助只在想用掉 Google 账号额度、或主宿主额度紧张时开，不要为了省钱开。
 - **不用 `claude-sonnet-5-5-medium` 做 T2**：代码分只有 29。
 - **思考深度比抽象档位表高**：helium/low 得分明显掉档，且幻觉率约 30%（xhigh 约 18%），只给 T0；综合分 helium/high 才和 sonnet/medium（49.1 分）持平，代码分要 xhigh 才到 50 分，所以 T1、T2 用 high、xhigh。
-- **carbon 不再推荐**：得分和 helium/xhigh 相当，花费是 2 倍多。
+- **carbon 不再推荐**：综合分和 helium/xhigh 相当，花费是 2 倍多；代码分 high 55，每任务 $9.75，neon/high 同为 55 分只要 $4.10。
+- **hydrogen 仍可用**（基础账号只有它时）：代码分 high 50 / $2.24、xhigh 52 / $4.45，T1、T2 用 high；argon/high 45 分却要 $9.46，不用。
+- **Claude 5.5 的综合分**：opus low、medium、high、xhigh 为 32、45、48、54，sonnet 为 23、28、38、46；代码分 opus/medium 47、sonnet/medium 29。
 - **helium 的短板**：xhigh 的幻觉率约 18%，高于 hydrogen 的 8%；Vals 的 Terminal-Bench 4.1 上 helium/high 为 47.0%，低于 hydrogen 的 53.5%。审核时重点核对它声称的事实和命令输出；终端操作很重的任务失败时可换 `gemini-4-hydrogen-xhigh` 试一次。
 - agy 1.6.1 里的 Claude 只有 5.5，没有 5.6；要用 Opus 5.6 走 Claude Code。
 
