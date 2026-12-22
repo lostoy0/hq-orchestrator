@@ -9,7 +9,7 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 ### 0.1 命令
 
 ```
-/hq --pack [N] [--model <模型名|auto>] [--push branch|direct] [--sop lite|full] [目标]
+/hq --pack [N] [--model <平台名,…|auto|模型名>] [--push branch|direct] [--sop lite|full] [目标]
 ```
 - **任意宿主、任意模式可用**，不用先开 `--fed`：锁表不存在就先运行 `federated-locks.py init --file <锁表> [--hq-exclusive <PLAYBOOK hq_exclusive_files>] [--convergent <PLAYBOOK convergent_files>] [--handoff-file <PLAYBOOK handoff_file>]`。**只有 `init` 会建表**：其他子命令遇到锁表不存在一律退出码 2，报出绝对路径和当前目录（路径写错或 shell 换了目录时，不会悄悄新建一张空表、等于没锁）。台账头部记 `federated: pack`（已是 `--fed` 的保持不变）。
 - **任务从哪来**：命令里带了目标，就照常走第 0–3 步（入口分流 → 侦察 → DAG → 选档）；第 0 步判定可直接做的小任务直接说“不值得外包”，在本会话做。没带目标，就取台账的 READY 队列、待办池和 `plan/backlog.json` 里依赖已满足的 `todo`。
@@ -24,11 +24,14 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 | 模型来源 | 写法 | 每包的模型 | 思考深度 |
 |---|---|---|---|
 | 默认 | 不带 `--model` | 当前 HQ 会话的模型（台账头部 `host_model`） | 按档位和这个模型查 `tier_effort.py`（见下） |
-| 指定 | `--model <名>` | 全部用这个模型 | 同上，按指定的这个模型查 |
-| 自动推荐 | `--model auto` | 按 `calibration.md` 宿主映射 + PLAYBOOK「选档偏好」+ `assist.profiles` 给每包推荐具体模型（可以跨厂商）；候选里去掉 `fit: false` 的，剩下的按宿主映射优先，用户要快或关键路径上的 T2 可推荐 `gpt-6.3-astra` | 按所选映射，映射没写深度的查 `tier_effort.py` |
+| 平台名（推荐） | `--model codex,antigravity`，一个或多个，可用 `claude`、`codex`、`antigravity`、`deepseek`、`kimi` | 计划 JSON 的 `model` **原样写这个列表**，脚本按每包的档位选出具体模型作首选，其余写进包头“备选” | 脚本按选出的模型给 |
+| 具体模型 | `--model <模型名>`，也可以和平台名混在一个列表里 | 只写一个时全部用这个模型，包括它弱于的档位（标 ⚠） | 同上，按指定的这个模型查 |
+| 自动推荐 | `--model auto` | 按 `calibration.md` 宿主映射 + PLAYBOOK「选档偏好」+ `assist.profiles` 给每包推荐具体模型（可以跨厂商）；候选里去掉 `fit: false` 的，剩下的按宿主映射优先，用户要快或关键路径上的 T2 可推荐 `gpt-6.3-astra`；没有任何偏好可依据时，`model` 写成用户能用的平台列表，交给脚本选 | 按所选映射，映射没写深度的查 `tier_effort.py` |
 
 - **同名思考深度在不同模型上不是同一水平**（代码评测里 low：Opus 5.6 为 57 分，GPT-6.3 Astra 为 34 分），所以每包都按“档位 + 实际推荐的模型”定深度：计划 JSON 里写 `tier`、`model`、`kind`（`code`/`docs`/`research`/`review`/`config`，不写按 `code`）、`risk`（0–2）、`hard_verify`（验证难度 2 分时为 `true`），**不写 `effort`**，由脚本按 `calibration.md`“指定模型时的思考深度”补上，包头和开工报备用同一个值。用户明说了深度才写 `effort`；和建议不同时包头会标 `⚠`。例：`--model gpt-6.3-astra` 的 T1 是 medium、T3 是 high；`--model opus` 的 T2 是 low、T3 是 medium；`--model gemini-helium` 的 T1 是 high。
-- task 记录的 `flags` 加 `pack_model:current|param|auto`。
+- **平台名怎么换成模型**：映射和优先顺序在 `tier_effort.py` 的 `PLATFORMS`、`PREFER`（用 `tier_effort.py --tier <档位> --model codex,antigravity` 可单独查）。首选只在胜任的候选里比：得分差 1–2 分算持平，再看用时和花费。PLAYBOOK“选档偏好”给某个平台写过具体型号，或用户说明账号里没有某个模型时，把计划里的平台名换成那个具体型号。`cursor`、`opencode` 没有固定映射，要用户写具体模型名（脚本退出码 2）。
+- 用户只用自然语言点了平台（“打包给 codex 和 antigravity 做”），等同于写平台名。
+- task 记录的 `flags` 加 `pack_model:current|param|auto`（平台名算 `param`）。
 - 选的模型比档位需要的强很多时（例如当前会话是最强模型、任务只有 T0/T1），包头加一行“可换更省：<该档映射的模型>”，帮用户省额度。
 - 选的模型明显弱于档位需要时（例如 T3/T4 任务指定了小模型），包头标 `⚠` 写明风险（`render-prompt` 按 `tier_effort.py` 的 `fit` 自动加；它不认识的模型由 HQ 判断），**照出、不降档**，由用户决定换不换。
 - **思考深度用通用词**（`low` / `medium` / `high` / `xhigh`），由用户发提示词前在执行端界面里设置。下面这张对照表**只用于包头**：`render-prompt` 按推荐模型只取对应的一行写在包头，**不放进启动提示词**（提示词里不出现任何模型名、厂商名或思考深度设置方法，见 0.4）：
@@ -315,4 +318,4 @@ HQ 每次通过 `/hq --pack [N]`、`/hq --fed` 或收口自动接力输出外部
 | `render-prompt --plan <plan.json> [--file <锁表>] [--id <S1>] [--repo <名或地址>] [--base-sha <sha>] [--push branch\|direct] [--parallel <n>] [--out-dir <目录>] [--strict] [--markdown]` | 按固定模板生成外部任务包的**模型中立**启动提示词（任务说明取批次的 `brief` 文件，禁止修改清单从计划和锁表算出），包头给出推荐模型/思考深度和对应执行端的设置方法；检查任务说明里的模型/厂商名、宿主专有写法、思考深度设置并给出 `warnings`，`--strict` 时有警告退出码 3 |
 | `render-report --kind sync\|release --id <S1> [--status DONE\|PARTIAL] [--tasks <csv>] [--remaining <文本>] [--repo <dir> --base <目标旧提交>] [--review <结论>] [--ci <摘要>] [--cleanup <状态>] [--risks <文本>] [--executor <x> --model <m> --effort <e> --minutes <n>] [--markdown]` | 生成标准 `【HQ 同步汇报卡片】`（`DONE`/`PARTIAL`）或 `【HQ 释放锁报备】`；有 `--repo --base` 时从 git 提取分支、提交区间、`diff --stat` 摘要和 worktree 数。**没传的字段一律写“未提供”**（JSON 输出的 `missing` 列出是哪几栏），不替执行端填 `DONE`、`VERDICT: PASS`、“已清理”；互相冲突的字段退出码 2，不生成卡片 |
 
-**计划 JSON**：批次数组，或 `{"batches": [...], "hq_exclusive_files": [...], "convergent_files": [...]}`（顶层这两个清单追加在锁表清单上，见 0.5）。每个批次：`id`（必填）、`writes`/`convergent`（至少一个，必须是字符串数组：`"writes": "Makefile"` 这种写成字符串的退出码 2）、`tasks`（数组）、`branch`（默认 `main`）、`note`；`/hq --pack` 另带可选的 `title`、`tier`（`T0`–`T4`）、`model`、`effort`（`minimal/low/medium/high/xhigh/max/none`）、`est_min`、`pack_id`，以及 `render-prompt` 用的 `brief`（任务说明文件路径，相对计划文件）；计划对象顶层可带 `repo`、`base_sha`、`push`（`branch`/`direct`）。不带这些字段的旧计划照常可用，卡片格式不变。
+**计划 JSON**：批次数组，或 `{"batches": [...], "hq_exclusive_files": [...], "convergent_files": [...]}`（顶层这两个清单追加在锁表清单上，见 0.5）。每个批次：`id`（必填）、`writes`/`convergent`（至少一个，必须是字符串数组：`"writes": "Makefile"` 这种写成字符串的退出码 2）、`tasks`（数组）、`branch`（默认 `main`）、`note`；`/hq --pack` 另带可选的 `title`、`tier`（`T0`–`T4`）、`model`（具体模型名，或平台名 / 逗号列表；后者必须同时有 `tier`）、`effort`（`minimal/low/medium/high/xhigh/max/none`）、`est_min`、`pack_id`，以及 `render-prompt` 用的 `brief`（任务说明文件路径，相对计划文件）；计划对象顶层可带 `repo`、`base_sha`、`push`（`branch`/`direct`）。不带这些字段的旧计划照常可用，卡片格式不变。
