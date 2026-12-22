@@ -472,6 +472,7 @@ class FederatedLocksTest(unittest.TestCase):
         self.assertIn("carbon 最高 high", fl.effort_hint("gemini-4-carbon", "xhigh"))
         self.assertIn("不能设思考深度", fl.effort_hint("gemini-pro-orchestrator-argon", "high"))
         self.assertIn("选同名后缀的模型", fl.effort_hint("gemini-4-hydrogen", "xhigh"))
+        self.assertIn("选同名后缀的模型", fl.effort_hint("gemini-helium", "xhigh"))
 
     def test_render_prompt_flags_model_specific_brief(self):
         plan = self._prompt_plan("## 目标\n用 Claude 的 Agent 工具审查，思考深度设为 high，再运行 /hq --report 和 spawn_agent。\n")

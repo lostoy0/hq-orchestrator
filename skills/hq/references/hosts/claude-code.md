@@ -33,11 +33,36 @@
 | T3 | opus | medium |
 | T4 | opus | high（必要时 xhigh） |
 
+**拿不准时的上调路径**（`calibration.md` 规则 9，只上调一步时）：haiku/low → haiku/medium；sonnet/low → sonnet/medium；sonnet/medium → **opus/low**；opus/medium → opus/high。
+
+**先确认别名指向**：`opus` / `sonnet` 指向 5.6 要求 Claude Code ≥ 2.1.354（`claude --version`；A 通道看当前会话的版本，W 通道看 PATH 上的 `claude`，两者可能不同）。低于该版本，或设了 `ANTHROPIC_DEFAULT_OPUS_MODEL` / `ANTHROPIC_DEFAULT_SONNET_MODEL`、走 Bedrock 等第三方平台时，别名可能指向旧型号：上表照用，但 opus/low 一步改回 sonnet/high，并建议用户 `claude update`。
+
+**依据**（Artificial Analysis Intelligence Index v5.1，2026-12-21 查询；综合评测，不是本插件的任务，只用来比相对高低；Opus 的得分和 token 已对照 AA 原页，其余经第三方文章转引）：
+
+| 模型 / 深度 | 得分 | 每任务输出 token | 每任务花费 |
+|---|---|---|---|
+| sonnet 5.6 / low | 45.9 | 24.6k | $0.56 |
+| sonnet 5.6 / medium | 49.1 | 32.1k | $0.74 |
+| sonnet 5.6 / high | 54.2 | 56.7k | $1.42 |
+| sonnet 5.6 / xhigh | 57.4 | 100.2k | $2.83 |
+| opus 5.6 / low | 58.7 | 30.9k | $1.44 |
+| opus 5.6 / medium | 58.9 | 34.4k | $1.62 |
+| opus 5.6 / high | 61.2 | 44.8k | $2.20 |
+| opus 5.6 / xhigh | 62.0 | 68.2k | $3.48 |
+| opus 5.6 / max | 64.8 | 199.4k | $11.56 |
+
+- **不用 sonnet/high、sonnet/xhigh**：opus/low 花费不高于它们，token 更少、得分更高。
+- **T1、T2 留在 sonnet**：花费约为 opus/low 的四成到一半，需求明确、有命令能验证的任务够用。
+- **T3 用 opus/medium 而不是 low**：花费只多约 13%；官方建议从 medium 起步，T3 风险高，不值得省这一点。
+- **T4 的 xhigh 收益小**：比 high 多花约 58%，只高 0.8 分；先按规则 5 拆小或调研，仍不行再用。
+- **不换 Fable 5.2**：单价是 Opus 的 2 倍（$8/$40 对 $4/$20），同一评测约 62 分，和 opus/xhigh 相当。
+- Haiku 5.5 没有同口径的可靠逐档数据，T0 维持原映射。
+
 `max` 只在用户明确要求时使用。W 通道跑 `claude -p` 时用同样映射（sandbox 默认 workspace-write → `--permission-mode acceptEdits`；`danger-full-access` 必须另加 `--allow-dangerous`）；跑 `codex exec` 时见 `codex.md`，model 记为 `codex:<模型名>`。
 
 **本节映射的核实状态**（与 `calibration.md`“各宿主映射”的核实状态表同步改；不做每批探测）：
-- 核实日期：2026-11-25（本插件在 Claude Code 云端会话中的实际使用：haiku / sonnet / opus 别名和 effort 取值）
-- 待核实项：T3/T4 是否改用比 opus 更强的型号（可用性和成本收益未核实；裁决 7：本轮不换，换不换由主人定）；接 DeepSeek 后端时 `CLAUDE_CODE_EFFORT_LEVEL=max` 是否覆盖本表的思考深度（见 `deepseek.md`）
+- 核实日期：2026-11-25（本插件在 Claude Code 云端会话中的实际使用：haiku / sonnet / opus 别名和 effort 取值）；2026-12-21（CLI 2.1.355 实测：`opus` → `claude-opus-5-6`、`sonnet` → `claude-sonnet-5-6`、`haiku` → `claude-haiku-5-5`；2.1.339 不认识 `claude-opus-5-6`；最低版本 2.1.354 来自官方文档）
+- 待核实项：Opus 5.6 / Sonnet 5.6 还没用本插件的任务实跑；T3/T4 是否改用比 opus 更强的型号（裁决 7：不换，换不换由主人定；2026-12-21 的公开评测也不支持换）；接 DeepSeek 后端时 `CLAUDE_CODE_EFFORT_LEVEL=max` 是否覆盖本表的思考深度（见 `deepseek.md`）
 
 ## 4 安装与调用
 

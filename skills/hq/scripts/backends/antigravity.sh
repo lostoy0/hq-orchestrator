@@ -1,4 +1,4 @@
-# antigravity 后端：Antigravity CLI（agy）打印模式。已实机核实（agy 1.5.27，macOS，2026-12-09；思考深度部分 agy 1.5.30，2026-12-12）：
+# antigravity 后端：Antigravity CLI（agy）打印模式。已实机核实（agy 1.5.27，macOS，2026-12-09；思考深度部分 agy 1.5.30，2026-12-12；helium 为 agy 1.6.1，2026-12-21）：
 #   - 提示词必须是 -p 的值（-p 不读 stdin，后面紧跟别的参数会被当成提示词并报错），所以简报作为 -p 的值传入；
 #   - 必须传 --new-project，否则 agy 会加载 ~/.gemini/config/projects/default-cli-project.json 里的历史项目，
 #     忽略当前 worktree 并把文件改动落到无关仓库；退出或 stop 后由 be_cleanup 删除 --new-project 建出的临时项目 JSON；
@@ -10,7 +10,7 @@
 #   - `agy models` 列出的多数模型 ID 带思考深度后缀（如 gemini-4-hydrogen-high）；再传不同的 --effort 报
 #     "conflicts with --effort"（同名的可以），所以带后缀时一律不传；gemini-pro-orchestrator* 不支持 --effort（退出码 1）；
 #   - 不带后缀的模型名（如 gemini-4-hydrogen）可加 --effort，但只接受该模型族有的档位，其他的报
-#     "has no \"<档>\" effort"、退出码 1：hydrogen / neon 为 low–xhigh，carbon 和 claude-opus/sonnet 为 low–high，
+#     "has no \"<档>\" effort"、退出码 1：helium / hydrogen / neon 为 low–xhigh，carbon 和 claude-opus/sonnet 为 low–high，
 #     都没有 none 和 max（agy --help 列的 none|…|max 是总集合）。已知模型族按下面 agy_efforts 就近取档，未知的原样传；
 #   - --mode auto 对测试付费账号仍不可用（告警并退回默认模式），不使用；服务端容量不足时报 503、退出码 3，可稍后重试；
 #   - 被 stop 中断时 agy 输出 status="ERROR" 且 usage 全 0 的 result 事件，be_usage 忽略该 0 值，退回已完成的 step_update 或 null。
@@ -47,10 +47,10 @@ be_argv() {
   argv+=(-p "$(cat "$BRIEF")")
   STDIN_SRC=null
 }
-# 不带后缀的模型名能用哪些 --effort（agy 1.5.30 实测）；未知模型族输出空串，由 agy 自己校验。
+# 不带后缀的模型名能用哪些 --effort（agy 1.5.30 实测，helium 为 1.6.1）；未知模型族输出空串，由 agy 自己校验。
 agy_efforts() {
   case $1 in
-    gemini-4-hydrogen|gemini-4-neon) echo "low medium high xhigh";;
+    gemini-helium|gemini-4-hydrogen|gemini-4-neon) echo "low medium high xhigh";;
     gemini-4-carbon|claude-opus-*|claude-sonnet-*) echo "low medium high";;
     *) echo "";;
   esac

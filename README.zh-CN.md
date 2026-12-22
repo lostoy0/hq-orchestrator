@@ -550,24 +550,24 @@ assist:
 
 #### Antigravity（agy）
 
-已实机运行（agy 1.5.27；思考深度在 1.5.30 上复核）。前提：装好并登录 Antigravity CLI，`agy models` 能列出模型（`agy` 不在 PATH 时设 `HQ_AGY_BIN`；付费账号会列出 `gemini-4-hydrogen-*`、`gemini-4-carbon-*`、`gemini-4-neon-*`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*` 等多个模型族）。多数模型名自带思考深度后缀（`-low`、`-medium`、`-high`、`-xhigh`），这时不要再填 effort；也可以写不带后缀的名字（如 `gemini-4-hydrogen`）再填 effort。各模型族能用的思考深度（agy 1.5.30 实测）：hydrogen、neon 为 low–xhigh；carbon、claude-opus、claude-sonnet 为 low–high；`gemini-pro-orchestrator*` 不能设；都没有 `none` 和 `max`。填了模型族没有的档位时，后端就近取档并记进 notes，不会让任务失败。后端会自动传 `--new-project` 隔离当前 worktree 并在退出/stop 后清理临时项目 JSON。workspace-write 沙箱不联网，需要联网的任务不要交给它；服务端忙时会报 503，hq 会停用它、把剩下的任务交回主宿主。详见 `skills/hq/references/hosts/antigravity.md`。
+已实机运行（agy 1.5.27；思考深度在 1.5.30 上复核）。前提：装好并登录 Antigravity CLI，`agy models` 能列出模型（`agy` 不在 PATH 时设 `HQ_AGY_BIN`；付费账号会列出 `gemini-helium-*`、`gemini-4-hydrogen-*`、`gemini-4-carbon-*`、`gemini-4-neon-*`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*` 等多个模型族）。多数模型名自带思考深度后缀（`-low`、`-medium`、`-high`、`-xhigh`），这时不要再填 effort；也可以写不带后缀的名字（如 `gemini-helium`）再填 effort。各模型族能用的思考深度（agy 1.5.30 实测，helium 为 1.6.1）：helium、hydrogen、neon 为 low–xhigh；carbon、claude-opus、claude-sonnet 为 low–high；`gemini-pro-orchestrator*` 不能设；都没有 `none` 和 `max`。填了模型族没有的档位时，后端就近取档并记进 notes，不会让任务失败。后端会自动传 `--new-project` 隔离当前 worktree 并在退出/stop 后清理临时项目 JSON。workspace-write 沙箱不联网，需要联网的任务不要交给它；服务端忙时会报 503，hq 会停用它、把剩下的任务交回主宿主。详见 `skills/hq/references/hosts/antigravity.md`。
 
 ```
-/hq --assist antigravity --assist-models T0=gemini-4-hydrogen-low,T1=gemini-4-hydrogen-low,T2=gemini-4-hydrogen-medium --save
+/hq --assist antigravity --assist-models T0=gemini-helium-low,T1=gemini-helium-medium,T2=gemini-helium-high --save
 ```
 ```bash
-python3 "$S" set --scope user --use antigravity --profile antigravity --models T0=gemini-4-hydrogen-low,T1=gemini-4-hydrogen-low,T2=gemini-4-hydrogen-medium
+python3 "$S" set --scope user --use antigravity --profile antigravity --models T0=gemini-helium-low,T1=gemini-helium-medium,T2=gemini-helium-high
 ```
 ```yaml
 assist:
   use: [antigravity]
   profiles:
     antigravity:
-      models: {T0: gemini-4-hydrogen-low, T1: gemini-4-hydrogen-low, T2: gemini-4-hydrogen-medium}
+      models: {T0: gemini-helium-low, T1: gemini-helium-medium, T2: gemini-helium-high}
 ```
 不带后缀、用 effort 指定思考深度的写法（效果和上面相同，T3 再交出去时用 `xhigh`）：
 ```
-/hq --assist antigravity --assist-max T3 --assist-models T0=gemini-4-hydrogen,T1=gemini-4-hydrogen,T2=gemini-4-hydrogen,T3=gemini-4-hydrogen --assist-effort T0=low,T1=low,T2=medium,T3=xhigh --save
+/hq --assist antigravity --assist-max T3 --assist-models T0=gemini-helium,T1=gemini-helium,T2=gemini-helium,T3=gemini-helium --assist-effort T0=low,T1=medium,T2=high,T3=xhigh --save
 ```
 
 #### 组合使用
@@ -593,7 +593,7 @@ assist:
       models: {T0: gpt-6-luna, T1: gpt-6.2-sol, T2: gpt-6.2-sol}
       effort: {T0: low, T1: low, T2: medium}
     antigravity:
-      models: {T0: gemini-4-hydrogen-low, T1: gemini-4-hydrogen-low, T2: gemini-4-hydrogen-medium}
+      models: {T0: gemini-helium-low, T1: gemini-helium-medium, T2: gemini-helium-high}
     kimi:                 # 原生 Kimi Code CLI；经 claude CLI 时加 cli: claude 和 env_file
       models: {T0: kimi-code/kimi-for-coding-highspeed, T1: kimi-code/k3, T2: kimi-code/k3}
 ```
@@ -660,7 +660,7 @@ bash "$W" clean --id t2         # 合入后清理 worktree 和分支；之后可
 |---|---|---|
 | `--id <id>` | worker 编号；worktree 在 `.hq/worktrees/<id>`，分支 `hq/<id>` | `--id t2` |
 | `--cli <cli>` | 用哪个 CLI：`codex`、`claude`、`opencode`、`cursor`、`dsh`、`antigravity`、`kimi` | `--cli antigravity` |
-| `--model <模型>` | 模型名，按该 CLI 的写法 | `--model gpt-6.2-sol`<br>`--model gemini-4-hydrogen-high`<br>`--model sonnet` |
+| `--model <模型>` | 模型名，按该 CLI 的写法 | `--model gpt-6.2-sol`<br>`--model gemini-helium-high`<br>`--model sonnet` |
 | `--effort <深度>` | 思考深度；该 CLI 或模型不支持的会跳过或就近取档，并记进 `notes` | `--effort high` |
 | `--brief <文件>` | 任务说明文件（按 `brief-template.md` 写） | `--brief .hq/briefs/t2.md` |
 | `--base <分支或提交>` | 从哪里开 worktree，默认当前的 `HEAD` | `--base hq/integration` |
@@ -946,7 +946,7 @@ PLAYBOOK 的 `runs_persist`：
 - **要不要编排**：编排有固定开销，小任务不开子会话。
 - **并行以总用时为准**：优先缩短关键路径；小而相关的任务打包，大任务且文件不重叠才拆开。
 - **难度分档**：按 `calibration.md` 5 维打分得到抽象档位 T0–T4，再按宿主映射成具体模型（Claude Code 为 haiku/low 到 opus/high）；选档算上失败重来的成本，看不准先调研。
-- **拿不准就往上选**（`calibration.md` 规则 9）：Codex、dsh、DeepSeek 后端额度更便宜，上调一整档；Claude Code 默认只把思考深度上调一级，需求模糊或高风险时上调一整档（可在 PLAYBOOK 的 `cost_weight` 调整）。
+- **拿不准就往上选**（`calibration.md` 规则 9）：Codex、dsh、DeepSeek 后端额度更便宜，上调一整档；Claude Code 默认只把思考深度上调一级（T2 改用 opus/low），需求模糊或高风险时上调一整档（可在 PLAYBOOK 的 `cost_weight` 调整）。
 - **档位只看难度、与并发数无关**（规则 11）：你说“尽量多开”、任务多、资源或额度紧张、遇到限流时，只会少开或排队，不会为多开而降模型或思考深度；只有你明确说“为了多开可以用低一点的模型”才降，且数据、安全、最高档任务和所有审核默认不降。
 - **动态调档**：子会话遇到超范围衍生任务、难度超预期或反复失败时发检查点；卡住就升一档新开会话从分支接着做，不做降档交接。
 - **运行位置路由**：需要本地资源的任务一定在本地跑，能并行的长任务放到云端，小任务在进程内执行。
