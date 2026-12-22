@@ -25,6 +25,31 @@
 
 ---
 
+## v0.26.0（2026-12-22）
+
+### 选档优化：T3 不再默认加深、思考深度按模型查表，应用到 `/hq --pack` 等所有推荐模型的场景
+- **改动**（`skills/hq/calibration.md` 0.6.0、`skills/hq/SKILL.md`、`skills/hq/scripts/tier_effort.py`（新）、`federated-locks.py`、`assist-config.py`、`metrics.py`、`references/` 下的 `federated-sessions.md`、`review-protocol.md`、`metrics-schema.md`、`brief-template.md`、`playbook-template.md`、`modes/`、`stages/common.md`、`hosts/`（claude-code、codex、antigravity、opencode、generic）、`skills/hq-plan`、`skills/hq-retro`、`adapters/tiers.tsv`、`adapters/render.sh` 和生成的 Codex 模板、两份 README、`PROMPT.md`）：
+  - 规则 9：T3 不因拿不准上调到 T4，只有风险 2 或验证难度 2 时把深度加到 high；规则 5：T3 失败先调研或拆小，`xhigh` 只留给最后一次尝试；规则 4：T3 产出的独立审核至少 opus/low；新增规则 12：T0 的代码任务用 T1 映射（Claude Code 为 sonnet/low）。
+  - 新增 `tier_effort.py`：按“档位 + 模型 + 任务类型”给思考深度，并判断模型够不够这一档。派发、`--pack`、`--fed`、`--assist`、`--backlog`、审核、交接都查它。
+  - `/hq --pack`：计划里不写 `effort` 时由脚本按指定的模型补上（包头和开工报备一致）；模型弱于档位、或写的深度和建议不同时，包头自动标 `⚠`；计划 JSON 新增可选字段 `kind`、`risk`、`hard_verify`。
+  - Codex：T0 medium、T1 medium、T2 xhigh、T3 high（原为 low、low、medium、medium），`tiers.tsv` 为 Codex 单列一栏；`assist-config.py suggest` 和自动补全按模型给深度。
+  - Antigravity：T1、T2 的 helium 提到 high、xhigh，T3 首选 neon-xhigh，去掉 `claude-sonnet-5-5-medium`；写明 helium 按 API 计价不比 Claude 省钱。
+  - `metrics.py` 新增 3j“按任务类型 × 模型/思考深度”（JSON `by_kind_model`）。
+  - T2 上调仍用 opus/low，更正理由：代码任务比 sonnet/high 贵约 56%，但得分更高、更快、token 更少。
+  - 新增 `references/model-data.md`：插件支持的全部模型的逐档得分、花费、用时、来源、分档规则和没查到的项；`tier_effort.py` 由 10 个模型族补到 22 个，没有可比数据的 `fit` 输出 null。
+  - DeepSeek：T3、T4 由 `deepseek-v4-pro` 换成 `deepseek-flash`（1214 版的编程评测已明显超过 Pro、单价更低）；路径二、三的 T1、T2 深度改为 high（没有 medium）。dsh 的深度仍按用户 2026-12-04 的决定（含 T3、T4 的 `max`），只换模型。
+  - Kimi：T1、T2 由 K3（官方标为即将下线）换成 K3.1 Pro；写明 high 深度下代码分只有 39；`claude` 接法补官方的深度对应。
+  - Codex T0 的深度由 low 改为 medium（gpt-6-luna/low 综合分只有 9）。
+  - 新增维护命令 `/hq-update-models`（`.claude/skills/hq-update-models/`，只在本仓库可用、不随插件安装）：一条命令完成调研、更新对比表和支持的模型、调整推荐、测试并开 PR。
+  - 两份 README 新增“不同模型的效果差距”：写明效果首先取决于所用模型，插件不能抹平差距。
+  - 已保存的用户配置（`~/.hq/config.yaml`、PLAYBOOK）和已装的 `hq-t*` 模板不会自动改。
+- **原因/假设**：Artificial Analysis Coding Agent Index v2.1（2026-12-22）里，opus 5.6 从 medium 到 high 只多 1 分、花费多 26%，而旧规则下 T3 的打分组合约 87% 会落到 opus/high；同名思考深度在不同模型上水平差很多（low：opus 57 分，gpt-6.3-astra 34 分），`--pack --model <名>` 按抽象档位给深度会偏低或偏高；haiku 5.5 开到 max 代码分也只有 30。假设改后 T3 花费下降、一次通过率不降。评测不是本插件的任务，需运行数据验证。
+- **验收指标**：3j 里 `code · opus/medium` 的一次通过率不低于 `code · opus/high`、平均 cost_usd 更低；Codex T1–T3 的一次通过率不低于改动前；T3 返工率不上升（每组至少 5 个任务）。
+- **验收判定**：不适用：要按任务类型和模型分组对比改动前后，单个表达式写不出，由复盘人工判定。
+- **验证方式**：指标（脚本行为已由 `tests/test_tier_effort.py`、`tests/test_assist_config.py`、`tests/test_install.sh` 覆盖；新的 Codex、DeepSeek、Kimi 映射和 `/hq-update-models` 未在真实任务上实跑）
+- **状态**：待验证
+- **复盘报告**：无（人工改动，依据为用户 2026-12-22 提供的六款模型对比报告和同日补充的公开评测调研）
+
 ## v0.25.5（2026-12-22）
 
 ### 模型列表更新：Claude Opus 5.6 / Sonnet 5.6 与 Gemini Helium，按“够质量线、花费最低”重定选档

@@ -40,7 +40,7 @@ assist:                   # 辅助执行者（calibration.md 规则 10），默�
     codex:
       cli: codex          # W 通道用哪个 CLI：codex | claude | opencode | cursor | dsh | antigravity | kimi
       models: {T0: <模型>, T1: <模型>, T2: <模型>}
-      effort: {T0: <low>, T1: <low>, T2: <medium>}   # <…> = 沿用用户级，没有就按档位默认；要本项目单独设，写成不带尖括号的值
+      effort: {T0: <low>, T1: <medium>, T2: <xhigh>}   # <…> = 沿用用户级，没有就按档位和模型推荐（tier_effort.py）；要本项目单独设，写成不带尖括号的值
     kimi:
       cli: claude         # 经 claude CLI 接 Kimi 的 Anthropic 兼容接口，见 references/hosts/kimi.md
       env_file: ~/.hq/env/kimi.env   # 只写路径；文件里放 ANTHROPIC_BASE_URL、ANTHROPIC_AUTH_TOKEN，chmod 600
@@ -55,7 +55,7 @@ federated:                # 联邦多会话（F 通道，references/federated-se
   convergent_files: []    # 公共收敛文件/目录（任一时刻最多归属 1 个会话），如 ["package-lock.json", "go.work.sum", "openapi/", "migrations/"]
   host_concurrency: {}    # 可选覆写单容器并发，如 {light: 5, heavy: 4}
   pending_ttl_h: 24       # /hq --pack 预留包的有效期（小时），过期不再占用写界
-cost_weight:              # 按计费方的额度成本，影响 calibration.md 规则 9（拿不准时都上调一步：low 上调一整档，high 默认只上调思考深度一级）。默认如下
+cost_weight:              # 按计费方的额度成本，影响 calibration.md 规则 9（拿不准时都上调一步：low 上调一整档，high 默认只上调思考深度一级；T3 都不因拿不准上调）。默认如下
   claude-code: high
   codex: low
   dsh: low

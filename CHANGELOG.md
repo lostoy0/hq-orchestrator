@@ -25,7 +25,7 @@
 
 ---
 
-## 未发布
+## v0.26.0（2026-12-22）
 
 ### 选档优化：T3 不再默认加深、思考深度按模型查表，应用到 `/hq --pack` 等所有推荐模型的场景
 - **改动**（`skills/hq/calibration.md` 0.6.0、`skills/hq/SKILL.md`、`skills/hq/scripts/tier_effort.py`（新）、`federated-locks.py`、`assist-config.py`、`metrics.py`、`references/` 下的 `federated-sessions.md`、`review-protocol.md`、`metrics-schema.md`、`brief-template.md`、`playbook-template.md`、`modes/`、`stages/common.md`、`hosts/`（claude-code、codex、antigravity、opencode、generic）、`skills/hq-plan`、`skills/hq-retro`、`adapters/tiers.tsv`、`adapters/render.sh` 和生成的 Codex 模板、两份 README、`PROMPT.md`）：

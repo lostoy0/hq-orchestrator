@@ -32,27 +32,31 @@ DeepSeek 是模型，不是宿主。使用方式有三条路径：
 
 ### 路径二：Claude Code
 
-DeepSeek 只有 pro 和 flash 两档，五档合成两档，靠思考深度区分：
+五档都用 flash，靠思考深度区分。`deepseek-flash` 是官方现行名（`deepseek-v4-flash` 是旧名，暂时转到同一模型）；深度只有 low / high / max，没有 medium：
 
 | 档位 | 模型别名 | 服务端映射 | 思考深度 |
 |---|---|---|---|
 | T0 | haiku 或 sonnet | deepseek-flash | low |
-| T1 | haiku 或 sonnet | deepseek-flash | low |
-| T2 | haiku 或 sonnet | deepseek-flash | medium |
-| T3 | opus | deepseek-v4-pro | medium |
-| T4 | opus | deepseek-v4-pro | high |
+| T1 | haiku 或 sonnet | deepseek-flash | high |
+| T2 | haiku 或 sonnet | deepseek-flash | high（弱于 T2，标 ⚠） |
+| T3 | opus | deepseek-flash | high（弱于 T3，标 ⚠） |
+| T4 | opus | deepseek-flash | high（和 T3 相同，升档无效） |
 
-**重点：`CLAUDE_CODE_SUBAGENT_MODEL`。** 官方示例设置了它，它会统一指定所有子代理的模型，可能覆盖插件按档位选的模型，导致所有子代理都用 flash。使用 hq 时**建议不要设置**。如果为了省钱想统一用 flash，要知道 T3/T4 任务有质量风险，复盘时重点看这两档的一次通过率。
+**为什么不再用 pro**：DeepSeek-V4.1-Flash-1214（2026-12-14）在编程类评测上已明显超过 V4-Pro-0813，单价约为它的四分之一到三分之一。Artificial Analysis：Terminal-Bench 4.1 为 flash/high 52.5%、flash/max 53.0%，pro/high 6.1%、pro/max 14.1%；FrontierCode-AA 2.0 为 26.9%、28.4%，对 16.7%、17.1%。flash 的代码分（Coding Agent Index v2.1）high 47、max 49，每任务 $0.36、$0.43；pro 没有这项数据。pro 只在不用工具的知识问答上略好（官方对比，旧版 flash）。DeepSeek 出新的 pro 后重新评估。
 
-**opus 指向。** 官方示例中 `ANTHROPIC_DEFAULT_OPUS_MODEL=deepseek-flash[1m]`，opus 也指向 flash。要让 T3/T4 用上 pro，需把它设为 `deepseek-v4-pro`。官方文档确认直连 API 的模型名为 deepseek-v4-pro，且服务端把 claude-opus* 映射到 deepseek-v4-pro；但“该变量可以显式设为 deepseek-v4-pro”这一点官方示例没有直接写出，待核实。
+T2 以上要更高质量时，优先把任务留给 Claude、GPT 等更强的模型；`max` 只多约 2 分，只在用户明确要求时用。
+
+**重点：`CLAUDE_CODE_SUBAGENT_MODEL`。** 官方示例设置了它，它会统一指定所有子代理的模型，可能覆盖插件按档位选的模型。使用 hq 时**建议不要设置**。T2 以上在 flash 上有质量风险，复盘时重点看这几档的一次通过率。
+
+**opus 指向。** 服务端默认把 claude-opus* 映射到 deepseek-v4-pro，所以要按官方示例设 `ANTHROPIC_DEFAULT_OPUS_MODEL=deepseek-flash[1m]`，让 T3/T4 也用 flash。
 
 ### 路径三：Codex
 
-在 Codex 模型提供方配置里使用 deepseek-v4-flash / deepseek-v4-pro，按 codex.md 的方式映射档位（建议 T0–T2 → flash，T3–T4 → pro，思考深度同上）。Codex 模板文件名与 reasoning 字段以 codex.md 为准。
+在 Codex 模型提供方配置里使用 deepseek-flash，按 codex.md 的方式映射档位（五档都用 `deepseek-flash`，思考深度同上）。Codex 模板文件名与 reasoning 字段以 codex.md 为准。
 
 **本节映射的核实状态**（与 `calibration.md`“各宿主映射”的核实状态表同步改；不做每批探测）：
-- 核实日期：2026-11-25（官方 Anthropic API 指南、Claude Code 接入指南，经搜索摘要核实，未抓取全文）
-- 待核实项：`ANTHROPIC_DEFAULT_OPUS_MODEL` 显式设为 `deepseek-v4-pro` 是否被官方认可；`CLAUDE_CODE_EFFORT_LEVEL` 与按档位思考深度的关系；思考深度在 DeepSeek 上的实际效果
+- 核实日期：2026-11-25（官方 Anthropic API 指南、Claude Code 接入指南，经搜索摘要核实，未抓取全文）；2026-12-22（模型名、深度级别、价格，只读官方更新日志和价格页）
+- 待核实项：`CLAUDE_CODE_EFFORT_LEVEL` 与按档位思考深度的关系；思考深度在 DeepSeek 上的实际效果
 
 ## 4. 安装与调用
 
@@ -63,7 +67,7 @@ DeepSeek 只有 pro 和 flash 两档，五档合成两档，靠思考深度区�
 ```bash
 export ANTHROPIC_BASE_URL="https://api.deepseek.com/anthropic"
 export ANTHROPIC_AUTH_TOKEN="<YOUR_DEEPSEEK_API_KEY>"   # 占位符，替换为自己的 key，不要提交到仓库
-export ANTHROPIC_DEFAULT_OPUS_MODEL="deepseek-v4-pro"   # 官方示例为 deepseek-flash[1m]；改 pro 见上文，待核实
+export ANTHROPIC_DEFAULT_OPUS_MODEL="deepseek-flash[1m]"   # 官方示例的写法；不设时 claude-opus* 会被映射到更弱更贵的 pro
 export ANTHROPIC_DEFAULT_SONNET_MODEL="deepseek-flash"
 export ANTHROPIC_DEFAULT_HAIKU_MODEL="deepseek-flash"
 export CLAUDE_CODE_EFFORT_LEVEL="max"                   # 官方建议；可能覆盖 hq 按档位设的 effort（待实测），见下文
@@ -77,9 +81,9 @@ export CLAUDE_CODE_EFFORT_LEVEL="max"                   # 官方建议；可能�
 ### 路径三配置示例（`~/.codex/config.toml`，依官方“Integrate with Codex”摘要，字段细节待核实）
 
 ```toml
-model = "deepseek-v4-pro"           # 官方示例默认 deepseek-flash，按需改
+model = "deepseek-flash"            # 官方示例默认值；不用 pro 的原因见第 3 节
 model_provider = "deepseek"
-model_catalog_json = "~/.codex/models.json"   # 需先按官方页创建模型目录，内含 deepseek-v4-pro 条目
+model_catalog_json = "~/.codex/models.json"   # 需先按官方页创建模型目录，内含 deepseek-flash 条目
 
 [model_providers.deepseek]
 name = "DeepSeek"
@@ -98,7 +102,7 @@ experimental_bearer_token = "<YOUR_DEEPSEEK_API_KEY>"   # 官方示例明文写�
 - cost_usd 在 DeepSeek 后端下可能不准（Claude Code 按 Claude 价格计算）：以 DeepSeek 控制台账单为准，`flags` 记 `billing:deepseek`。
 - B 通道不可用或不走 DeepSeek：用 Claude 模型和 Claude 套餐额度，混用时账单要分开记。
 - flash 对 T3/T4 的质量风险：复盘看这两档的一次通过率。
-- 待核实：Claude Code 与 Codex 的适用版本；opus 变量设为 deepseek-v4-pro 是否被官方认可；DeepSeek 并发/速率限制；`CLAUDE_CODE_EFFORT_LEVEL` 与 hq 按档位 effort 的关系；Codex 配置字段是否随版本变化；官方示例里 `deepseek-flash` 与 `deepseek-v4-flash` 两个名字是否等价。
+- 待核实：Claude Code 与 Codex 的适用版本；DeepSeek 并发/速率限制；`CLAUDE_CODE_EFFORT_LEVEL` 与 hq 按档位 effort 的关系；Codex 配置字段是否随版本变化；官方示例里 `deepseek-flash` 与 `deepseek-v4-flash` 两个名字是否等价。
 
 ## 6. 能力缺口补救
 

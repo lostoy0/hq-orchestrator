@@ -40,6 +40,7 @@
 | T4 | hq-t4 | 最强模型 | high |
 
 - 模型写在 agent 文件的 `model: provider/model#variant` 里，由 `install.sh --host opencode --with-agents --model-map 'T0=…,T1=…,…'` 生成（见 `adapters/opencode/README.md`）。**variant 名来自模型目录，不是每个模型都有 `low`/`medium`/`high`**，写了不存在的 variant 会报模型解析错误；可在 `--model-map` 里显式写 `#<variant>` 覆盖。用 `opencode models` 查看可用模型。
+- 表里的深度是没有具体模型数据时的默认；GPT、Gemini 系低深度掉分多，写 `#<variant>` 前用 `tier_effort.py --tier <档位> --model <模型>` 查（如 `gpt-6.3-astra` 的 T1 为 medium、T3 为 high）。
 - 没设 model 的 `hq-t*` 继承父会话模型，这时五档只是说明不同，台账和 `flags` 记 `tier:not-applied`。
 - **成本系数**（`calibration.md` 规则 9）：按 hq-t* 实际用的 provider 判断计费方。Anthropic 模型按 `high`；OpenAI、DeepSeek 等按 `low`。混用时在 PLAYBOOK 写 `cost_weight`。
 - task 记录：`host` 记 `opencode`，`channel` 记 `A`，`model` 记 agent 文件里的 `provider/model#variant`（没设时记 `inherit:<父会话模型>`）。
