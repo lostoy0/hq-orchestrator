@@ -25,6 +25,21 @@
 
 ---
 
+## v0.25.5（2026-12-22）
+
+### 模型列表更新：Claude Opus 5.6 / Sonnet 5.6 与 Gemini Helium，按“够质量线、花费最低”重定选档
+- **改动**（`skills/hq/calibration.md`、`skills/hq/SKILL.md`、`skills/hq/references/hosts/claude-code.md`、`skills/hq/references/hosts/antigravity.md`、`skills/hq/references/federated-sessions.md`、`skills/hq/scripts/backends/antigravity.sh`、两份 README、`tests/test_cli_worker.sh`、`tests/test_federated_locks.py`）：
+  - Claude Code：T0–T4 映射不变（`opus` / `sonnet` 别名随版本指向 5.6）；规则 9 的 T2 上调一步由 sonnet/high 改为 opus/low，只在 `opus` 指向 Opus 5.6 时用；写明最低版本 2.1.354、别名指向的判断方法和逐档数据；T3/T4 不换 Fable（与裁决 7 一致）。
+  - Antigravity（W 通道）：默认模型由 `gemini-4-hydrogen` 换成 `gemini-helium`，T0–T3 为 low / medium / high / xhigh，T4 用 `gemini-4-neon-xhigh`（没有时用 `gemini-helium-xhigh`）；不再推荐 carbon 和 Claude Opus 5.5。A 通道默认 `inherit` 不变。
+  - `antigravity.sh`：`gemini-helium` 登记为 low–xhigh，`max` 就近取 `xhigh`（原样传会退出码 1、worker 失败）。
+  - 已保存的用户配置（`~/.hq/config.yaml`、PLAYBOOK）不会自动改。
+- **原因/假设**：公开评测（Artificial Analysis v5.1）里 opus 5.6/low 与 sonnet 5.6/high 花费相当（$1.44 对 $1.42），得分更高（58.7 对 54.2），输出 token 更少（30.9k 对 56.7k）；helium/high 达到 hydrogen/xhigh 的得分，输出 token 少约 43%。假设换用后同档一次通过率不降、token 下降。评测不是本插件的任务，需运行数据验证。
+- **验收指标**：上线后 T2 上调（`bias:+1(effort)`、模型 opus）的一次通过率不低于此前 sonnet/high，`cost_usd` 不升高；antigravity 辅助 T0–T2 的一次通过率不低于换型号前（每组至少 5 个任务）。
+- **验收判定**：不适用：要按模型分组对比改动前后，单个表达式写不出，由复盘人工判定。
+- **验证方式**：指标（思考深度就近取档已由 `tests/test_cli_worker.sh` 覆盖；`gemini-helium` 接受 low–xhigh、拒绝 none/max 已在 agy 1.6.1 实测）
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ## v0.25.4（2026-12-21）
 
 来源：x-miniapp 复盘 `.hq/retro/2026-12-21.md`（10 runs / 36 tasks，antigravity 形态 A，2026-12-20 ~ 2026-12-21）与 x-argus 复盘 `.hq/retro/2026-12-21.md`（10 runs / 85 tasks，2026-12-13 ~ 2026-12-21）。

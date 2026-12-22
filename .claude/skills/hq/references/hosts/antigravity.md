@@ -84,24 +84,42 @@ nproc; free -g 2>/dev/null || true
 
 ### 3.2 显式映射表（用户明确要求分档或走本地 W 通道时）
 
-A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应的底层模型为：`flash_lite` → `gemini-3.5-flash-lite`、`flash` → `gemini-4-hydrogen-tiered-high`、`pro` → `gemini-4-hydrogen-tiered-xhigh`（不能逐任务指定思考深度）。
+A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应的底层模型为：`flash_lite` → `gemini-3.5-flash-lite`、`flash` → `gemini-4-hydrogen-tiered-high`、`pro` → `gemini-4-hydrogen-tiered-xhigh`（不能逐任务指定思考深度）。Gemini Helium 2026-12-18 上线后这几个枚举是否改指 Helium 未复核。
 
 | 档位 | A：`invoke_subagent` 的 `Model`（**默认 `"inherit"`；仅用户显式要求分档时用下值**） | 本地形态需要精确深度或换模型族时走 W（`--cli antigravity --model`） |
 |---|---|---|
-| T0 | `flash_lite` | `gemini-4-hydrogen-low`（或 `gemini-4-carbon-low`） |
-| T1 | `flash` | `gemini-4-hydrogen-low`（或 `gemini-4-carbon-medium`） |
-| T2 | `flash` | `gemini-4-hydrogen-medium`（或 `gemini-4-neon-medium` / `claude-sonnet-5-5-medium`） |
-| T3 | `pro` | `gemini-4-hydrogen-high`（或付费账号的 `gemini-4-neon-high` / `claude-opus-5-5-medium`） |
-| T4 | `pro` | `gemini-4-hydrogen-xhigh`（或付费账号的 `gemini-4-neon-xhigh` / `claude-opus-5-5-high`） |
+| T0 | `flash_lite` | `gemini-helium-low` |
+| T1 | `flash` | `gemini-helium-medium` |
+| T2 | `flash` | `gemini-helium-high`（或 `claude-sonnet-5-5-medium`） |
+| T3 | `pro` | `gemini-helium-xhigh`（或付费账号的 `gemini-4-neon-high`） |
+| T4 | `pro` | 付费账号 `gemini-4-neon-xhigh`；没有 neon 时 `gemini-helium-xhigh`（与 T3 相同，升档无效） |
 
-- 显式分档模式下 A 通道 T3 与 T4 都是 `pro`（升档无效）：形态 B（本地）需要更强且无需联网时可改走 W 通道的 `gemini-4-hydrogen-xhigh` / 付费强模型；形态 A（云端无 W）按 `calibration.md` 规则 5 的“升档无效”处理，由主会话接手或拆小。
-- 本地 W 列的模型名以本机 `agy models` 为准（基础账号可能只列 `gemini-4-hydrogen-*` 四档，付费账号可列出 20 个左右模型，涵盖 `gemini-4-neon-*`、`gemini-4-carbon-*`、`gemini-4-hydrogen-*`、`gemini-pro-orchestrator`（Carbon）/`-neon`/`-argon`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*`）。各模型族的思考深度见 7.2 的表。
-- `gemini-pro-orchestrator*` 不支持 `--effort`（后端自动跳过并记入 notes）；若本机启用了含 Perl 负向前瞻正则（如 `(?!`）的第三方 MCP 工具（实测如某些 Cloudflare MCP 工具），`gemini-4-neon-*` 构筑工具箱时可能报 Go 正则校验失败（退出码 3），此时改用 `hydrogen`/`carbon`/`claude-*`。
+**W 列依据**（Artificial Analysis Intelligence Index v5.1，2026-12-19 数据，经第三方文章转引；综合评测，只用来比相对高低）：
+
+| 模型 / 深度 | 得分 | 每任务输出 token | 每任务花费 |
+|---|---|---|---|
+| helium / low | 25.1 | 13.9k | $0.21 |
+| helium / medium | 39.9 | 44.3k | $0.91 |
+| helium / high | 49.8 | 97.0k | $2.28 |
+| helium / xhigh | 54.8 | 165.8k | $3.80 |
+| hydrogen / low、medium、high、xhigh | 22.0、36.0、46.8、49.9 | 16.0k、44.6k、96.3k、168.8k | $0.41、$0.90、$2.17、$3.61 |
+| carbon / high | 55.1 | 133.7k | $8.80 |
+| neon / xhigh | 59.1 | 157.9k | $7.52 |
+
+- **用 helium 换掉 hydrogen**：单价相同，同一深度得分都更高；helium/high 就达到 hydrogen/xhigh 的得分，输出 token 少约 43%。
+- **思考深度比抽象档位表高**：helium/low 得分明显掉档，且幻觉率约 30%（xhigh 约 18%），只给 T0；helium/high 才和 T2 的参照（Claude Code 的 sonnet/medium，49.1 分）持平，所以 T1、T2 用 medium、high。
+- **carbon 不再推荐**：得分和 helium/xhigh 相当，花费是 2 倍多。
+- **helium 的短板**：xhigh 的幻觉率约 18%，高于 hydrogen 的 8%；Vals 的 Terminal-Bench 4.1 上 helium/high 为 47.0%，低于 hydrogen 的 53.5%。审核时重点核对它声称的事实和命令输出；终端操作很重的任务失败时可换 `gemini-4-hydrogen-xhigh` 试一次。
+- agy 1.6.1 里的 Claude 只有 5.5，没有 5.6；要用 Opus 5.6 走 Claude Code。
+
+- 显式分档模式下 A 通道 T3 与 T4 都是 `pro`（升档无效）：形态 B（本地）需要更强且无需联网时可改走 W 通道的 `gemini-4-neon-xhigh`（付费账号）或 `gemini-helium-xhigh`；形态 A（云端无 W）按 `calibration.md` 规则 5 的“升档无效”处理，由主会话接手或拆小。
+- 本地 W 列的模型名以本机 `agy models` 为准（基础账号可能只列 `gemini-4-hydrogen-*` 四档，付费账号可列出 20 个左右模型，涵盖 `gemini-helium-*`、`gemini-4-neon-*`、`gemini-4-carbon-*`、`gemini-4-hydrogen-*`、`gemini-pro-orchestrator`（Carbon）/`-neon`/`-argon`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*`）。各模型族的思考深度见 7.2 的表。
+- `gemini-pro-orchestrator*` 不支持 `--effort`（后端自动跳过并记入 notes）；若本机启用了含 Perl 负向前瞻正则（如 `(?!`）的第三方 MCP 工具（实测如某些 Cloudflare MCP 工具），`gemini-4-neon-*` 构筑工具箱时可能报 Go 正则校验失败（退出码 3），此时改用 `helium`/`carbon`/`claude-*`。Helium 的模型 ID 是 `gemini-helium-*`，**不带 `4`**；`agy models` 没列出它时（旧版 agy 或账号未开放）先升级 agy，仍没有就用同名深度的 `gemini-4-hydrogen-*`。
 - `max` 只在用户明确要求时使用（`SKILL.md` 铁律第 7 条）。
 
 **本节映射的核实状态**（与 `calibration.md`“各宿主映射”的核实状态表同步改；不做每批探测）：
-- 核实日期：2026-12-09（A 通道枚举值对应的底层模型，桌面端 `transcript.jsonl` 实测）；2026-12-12（W 列各模型族的思考深度，agy 1.5.30）
-- 待核实项：基础账号在 `agy models` 里能列出哪些模型（W 列以本机为准）
+- 核实日期：2026-12-09（A 通道枚举值对应的底层模型，桌面端 `transcript.jsonl` 实测）；2026-12-12（W 列各模型族的思考深度，agy 1.5.30）；2026-12-21（`gemini-helium` 的思考深度，agy 1.6.1）
+- 待核实项：基础账号在 `agy models` 里能列出哪些模型（W 列以本机为准）；A 通道 `flash` / `pro` 在 Helium 上线后是否换了底层模型；Helium 各档还没用本插件的任务实跑
 
 ---
 
@@ -166,29 +184,29 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 
 ### 7.2 档位映射（W 通道：辅助执行者，或本地宿主需要精确思考深度时）
 
-模型名以本机 `agy models` 的输出为准（随账号和版本变化），写进 PLAYBOOK `assist.profiles.antigravity.models`。基础账号可能只列 `gemini-4-hydrogen-{low,medium,high,xhigh}`；付费账号可列出多个模型族（如 `gemini-4-hydrogen-*`、`gemini-4-carbon-*`、`gemini-4-neon-*`、`gemini-pro-orchestrator*`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*`），可按需要组合到各档。以下为基础默认示例：
+模型名以本机 `agy models` 的输出为准（随账号和版本变化），写进 PLAYBOOK `assist.profiles.antigravity.models`。基础账号可能只列 `gemini-4-hydrogen-{low,medium,high,xhigh}`；付费账号可列出多个模型族（如 `gemini-helium-*`、`gemini-4-hydrogen-*`、`gemini-4-carbon-*`、`gemini-4-neon-*`、`gemini-pro-orchestrator*`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*`），可按需要组合到各档。以下为默认示例，依据见 3.2 节：
 
 | 档位 | 模型（默认示例 / 付费可选） | 思考深度 |
 |---|---|---|
-| T0 | `gemini-4-hydrogen-low`（或 `gemini-4-carbon-low`） | 已含在模型名里 |
-| T1 | `gemini-4-hydrogen-low`（或 `gemini-4-carbon-medium`） | 同上 |
-| T2 | `gemini-4-hydrogen-medium`（或 `gemini-4-neon-medium` / `claude-sonnet-5-5-medium`） | 同上 |
-| T3（需授权） | `gemini-4-hydrogen-high`（或 `gemini-4-neon-high` / `claude-opus-5-5-medium`） | 同上 |
-| T4（需授权） | `gemini-4-hydrogen-xhigh`（或 `gemini-4-neon-xhigh` / `claude-opus-5-5-high`） | 同上 |
+| T0 | `gemini-helium-low` | 已含在模型名里 |
+| T1 | `gemini-helium-medium` | 同上 |
+| T2 | `gemini-helium-high`（或 `claude-sonnet-5-5-medium`） | 同上 |
+| T3（需授权） | `gemini-helium-xhigh`（或 `gemini-4-neon-high`） | 同上 |
+| T4（需授权） | `gemini-4-neon-xhigh`（没有 neon 时 `gemini-helium-xhigh`） | 同上 |
 
-- **各模型族的思考深度**（已实机核实，agy 1.5.30，2026-12-12，`agy models` 加逐个 `--effort` 实测）：
+- **各模型族的思考深度**（已实机核实，`agy models` 加逐个 `--effort` 实测：helium 为 agy 1.6.1，2026-12-21；其余为 agy 1.5.30，2026-12-12）：
 
   | 模型族 | 思考深度 |
   |---|---|
-  | `gemini-4-hydrogen`、`gemini-4-neon` | low / medium / high / xhigh |
+  | `gemini-helium`、`gemini-4-hydrogen`、`gemini-4-neon` | low / medium / high / xhigh |
   | `gemini-4-carbon`、`claude-opus-5-5`、`claude-sonnet-5-5` | low / medium / high（**没有 xhigh**） |
   | `gemini-pro-orchestrator`、`-neon`、`-argon` | 不能设置 |
 
   所有模型族都**没有 `none` 和 `max`**；`agy --help` 列的 `none|low|medium|high|xhigh|max` 是所有模型的总集合，不代表每个模型都支持。
-- 思考深度有两种写法，二选一：模型名带后缀（如上表，`effort` 不填），或模型名不带后缀（如 `gemini-4-hydrogen`）、在 `effort` 里填该模型族有的档位。后端的处理：
+- 思考深度有两种写法，二选一：模型名带后缀（如上表，`effort` 不填），或模型名不带后缀（如 `gemini-helium`）、在 `effort` 里填该模型族有的档位。后端的处理：
   - 带后缀时不传 `--effort`（同名档位 agy 接受，不同的报 `conflicts with --effort`），和后缀不同时记入 notes；
   - `gemini-pro-orchestrator*` 不传 `--effort`，记入 notes；
-  - 上表里的已知模型族，只传它有的档位：想要的没有时，取不高于它的最高一档（`max` 在 hydrogen 上用 `xhigh`，`xhigh` 在 carbon/Claude 上用 `high`），都更高时取最低一档（`none` 用 `low`），记入 notes。原样传过去 agy 会报 `has no "<档>" effort`、退出码 1，worker 直接失败；
+  - 上表里的已知模型族，只传它有的档位：想要的没有时，取不高于它的最高一档（`max` 在 helium、hydrogen 上用 `xhigh`，`xhigh` 在 carbon/Claude 上用 `high`），都更高时取最低一档（`none` 用 `low`），记入 notes。原样传过去 agy 会报 `has no "<档>" effort`、退出码 1，worker 直接失败；
   - 不认识的模型族原样传，由 agy 校验。
 - 列表里只有一个模型族时，T3、T4 和 T2 的差别只有思考深度；按 `calibration.md` 规则 5，升档无效时不在这里重试，由主宿主接手。
 
@@ -198,11 +216,11 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 2. 在主宿主会话里一条命令配好（`--save` 对所有项目生效，换成 `--save-project` 只对当前项目生效）：
 
 ```
-/hq --assist antigravity --assist-models T0=gemini-4-hydrogen-low,T1=gemini-4-hydrogen-low,T2=gemini-4-hydrogen-medium --save
+/hq --assist antigravity --assist-models T0=gemini-helium-low,T1=gemini-helium-medium,T2=gemini-helium-high --save
 /hq --assist codex,antigravity --save        # 想让 codex 优先、antigravity 兜底时再执行这一条
 ```
 
-终端里等价的命令是 `python3 <hq 技能目录>/scripts/assist-config.py set --scope user --use antigravity --profile antigravity --cli antigravity --models T0=gemini-4-hydrogen-low,T1=gemini-4-hydrogen-low,T2=gemini-4-hydrogen-medium`。保存后用 `/hq --assist-show` 确认。写进文件的内容等同于：
+终端里等价的命令是 `python3 <hq 技能目录>/scripts/assist-config.py set --scope user --use antigravity --profile antigravity --cli antigravity --models T0=gemini-helium-low,T1=gemini-helium-medium,T2=gemini-helium-high`。保存后用 `/hq --assist-show` 确认。写进文件的内容等同于：
 
 ```yaml
 assist:
@@ -211,7 +229,7 @@ assist:
   profiles:
     antigravity:
       cli: antigravity
-      models: {T0: gemini-4-hydrogen-low, T1: gemini-4-hydrogen-low, T2: gemini-4-hydrogen-medium}
+      models: {T0: gemini-helium-low, T1: gemini-helium-medium, T2: gemini-helium-high}
 ```
 
 - 不需要 `env_file`：agy 用本机已登录的 Google 账号。

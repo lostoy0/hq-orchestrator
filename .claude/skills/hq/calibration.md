@@ -1,6 +1,6 @@
 # HQ 选档校准表
 
-版本: 0.5.7 | 最后校准: 2026-12-14（规则 5“发散型返工”为 2026-12-14 x-argus 复盘；初始值，来自 v0.1 经验默认值，尚未经复盘数据调整；规则 9、10 为 2026-11-25 用户偏好；规则 9 同日扩展到所有宿主；规则 11 为 2026-11-25 用户偏好；规则 10 的 T3 选项为 2026-12-07 用户偏好，同日扩展到 T4）
+版本: 0.5.8 | 最后校准: 2026-12-21（规则 9 的 Claude Code 上调路径按 Opus 5.6 / Sonnet 5.6 公开评测调整，尚无本插件运行数据；规则 5“发散型返工”为 2026-12-14 x-argus 复盘；初始值，来自 v0.1 经验默认值，尚未经复盘数据调整；规则 9、10 为 2026-11-25 用户偏好；规则 9 同日扩展到所有宿主；规则 11 为 2026-11-25 用户偏好；规则 10 的 T3 选项为 2026-12-07 用户偏好，同日扩展到 T4）
 
 `SKILL.md` 第 3 步按本文件选档。复盘（`/hq-retro`）只改这个文件：调整分数线、抽象档位的定义、各宿主映射、修正规则，并更新上面的版本号、校准日期和下方的变更记录。
 
@@ -44,11 +44,11 @@
 
 | 宿主 | 核实日期 | 待核实项 |
 |---|---|---|
-| Claude Code | 2026-11-25 | T3/T4 是否改用比 opus 更强的型号（可用性和成本收益未核实；裁决 7：本轮不换，换不换由主人定）；接 DeepSeek 后端时 `CLAUDE_CODE_EFFORT_LEVEL=max` 是否覆盖本表的思考深度（见 `deepseek.md`） |
+| Claude Code | 2026-11-25（别名和 effort 取值）；2026-12-21（CLI 2.1.355 实测：`opus`/`sonnet` 指向 5.6、`haiku` 指向 5.5；官方文档要求 ≥ 2.1.354） | Opus 5.6 / Sonnet 5.6 还没用本插件的任务实跑；T3/T4 是否改用比 opus 更强的型号（裁决 7：不换，换不换由主人定；2026-12-21 的公开评测也不支持换）；接 DeepSeek 后端时 `CLAUDE_CODE_EFFORT_LEVEL=max` 是否覆盖本表的思考深度（见 `deepseek.md`） |
 | Codex | 2026-12-12 | 各档具体型号不在本表固定，以本机模型目录（`assist-config.py models`）为准，首次运行写进 PLAYBOOK |
 | DeepSeek Harness（dsh） | 2026-12-04 | flash / pro 对应的 provider/model 名只是示意，以 `list_subagent_models` 返回为准 |
 | OpenCode | 2026-11-25 | 常用模型目录里实际有哪些 variant（第 5 节第 5 项）；按档位的 `hq-t*` 子代理还没实机派发过 |
-| Antigravity | 2026-12-09；2026-12-12 | 基础账号在 `agy models` 里能列出哪些模型（W 列以本机为准） |
+| Antigravity | 2026-12-09；2026-12-12；2026-12-21（`gemini-helium` 的思考深度，agy 1.6.1） | 基础账号在 `agy models` 里能列出哪些模型（W 列以本机为准）；A 通道 `flash` / `pro` 在 Helium 上线后是否换了底层模型；Helium 各档还没用本插件的任务实跑 |
 | DeepSeek 后端 | 2026-11-25 | `ANTHROPIC_DEFAULT_OPUS_MODEL` 显式设为 `deepseek-v4-pro` 是否被官方认可；`CLAUDE_CODE_EFFORT_LEVEL` 与按档位思考深度的关系；思考深度在 DeepSeek 上的实际效果 |
 | Kimi（辅助执行者） | 2026-12-08 | 路径一表里的 Kimi 模型还没用有 Kimi Code 订阅的账号实跑；路径二的模型名和是否支持 `--effort` |
 | 其他 / 降级模式 | 2026-11-25 | Cursor 命令行 `agent -p` 的 `--model` 参数（团队管理员可禁用 headless） |
@@ -80,7 +80,7 @@
    - **成本系数**（默认值；项目 PLAYBOOK 的 `cost_weight` 可以覆盖）：Claude Code 为 `high`；Codex、dsh、Antigravity、DeepSeek 后端（经 Claude Code 或 Codex 接入、按 DeepSeek 计费）为 `low`。按**实际计费方**判断：即使宿主接的是 DeepSeek，派到 claude.ai 云端子会话（B 通道）的任务仍按 Claude 额度计，算 `high`。
    - **上调多少**：
      - `low`：**上调一整档**（T0→T1 … T3→T4，模型和思考深度都按新档位）。
-     - `high`：**默认只把思考深度上调一级、模型不变**（如 haiku/low→haiku/medium、sonnet/low→sonnet/medium、sonnet/medium→sonnet/high、opus/medium→opus/high）；模糊度 ≥1 或风险 2 时，按规则 1 本就该“直接用够强的档位”，此时**上调一整档**（连模型一起）。
+     - `high`：**默认只把思考深度上调一级、模型不变**（如 haiku/low→haiku/medium、sonnet/low→sonnet/medium、opus/medium→opus/high）；**例外：T2 上调一步用 opus/low，不用 sonnet/high**（花费相当、输出 token 更少、得分更高；只在 `opus` 指向 Opus 5.6 时成立，否则仍用 sonnet/high，判断方法和数据见 `references/hosts/claude-code.md` 第 3 节），档位仍记 T2，标记仍写 `bias:+1(effort)`；模糊度 ≥1 或风险 2 时，按规则 1 本就该“直接用够强的档位”，此时**上调一整档**（连模型一起）。
    - **上限**：最多上调一步；不因此动用“必要时更高一级”（如 `xhigh`）或 `max` 思考深度；已在 T4 的不再上调。
    - **不上调的情况**：只有一种——任务在关键路径上、而且高档明显更慢（例如用户在等一个小改动），且风险 ≤1。
    - **遇到限流（429）不撤销上调**：先降并发、排队等槽位（规则 11），在 task 的 `flags` 记 `rate_limited`；不为躲限流把任务换到低档。
@@ -121,6 +121,7 @@
    - **记录**：因资源或额度没开到用户希望的并发时，run 的 `throttle_events` 照常计数。复盘对比 `downgrade:user_allowed` 与同档未降的一次通过率和返工率；降档组一次通过率低 15 个百分点以上（每组至少 5 个任务）时，在汇报里提醒用户这种授权的代价。
 
 ## 变更记录
+- 0.5.8（2026-12-21）：规则 9 的 Claude Code 上调路径 T2 由 sonnet/high 改为 opus/low（限 Opus 5.6）；T0–T4 映射不变。Antigravity 默认模型由 `gemini-4-hydrogen` 换成 `gemini-helium`，T1–T4 的思考深度上调（见 `references/hosts/antigravity.md` 第 3.2 节）。依据为公开评测，待复盘验证。
 - 未发布（2026-12-15，第 3 波 E5，档位数值不变，版本号未改）：“各宿主映射”加核实状态表，核实日期和待核实项分列，与各宿主文档第 3 节末尾一致；Claude Code 的 T3/T4 按裁决 7 不换，只把“是否改用更强型号”列为待核实项。
 - 未发布（2026-12-15，第 1 波 S5，文字一致性，档位数值不变，版本号未改）：dsh 映射行改为指向 `references/hosts/dsh.md` 第 3 节（原行与宿主文档不一致且含 dsh 不支持的 `medium`）；规则 3 写明阶段技能里 T3 侦察的例外；规则 10 写明辅助可在评审里提供额外意见、不算独立通过、最终裁决归主宿主（定稿裁决 3）。
 - 0.5.7（2026-12-14，插件 0.24.6）：规则 5 新增“发散型返工”：连续 2 轮冷审 FAIL 且新问题同类或落在上一轮新增规则边界上时，不升档、不在原会话续修，换新会话做根因设计复审，用户签字后再实现，修复轮只跑受影响面的校验；同模块连续 2 包只剩 Low 不再开新包。档位数值不变；依据 x-argus 返工审计，待复盘验证。

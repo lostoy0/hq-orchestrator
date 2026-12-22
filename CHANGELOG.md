@@ -25,7 +25,7 @@
 
 ---
 
-## 未发布
+## v0.25.5（2026-12-22）
 
 ### 模型列表更新：Claude Opus 5.6 / Sonnet 5.6 与 Gemini Helium，按“够质量线、花费最低”重定选档
 - **改动**（`skills/hq/calibration.md`、`skills/hq/SKILL.md`、`skills/hq/references/hosts/claude-code.md`、`skills/hq/references/hosts/antigravity.md`、`skills/hq/references/federated-sessions.md`、`skills/hq/scripts/backends/antigravity.sh`、两份 README、`tests/test_cli_worker.sh`、`tests/test_federated_locks.py`）：
