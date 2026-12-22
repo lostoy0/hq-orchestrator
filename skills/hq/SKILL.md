@@ -101,7 +101,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 - **拿不准就往上选**（所有宿主，`calibration.md` 规则 9）：低成本宿主上调一整档；Claude Code 这类高成本宿主默认只把思考深度上调一级（T2 改用 opus/low，见规则 9），模糊度 ≥1 或风险 2 时上调一整档。T3 不因拿不准上调，只有风险 2 或验证难度 2 时把深度加到 high。上调的在 task 的 `flags` 记 `bias:+1(tier|effort)`。
 - **并发要求不改档位**（`calibration.md` 规则 11）：“尽量多开”、任务多、槽位或预算紧张、限流，都只调并发和排队，不降模型或思考深度；用户明确授权“为多开可以用低档”时才按规则 11 降，`flags` 记 `downgrade:user_allowed(-N)`。
 - 难度看不准（模糊度 2 分）时，先派短小的调研子会话消除不确定性，再按实际难度派实现任务。
-- **指定或推荐模型时都查表**：不管是派发、`/hq --pack`（含 `--model <名>`）、辅助、审核、交接还是建议用户切换模型，思考深度按 `<scripts>/tier_effort.py --tier <档位> --model <模型> --kind <kind> [--risk N] [--hard-verify]`（`calibration.md`“指定模型时的思考深度”），不直接套抽象档位的 low/medium/high；`fit: false` 就标 `⚠` 说明。T0 的代码任务用 T1 映射（规则 12）。
+- **指定或推荐模型时都查表**：不管是派发、`/hq --pack`（含 `--model <平台名或模型名>`）、辅助、审核、交接还是建议用户切换模型，思考深度按 `<scripts>/tier_effort.py --tier <档位> --model <模型> --kind <kind> [--risk N] [--hard-verify]`（`calibration.md`“指定模型时的思考深度”），不直接套抽象档位的 low/medium/high；`fit: false` 就标 `⚠` 说明。T0 的代码任务用 T1 映射（规则 12）。
 - 选档理由在台账备注里写一句，方便用户纠正。
 - **辅助执行者开启时**：打完分、选好档后，按 `calibration.md` 规则 10 决定这个任务给主宿主还是给辅助；给辅助的，模型取该 profile 对应档位的模型，台账“模型/深度”列写 `<profile>:<模型>`。T3、T4 只在 `max_tier` 达到该档时才可能给辅助；辅助的 T3、T4 任务失败或卡住时由主宿主按自己的映射接手（T3 用 T3/T4，T4 用 T4），不在辅助里重试同一档。
 - 档位表和修正规则只在 `calibration.md` 里维护，复盘只调那个文件，本文件不重复。
