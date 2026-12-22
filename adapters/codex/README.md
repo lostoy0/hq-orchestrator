@@ -19,7 +19,7 @@
 文件里的 `model = "<...>"` 是占位符，**必须替换**，否则无法使用。
 1. 运行 `python3 skills/hq/scripts/assist-config.py models` 看你账户当前可用的模型和各自支持的思考深度（读 `codex debug models`，以 codex 自己的模型列表为准，不要凭记忆填）。
 2. 按注释里的档次挑选：T0 最快的小模型；T1 快速的中档；T2 中档；T3、T4 最强模型。
-3. 把名字写进各文件的 `model`，`model_reasoning_effort` 按需调整（用 `python3 skills/hq/scripts/tier_effort.py --tier <档位> --model <模型>` 查该模型的建议值；模板默认 T0 low、T1 medium、T2 xhigh、T3/T4 high）。
+3. 把名字写进各文件的 `model`，`model_reasoning_effort` 按需调整（用 `python3 skills/hq/scripts/tier_effort.py --tier <档位> --model <模型>` 查该模型的建议值；模板默认 T0/T1 medium、T2 xhigh、T3/T4 high）。
 4. 首次运行 hq 时，把最终映射写进 PLAYBOOK。
 
 不设置 `model` 时子代理继承父会话的模型，也可以删掉这一行。

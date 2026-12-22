@@ -411,10 +411,10 @@ S=$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skill
 
 ```
 /hq --assist codex --save
-/hq --assist codex --assist-models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --assist-effort T0=low,T1=medium,T2=xhigh --save
+/hq --assist codex --assist-models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --assist-effort T0=medium,T1=medium,T2=xhigh --save
 ```
 ```bash
-python3 "$S" set --scope user --use codex --profile codex --models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --effort T0=low,T1=medium,T2=xhigh
+python3 "$S" set --scope user --use codex --profile codex --models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --effort T0=medium,T1=medium,T2=xhigh
 ```
 ```yaml
 assist:
@@ -422,7 +422,7 @@ assist:
   profiles:
     codex:
       models: {T0: gpt-6-luna, T1: gpt-6.2-sol, T2: gpt-6.2-sol}
-      effort: {T0: low, T1: medium, T2: xhigh}
+      effort: {T0: medium, T1: medium, T2: xhigh}
 ```
 
 #### Claude（Claude Code CLI）
@@ -591,7 +591,7 @@ assist:
   profiles:
     codex:
       models: {T0: gpt-6-luna, T1: gpt-6.2-sol, T2: gpt-6.2-sol}
-      effort: {T0: low, T1: medium, T2: xhigh}
+      effort: {T0: medium, T1: medium, T2: xhigh}
     antigravity:
       models: {T0: gemini-helium-medium, T1: gemini-helium-high, T2: gemini-helium-xhigh}
     kimi:                 # 原生 Kimi Code CLI；经 claude CLI 时加 cli: claude 和 env_file

@@ -25,6 +25,17 @@
 
 ---
 
+## 未发布
+
+### 修正 Codex 文档里 T0 思考深度与实际不一致
+- **改动**（两份 README、`adapters/codex/README.md`、`skills/hq/references/playbook-template.md`、`skills/hq/scripts/assist-config.py`）：Codex 示例、模板默认值说明和 PLAYBOOK 占位值里的 T0 由 low 改为 medium；`assist-config.py show` 对“未设”深度的说明由旧的固定默认值改为“按档位和模型推荐（tier_effort.py）”。只改文字，选档逻辑不变。
+- **原因/假设**：v0.26.0 已把 Codex T0 改为 medium，这几处没有同步，照抄示例会存成旧深度。
+- **验收指标**：上述各处与 `adapters/tiers.tsv` 的 Codex 列、`tier_effort.py` 对 gpt-6-luna 的 T0 建议一致。
+- **验收判定**：不适用：文字修正，没有对应的运行指标。
+- **验证方式**：观察，到期 2027-03-15（人工比对一致；`tests/test_assist_config.py` 只覆盖占位值的解析）
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ## v0.26.0（2026-12-22）
 
 ### 选档优化：T3 不再默认加深、思考深度按模型查表，应用到 `/hq --pack` 等所有推荐模型的场景

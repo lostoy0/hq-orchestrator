@@ -291,7 +291,7 @@ class AssistConfigTest(unittest.TestCase):
         shutil.copy(TEMPLATE, pb)
         self.assertEqual(self.js("show", "--project", self.proj)["effective"]["profiles"]["codex"]["effort"], want)
         with open(TEMPLATE, encoding="utf-8") as f:
-            old = re.sub(r"(?m)^      effort: \{T0: <low>.*$", "      effort: {T0: low, T1: low, T2: medium}", f.read())
+            old = re.sub(r"(?m)^      effort: \{T0: <medium>.*$", "      effort: {T0: low, T1: low, T2: medium}", f.read())
         self.assertIn("      effort: {T0: low, T1: low, T2: medium}\n", old)
         with open(pb, "w", encoding="utf-8") as f:
             f.write(old)
