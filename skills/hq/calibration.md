@@ -95,7 +95,7 @@ python3 <scripts>/tier_effort.py --tier <T0–T4> --model <模型> --kind <code|
    - **成本系数**（默认值；项目 PLAYBOOK 的 `cost_weight` 可以覆盖）：Claude Code 为 `high`；Codex、dsh、Antigravity、DeepSeek 后端（经 Claude Code 或 Codex 接入、按 DeepSeek 计费）为 `low`。按**实际计费方**判断：即使宿主接的是 DeepSeek，派到 claude.ai 云端子会话（B 通道）的任务仍按 Claude 额度计，算 `high`。
    - **上调多少**：
      - `low`：**上调一整档**（T0→T1、T1→T2、T2→T3，模型和思考深度都按新档位；T3 见下）。
-     - `high`：**默认只把思考深度上调一级、模型不变**（如 haiku/low→haiku/medium、sonnet/low→sonnet/medium、不含 T3，见下条）；**例外：T2 上调一步用 opus/low，不用 sonnet/high**（得分更高、更快、token 更少；综合任务花费相当，代码任务贵约 56%，按“质量、用时、token”的优先顺序仍选它，用户明确要省钱优先时改用 sonnet/high；只在 `opus` 指向 Opus 5.6 时成立，否则仍用 sonnet/high，判断方法和数据见 `references/hosts/claude-code.md` 第 3 节），档位仍记 T2，标记仍写 `bias:+1(effort)`；模糊度 ≥1 或风险 2 时，按规则 1 本就该“直接用够强的档位”，此时**上调一整档**（连模型一起），T3 除外。
+     - `high`：**默认只把思考深度上调一级、模型不变**（如 haiku/low→haiku/medium、sonnet/low→sonnet/medium；T3 除外，见下条）；**例外：T2 上调一步用 opus/low，不用 sonnet/high**（得分更高、更快、token 更少；综合任务花费相当，代码任务贵约 56%，按“质量、用时、token”的优先顺序仍选它，用户明确要省钱优先时改用 sonnet/high；只在 `opus` 指向 Opus 5.6 时成立，否则仍用 sonnet/high，判断方法和数据见 `references/hosts/claude-code.md` 第 3 节），档位仍记 T2，标记仍写 `bias:+1(effort)`；模糊度 ≥1 或风险 2 时，按规则 1 本就该“直接用够强的档位”，此时**上调一整档**（连模型一起），T3 除外。
      - **T3 不因拿不准上调（所有宿主，2026-12-22）**：T3 已经是最强模型，模糊度 ≥1 或离分数线差 1 分都留在 T3 映射（Claude Code 为 opus/medium）。只有**风险 2 或验证难度 2** 时把思考深度加到 high，档位仍记 T3，Claude Code 上 `flags` 记 `bias:+1(effort)`；T3 映射本来就是 high 及以上的宿主不再加、不记标记。依据：opus 从 medium 到 high，代码分 58→59，花费 +26%、用时 +22%、token +47%；而旧规则下 T3 的打分组合约 87% 会变成 opus/high。
    - **上限**：最多上调一步；不因此动用“必要时更高一级”（如 `xhigh`）或 `max` 思考深度；已在 T4 的不再上调。
    - **不上调的情况**：只有一种——任务在关键路径上、而且高档明显更慢（例如用户在等一个小改动），且风险 ≤1。
