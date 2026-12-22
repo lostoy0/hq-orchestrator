@@ -595,6 +595,27 @@ def table_lock(path):
         os.close(fd)  # closing the descriptor releases the lock
 
 
+def resolve_platforms(batches):
+    """Plan `model` may be a platform name or a comma list (`codex,antigravity`): replace it with the pick for the
+    batch's tier and keep the other candidates in `_alternates`. Batches with other problems are left to normalize_batch."""
+    te, out = _load_tier_effort(), []
+    for b in batches:
+        spec = b.get("model") if isinstance(b, dict) else None
+        if isinstance(spec, str) and te.is_choice(spec):
+            tier = str(b.get("tier") or "").strip().upper()
+            kind, risk = str(b.get("kind") or "code").strip().lower(), b.get("risk") or 0
+            if not tier:
+                die("批次 %s 的 model 写的是平台名或列表（%s），要同时写 tier 才能选出具体模型" % (b.get("id"), spec), 2)
+            if VALID_TIER_RE.match(tier) and kind in KINDS and risk in (0, 1, 2):
+                try:
+                    p = te.pick(tier, spec, kind, risk, b.get("hard_verify") is True)
+                except ValueError as e:
+                    die("批次 %s 的 model 非法: %s" % (b.get("id"), e), 2)
+                b = dict(b, model=p["model"], _alternates=p["alternates"])
+        out.append(b)
+    return out
+
+
 def load_plan(plan_arg):
     """(batches, plan-level hq_exclusive_files, plan-level convergent_files), lists checked strictly."""
     try:
@@ -606,7 +627,7 @@ def load_plan(plan_arg):
     except (OSError, ValueError) as e:
         die("读不了计划 JSON %s: %s" % (plan_arg, e), 2)
     if isinstance(raw, list):
-        return raw, [], []
+        return resolve_platforms(raw), [], []
     if not (isinstance(raw, dict) and isinstance(raw.get("batches"), list)):
         die("计划 JSON 必须是批次数组或包含 batches 数组的对象", 2)
     extra = []
@@ -618,7 +639,7 @@ def load_plan(plan_arg):
             extra.append(norm_list(v or [], strict=True))
         except ValueError as e:
             die("计划的 %s 路径非法: %s" % (key, e), 2)
-    return raw["batches"], extra[0], extra[1]
+    return resolve_platforms(raw["batches"]), extra[0], extra[1]
 
 
 def normalize_batch(b, strict=True):
@@ -1951,6 +1972,7 @@ def cmd_render_prompt(args):
         if not brief:
             die("批次 %s 缺少任务说明（brief：HQ 写好的说明文件路径）" % b["id"], 2)
         b["_brief"] = brief
+        b["_alternates"] = rb.get("_alternates") or []
         normed.append(b)
     if args.id:
         if args.id not in [b["id"] for b in normed]:
@@ -1991,7 +2013,8 @@ def cmd_render_prompt(args):
         if b.get("model") or b.get("effort"):
             rec["recommend"] = {"model": b.get("model"), "effort": b.get("effort"),
                                 "effort_hint": effort_hint(b.get("model"), b.get("effort")),
-                                "tier_warnings": tier_warnings(b)}
+                                "tier_warnings": tier_warnings(b),
+                                "alternates": [{k: c[k] for k in ("model", "effort", "fit", "note")} for c in b["_alternates"]]}
         results.append(rec)
     if args.out_dir:
         os.makedirs(args.out_dir, exist_ok=True)
@@ -2015,6 +2038,12 @@ def cmd_render_prompt(args):
             if b.get("est_min"):
                 head += " ｜ 预计 %s 分钟" % b["est_min"]
             block = [head, ""]
+            alts = (r.get("recommend") or {}).get("alternates")
+            if alts:
+                block.append("> 备选：%s" % "；".join("%s / %s%s" % (
+                    c["model"], c["effort"], "（⚠ 弱于这一档）" if c["fit"] is False else "") for c in alts))
+            if any("gemini-4-neon" in m for m in [b.get("model") or ""] + [c["model"] for c in alts or []]):
+                block.append("> ℹ gemini-4-neon 需要 Antigravity 付费账号；没有时用 gemini-helium / xhigh（弱于 T3）")
             block += ["> ⚠ 选档：%s" % w for w in (r.get("recommend") or {}).get("tier_warnings", [])]
             for w in r["warnings"]:
                 block.append("> ⚠ 任务说明里有%s：%s（提示词要能发给任何模型，确认是任务内容本身需要，否则改掉）" % (

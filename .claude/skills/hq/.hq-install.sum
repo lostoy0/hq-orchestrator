@@ -1,11 +1,11 @@
-1891374994 419750 ./CHANGELOG.md
-3245350942 52810 ./SKILL.md
-184327110 7 ./VERSION
-1646493742 29360 ./calibration.md
+2170051393 422321 ./CHANGELOG.md
+3631956092 52828 ./SKILL.md
+1139932235 7 ./VERSION
+2028110655 29609 ./calibration.md
 1827270679 12688 ./references/backlog-schema.md
 3228154395 12598 ./references/blockers.md
 1675921765 11447 ./references/brief-template.md
-2245723115 44368 ./references/federated-sessions.md
+2231698840 45656 ./references/federated-sessions.md
 3600468705 8712 ./references/handoff-template.md
 496973106 34391 ./references/hosts/antigravity.md
 1237321723 21941 ./references/hosts/claude-code.md
@@ -19,10 +19,10 @@
 543770328 8120 ./references/model-data.md
 3311212020 5879 ./references/modes/assist.md
 2429361647 3743 ./references/modes/backlog.md
-1237265608 7017 ./references/modes/federated.md
+2635471245 7191 ./references/modes/federated.md
 305268748 8494 ./references/modes/report-stop.md
 3337807685 7895 ./references/modes/standing.md
-3429240719 8558 ./references/playbook-template.md
+2328314656 8561 ./references/playbook-template.md
 1563774150 2027 ./references/recipes/bugfix.md
 2657323579 2475 ./references/recipes/refactor.md
 2922823130 1948 ./references/recipes/upgrade.md
@@ -44,7 +44,7 @@
 3498040228 30907 ./references/scale-out.md
 2881019309 21482 ./references/stages/common.md
 218233376 9160 ./references/update.md
-435383935 44529 ./scripts/assist-config.py
+2344764323 44518 ./scripts/assist-config.py
 2758115379 4525 ./scripts/backends/README.md
 676044028 7847 ./scripts/backends/antigravity.sh
 1107306051 1909 ./scripts/backends/claude.sh
@@ -58,7 +58,7 @@
 3345536491 35371 ./scripts/backlog-check.py
 3695393783 89437 ./scripts/cli-worker.sh
 1605430959 52267 ./scripts/doc-check.py
-1478623440 105420 ./scripts/federated-locks.py
+1444794832 107364 ./scripts/federated-locks.py
 2853050430 12516 ./scripts/fetch-page.py
 2933189 19825 ./scripts/merge-gate.py
 30961012 214404 ./scripts/metrics.py
@@ -70,5 +70,5 @@
 15314286 13488 ./scripts/runs-persist.sh
 3997639982 60186 ./scripts/scale.py
 3234644067 64556 ./scripts/stage-status.py
-523819582 7335 ./scripts/tier_effort.py
+3485146806 11348 ./scripts/tier_effort.py
 1696311464 16141 ./scripts/visual-diff.mjs

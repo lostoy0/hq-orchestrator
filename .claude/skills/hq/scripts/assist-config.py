@@ -647,7 +647,7 @@ def cmd_show(args):
             else:
                 hint = "运行时按模型目录推荐" if cli in CATALOG_CLIS else "运行时按 hosts/%s.md 第 3 节" % cli
                 print("  %s    —（%s）" % (t, hint))
-    print("\n思考深度“未设”：codex 按档位默认（T0/T1 low，T2/T3 medium，T4 high），其他 CLI 不传 --effort。")
+    print("\n思考深度“未设”：codex 按档位和模型推荐（tier_effort.py），其他 CLI 不传 --effort。")
     print("\n" + host_note(eff))
     for w in override_warnings(args.project):
         print("提醒：" + w)

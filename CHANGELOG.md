@@ -25,7 +25,7 @@
 
 ---
 
-## 未发布
+## v0.27.0（2026-12-22）
 
 ### `/hq --pack --model` 支持平台名和逗号列表
 - **改动**（`skills/hq/scripts/tier_effort.py`、`federated-locks.py`、`skills/hq/SKILL.md`、`calibration.md`、`references/federated-sessions.md`、`references/modes/federated.md`、两份 README、`.claude/skills/hq-update-models/`）：
