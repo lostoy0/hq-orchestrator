@@ -46,7 +46,7 @@
 - **原因/假设**：Artificial Analysis Coding Agent Index v2.1（2026-12-22）里，opus 5.6 从 medium 到 high 只多 1 分、花费多 26%，而旧规则下 T3 的打分组合约 87% 会落到 opus/high；同名思考深度在不同模型上水平差很多（low：opus 57 分，gpt-6.3-astra 34 分），`--pack --model <名>` 按抽象档位给深度会偏低或偏高；haiku 5.5 开到 max 代码分也只有 30。假设改后 T3 花费下降、一次通过率不降。评测不是本插件的任务，需运行数据验证。
 - **验收指标**：3j 里 `code · opus/medium` 的一次通过率不低于 `code · opus/high`、平均 cost_usd 更低；Codex T1–T3 的一次通过率不低于改动前；T3 返工率不上升（每组至少 5 个任务）。
 - **验收判定**：不适用：要按任务类型和模型分组对比改动前后，单个表达式写不出，由复盘人工判定。
-- **验证方式**：指标（脚本行为已由 `tests/test_tier_effort.py`、`tests/test_assist_config.py`、`tests/test_install.sh` 覆盖；新的 Codex 深度未在真实任务上实跑）
+- **验证方式**：指标（脚本行为已由 `tests/test_tier_effort.py`、`tests/test_assist_config.py`、`tests/test_install.sh` 覆盖；新的 Codex、DeepSeek、Kimi 映射和 `/hq-update-models` 未在真实任务上实跑）
 - **状态**：待验证
 - **复盘报告**：无（人工改动，依据为用户 2026-12-22 提供的六款模型对比报告和同日补充的公开评测调研）
 
