@@ -1,0 +1,163 @@
+"""选档优化（2026-12-22）：思考深度按“档位 × 模型”查表，/hq --pack 自动补深度并提示弱模型，metrics 3j 交叉表。"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS = os.path.join(ROOT, "skills", "hq", "scripts")
+sys.path.insert(0, SCRIPTS)
+import tier_effort as te  # noqa: E402
+
+
+def run(script, *args):
+    return subprocess.run([sys.executable, os.path.join(SCRIPTS, script)] + list(args), capture_output=True, text=True)
+
+
+class RecommendTest(unittest.TestCase):
+    def efforts(self, model, **kw):
+        return [te.recommend(t, model, **kw)["effort"] for t in te.TIERS]
+
+    def test_effort_depends_on_the_model(self):
+        self.assertEqual(self.efforts("opus"), ["low", "low", "low", "medium", "high"])
+        self.assertEqual(self.efforts("claude-sonnet-5-6"), ["low", "low", "medium", "xhigh", "xhigh"])
+        self.assertEqual(self.efforts("gpt-6.3-astra"), ["low", "medium", "medium", "high", "high"])
+        self.assertEqual(self.efforts("gpt-6.2-sol"), ["low", "medium", "xhigh", "xhigh", "xhigh"])
+        self.assertEqual(self.efforts("gemini-helium"), ["medium", "high", "xhigh", "xhigh", "xhigh"])
+        self.assertEqual(self.efforts("gemini-helium", kind="docs")[0], "low")
+
+    def test_opus_t3_goes_deeper_only_for_risk_or_hard_verification(self):
+        self.assertEqual(te.recommend("T3", "opus", risk=1)["effort"], "medium")
+        self.assertEqual(te.recommend("T3", "opus", risk=2)["effort"], "high")
+        self.assertEqual(te.recommend("T3", "opus", hard_verify=True)["effort"], "high")
+        self.assertEqual(te.recommend("T2", "opus", risk=2)["effort"], "low")
+
+    def test_fit_flags_models_too_weak_for_the_tier(self):
+        self.assertFalse(te.recommend("T0", "haiku")["fit"])
+        self.assertTrue(te.recommend("T0", "haiku", kind="research")["fit"])
+        self.assertTrue(te.recommend("T2", "gpt-6.2-sol")["fit"])
+        self.assertFalse(te.recommend("T3", "gpt-6.2-sol")["fit"])
+        self.assertFalse(te.recommend("T4", "sonnet")["fit"])
+
+    def test_name_forms_and_unknown_models(self):
+        for m, fam in (("codex:gpt-6.3-astra", "gpt-astra"), ("anthropic/claude-opus-5-6#high", "opus"),
+                       ("claude-opus-5-6[1m]", "opus"), ("gemini-helium-xhigh", "gemini-helium"),
+                       ("claude-sonnet-5-5-medium", "claude-sonnet-5.5"), ("claude-opus-5-5", "claude-opus-5.5"),
+                       ("deepseek-official/deepseek-flash", "deepseek-flash"), ("opencode/deepseek-v4.1-flash-free", "deepseek-flash"),
+                       ("deepseek-v4-pro", "deepseek-pro"), ("kimi-code/k3.1-pro", "kimi-k3.1-pro"), ("k3.1-pro[1m]", "kimi-k3.1-pro"),
+                       ("glm-5.3-flash", "glm-5.3-flash"), ("z/glm-5.3", "glm-5.3"), ("gemini-4-hydrogen-xhigh", "gemini-hydrogen"),
+                       ("opencode/big-pickle", None),
+                       ("kimi-code/k3", None), ("gpt-7-sol", None), ("claude-opus-6", None)):
+            self.assertEqual(te.recommend("T2", m)["family"], fam, m)
+        r = te.recommend("T3", "kimi-code/k3")
+        self.assertEqual((r["effort"], r["fit"]), ("medium", None))
+
+    def test_efforts_stay_below_max(self):
+        for f in te.FAMILIES:
+            self.assertTrue(set(f[2]) <= {"low", "medium", "high", "xhigh"}, f[0])
+        for m in ("deepseek-flash", "kimi-code/k3.1-pro"):          # these only accept low / high / max
+            self.assertEqual(self.efforts(m), ["low", "high", "high", "high", "high"])
+
+    def test_known_family_without_comparable_data_has_null_fit(self):
+        r = te.recommend("T1", "deepseek-v4-pro", kind="docs")
+        self.assertEqual((r["family"], r["fit"]), ("deepseek-pro", None))
+        self.assertFalse(te.recommend("T1", "deepseek-v4-pro")["fit"])
+        self.assertTrue(te.recommend("T1", "deepseek-flash")["fit"])
+        self.assertFalse(te.recommend("T1", "kimi-code/k3.1-pro")["fit"])
+
+    def test_every_family_is_documented(self):
+        with open(os.path.join(ROOT, "skills", "hq", "references", "model-data.md"), encoding="utf-8") as f:
+            doc = f.read()
+        for f in te.FAMILIES:
+            self.assertIn("`%s`" % f[0], doc)
+
+    def test_cli(self):
+        r = run("tier_effort.py", "--tier", "T1", "--model", "gpt-6.3-astra")
+        self.assertEqual((r.returncode, json.loads(r.stdout)["effort"]), (0, "medium"))
+        self.assertIn("| gpt-sol |", run("tier_effort.py", "--table").stdout)
+        self.assertEqual(run("tier_effort.py", "--tier", "T1").returncode, 2)
+
+
+class PackTest(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.tmp = t.name
+        with open(os.path.join(self.tmp, "b.md"), "w", encoding="utf-8") as f:
+            f.write("## 目标\n加接口。\n")
+
+    def plan(self, **batch):
+        b = {"id": "S1", "title": "导出", "tasks": ["T-1"], "writes": ["api/**"], "brief": "b.md"}
+        b.update(batch)
+        p = os.path.join(self.tmp, "plan.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"repo": "git@github.com:acme/shop.git", "base_sha": "0123456789abcdef0123456789abcdef01234567",
+                       "batches": [b]}, f)
+        return p
+
+    def header(self, **batch):
+        r = run("federated-locks.py", "render-prompt", "--plan", self.plan(**batch), "--markdown")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.split("①")[0]
+
+    def test_missing_effort_is_filled_per_model(self):
+        for tier, model, extra, want in (("T1", "gpt-6.3-astra", {}, "medium"), ("T2", "gpt-6.2-sol", {}, "xhigh"),
+                                         ("T2", "opus", {}, "low"), ("T3", "opus", {}, "medium"),
+                                         ("T3", "opus", {"risk": 2}, "high"), ("T3", "opus", {"hard_verify": True}, "high"),
+                                         ("T0", "gemini-helium", {"kind": "docs"}, "low")):
+            h = self.header(tier=tier, model=model, **extra)
+            self.assertIn("推荐 %s / %s" % (model, want), h)
+            self.assertNotIn("⚠", h)
+
+    def test_card_uses_the_same_effort(self):
+        r = run("federated-locks.py", "render-cards", "--plan", self.plan(tier="T3", model="gpt-6.3-astra"), "--markdown")
+        self.assertIn("gpt-6.3-astra / high", r.stdout)
+
+    def test_weak_model_and_odd_effort_are_flagged_not_changed(self):
+        h = self.header(tier="T3", model="gpt-6.2-sol")
+        self.assertIn("弱于 T3", h)
+        h = self.header(tier="T1", model="gpt-6.3-astra", effort="low")
+        self.assertIn("推荐 gpt-6.3-astra / low", h)
+        self.assertIn("建议 medium", h)
+
+    def test_no_model_or_unknown_model(self):
+        self.assertNotIn("推荐", self.header(tier="T2"))
+        h = self.header(tier="T4", model="some-model")
+        self.assertIn("some-model / high", h)
+        self.assertNotIn("⚠", h)
+
+    def test_bad_metadata_exits_2(self):
+        for bad in ({"kind": "x"}, {"risk": 3}, {"risk": True}, {"hard_verify": "yes"}):
+            r = run("federated-locks.py", "render-prompt", "--plan", self.plan(tier="T1", model="opus", **bad))
+            self.assertEqual(r.returncode, 2, bad)
+
+
+class KindModelTableTest(unittest.TestCase):
+    def report(self, recs):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "r.jsonl"), "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(r) + "\n" for r in recs)
+            js, md = run("metrics.py", d, "--format", "json"), run("metrics.py", d)
+        self.assertEqual((js.returncode, md.returncode), (0, 0), js.stderr + md.stderr)
+        return json.loads(js.stdout), md.stdout
+
+    def test_same_model_is_split_by_kind(self):
+        t = lambda i, kind, outcome: {"type": "task", "run_id": "r", "task_id": "t%d" % i, "kind": kind, "tier": "T3",
+                                      "model": "opus", "effort": "medium", "attempts": 1, "review_outcome": outcome}
+        rep, md = self.report([t(i, "code", "pass") for i in range(5)] + [t(9, "docs", "rework")])
+        g = {x["key"]: x for x in rep["by_kind_model"]}
+        self.assertEqual((g["code · opus/medium"]["n"], g["code · opus/medium"]["first_pass_rate"]), (5, 1))
+        self.assertEqual((g["docs · opus/medium"]["n"], g["docs · opus/medium"]["first_pass_rate"]), (1, 0))
+        sec = md.split("## 3j. ")[1].split("\n## ")[0]
+        code, docs = (next(l for l in sec.splitlines() if l.startswith("| %s · " % k)) for k in ("code", "docs"))
+        self.assertNotIn("样本不足", code)
+        self.assertIn("样本不足", docs)
+
+    def test_old_data_without_kind_hides_the_section(self):
+        self.assertNotIn("3j.", self.report([{"type": "task", "run_id": "o", "task_id": "t"}])[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -25,7 +25,7 @@
 5. **审核归并**：子会话的结果审核通过才合入；巡检时把已交付的合成一组、一次校验，全量测试攒到检查点再跑。
 6. **记录与复盘**：每次运行的用量和结果写进 `.hq/runs/`，`/hq-retro` 据此校准选档。
 
-**成熟度**：Claude Code 是主要宿主，实际用过；其他宿主的适配按官方文档完成，多数还没实机运行，见[支持的宿主](#支持的宿主)和[已知限制](#已知限制)。
+**成熟度**：Claude Code 是主要宿主，实际用过；其他宿主的适配按官方文档完成，多数还没实机运行，见[支持的宿主](#支持的宿主)和[已知限制](#已知限制)。效果取决于所用的模型，见[不同模型的效果差距](#不同模型的效果差距)。
 
 ## 快速开始
 
@@ -323,7 +323,7 @@ cost_weight: …            # 各计费方的额度成本，影响拿不准难�
 |---|---|
 | 平台（profile） | `codex`（装了 codex CLI 就能用，模型自动读取）；`kimi` 可以用原生 Kimi Code CLI（`kimi login` 登录、需 Kimi Code 订阅；没有沙箱），也可以经 `claude` CLI 接 Anthropic 兼容接口、要 `env_file`（见 `skills/hq/references/hosts/kimi.md`）；也可以用 `opencode`、`cursor`、`dsh` CLI，或 `antigravity`（Antigravity CLI `agy`，已实机运行，见 `skills/hq/references/hosts/antigravity.md`）。多个按顺序优先，前一个停用后用下一个 |
 | 档位 | 默认只有 **T0–T2** 交给辅助（`max_tier` 默认 T2）；明确设 `max_tier: T3` 或 `T4`（`--assist-max T3|T4`）时到该档的任务也交出去，产出必审。所有审核**始终由主宿主做**，用主宿主自己的映射（Claude Code 为 haiku/sonnet/opus，见 `skills/hq/references/hosts/claude-code.md` 第 3 节） |
-| 每档模型、思考深度 | 每个 profile 的 `models`、`effort` 按 T0、T1、T2（开了 T3、T4 再加到该档）分别填；codex 可以不填，按本机模型目录自动推荐（T3、T4 推荐强模型）；其他 CLI 开了 T3/T4 必须填到该档的模型；思考深度没填时 codex 按档位默认（T0/T1 low、T2/T3 medium、T4 high），其他 CLI 不传 |
+| 每档模型、思考深度 | 每个 profile 的 `models`、`effort` 按 T0、T1、T2（开了 T3、T4 再加到该档）分别填；codex 可以不填，按本机模型目录自动推荐（T3、T4 推荐强模型）；其他 CLI 开了 T3/T4 必须填到该档的模型；思考深度没填时按档位和模型由 `scripts/tier_effort.py` 推荐（如 gpt-6.2-sol 的 T1 medium、T2 xhigh，gpt-6.3-astra 的 T3 high） |
 | 和宿主的关系 | 配置不分宿主：在 Claude Code 里运行就用这份名单；在 Codex 里运行时 `codex` 和主宿主相同，自动跳过，用名单里的下一个（如 kimi） |
 | 生效顺序 | 用户级 `~/.hq/config.yaml`（所有项目）< 项目 `.hq/PLAYBOOK.md` 的 `assist`（只这个项目）< 本次 `/hq --assist …` 参数，**逐项**覆盖：项目里只改 T2 的模型，其余照用用户级 |
 
@@ -349,7 +349,7 @@ cost_weight: …            # 各计费方的额度成本，影响拿不准难�
 ```
 加 Kimi 作为第二个辅助（原生 Kimi Code CLI，先 `kimi login`；经 claude CLI 的接法见下面“各辅助模型的完整示例”）：
 ```
-/hq --assist kimi --assist-models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3,T2=kimi-code/k3 --save
+/hq --assist kimi --assist-models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro --save
 /hq --assist codex,kimi --save
 ```
 让辅助也承接 T3 或 T4（默认只到 T2；T3、T4 的产出一律另派独立审核，失败由主宿主接手）：
@@ -411,10 +411,10 @@ S=$(find ~/.claude/skills ~/.claude/plugins ~/.agents/skills "$PWD/.claude/skill
 
 ```
 /hq --assist codex --save
-/hq --assist codex --assist-models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --assist-effort T0=low,T1=low,T2=medium --save
+/hq --assist codex --assist-models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --assist-effort T0=low,T1=medium,T2=xhigh --save
 ```
 ```bash
-python3 "$S" set --scope user --use codex --profile codex --models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --effort T0=low,T1=low,T2=medium
+python3 "$S" set --scope user --use codex --profile codex --models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --effort T0=low,T1=medium,T2=xhigh
 ```
 ```yaml
 assist:
@@ -422,7 +422,7 @@ assist:
   profiles:
     codex:
       models: {T0: gpt-6-luna, T1: gpt-6.2-sol, T2: gpt-6.2-sol}
-      effort: {T0: low, T1: low, T2: medium}
+      effort: {T0: low, T1: medium, T2: xhigh}
 ```
 
 #### Claude（Claude Code CLI）
@@ -451,17 +451,17 @@ assist:
 **接法一：原生 Kimi Code CLI**。CLI 行为已实机核实（kimi 2.7.3）；Kimi 模型需要账号有 Kimi Code 订阅（实测账号没有订阅，返回 403，模型本身待确认）。前提：装好 Kimi Code CLI 并 `kimi login`。模型名是 `~/.kimi-code/config.toml` 里的别名（`grep '^\[models' ~/.kimi-code/config.toml` 查看）。注意：**没有沙箱**，打印模式自动放行全部文件、命令和网络，不能交只读任务；命令行不支持思考深度，按模型默认深度跑，不用填 effort。
 
 ```
-/hq --assist kimi --assist-models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3,T2=kimi-code/k3 --save
+/hq --assist kimi --assist-models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro --save
 ```
 ```bash
-python3 "$S" set --scope user --use kimi --profile kimi --models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3,T2=kimi-code/k3
+python3 "$S" set --scope user --use kimi --profile kimi --models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro
 ```
 ```yaml
 assist:
   use: [kimi]
   profiles:
     kimi:
-      models: {T0: kimi-code/kimi-for-coding-highspeed, T1: kimi-code/k3, T2: kimi-code/k3}
+      models: {T0: kimi-code/kimi-for-coding-highspeed, T1: kimi-code/k3.1-pro, T2: kimi-code/k3.1-pro}
 ```
 
 **接法二：经 claude CLI 接 Anthropic 兼容接口**（按量计费的 Moonshot API Key）。**只按公开资料整理，未实机运行**；接口地址和模型名以 Moonshot 控制台为准。先建好权限 600 的密钥文件：
@@ -497,17 +497,17 @@ assist:
 前提：装好 DeepSeek Harness。桌面版不把 `dsh` 放进 PATH 时，后端会自动找 app 自带的 CLI（也可设 `HQ_DSH_BIN`）。不给 `env_file` 时用桌面端保存的密钥；想让辅助单独计费，就建一个只含 `DEEPSEEK_API_KEY=<密钥>`、权限 600 的文件，用 `--assist-env-file` 指定。dsh 的思考深度只有 `off`/`low`/`high`/`max`（`medium` 按 `high` 跑）。模型名以 dsh 的 `list_subagent_models` 为准，`<provider>/<model>` 或只写模型名都可以。
 
 ```
-/hq --assist dsh --assist-models T0=deepseek-v4-flash,T1=deepseek-v4-flash,T2=deepseek-v4-flash --assist-effort T0=low,T1=high,T2=high --save
+/hq --assist dsh --assist-models T0=deepseek-flash,T1=deepseek-flash,T2=deepseek-flash --assist-effort T0=low,T1=high,T2=high --save
 ```
 ```bash
-python3 "$S" set --scope user --use dsh --profile dsh --models T0=deepseek-v4-flash,T1=deepseek-v4-flash,T2=deepseek-v4-flash --effort T0=low,T1=high,T2=high
+python3 "$S" set --scope user --use dsh --profile dsh --models T0=deepseek-flash,T1=deepseek-flash,T2=deepseek-flash --effort T0=low,T1=high,T2=high
 ```
 ```yaml
 assist:
   use: [dsh]
   profiles:
     dsh:
-      models: {T0: deepseek-v4-flash, T1: deepseek-v4-flash, T2: deepseek-v4-flash}
+      models: {T0: deepseek-flash, T1: deepseek-flash, T2: deepseek-flash}
       effort: {T0: low, T1: high, T2: high}
       # env_file: ~/.hq/env/deepseek.env   # 可选：只含 DEEPSEEK_API_KEY，权限 600
 ```
@@ -553,21 +553,21 @@ assist:
 已实机运行（agy 1.5.27；思考深度在 1.5.30 上复核）。前提：装好并登录 Antigravity CLI，`agy models` 能列出模型（`agy` 不在 PATH 时设 `HQ_AGY_BIN`；付费账号会列出 `gemini-helium-*`、`gemini-4-hydrogen-*`、`gemini-4-carbon-*`、`gemini-4-neon-*`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*` 等多个模型族）。多数模型名自带思考深度后缀（`-low`、`-medium`、`-high`、`-xhigh`），这时不要再填 effort；也可以写不带后缀的名字（如 `gemini-helium`）再填 effort。各模型族能用的思考深度（agy 1.5.30 实测，helium 为 1.6.1）：helium、hydrogen、neon 为 low–xhigh；carbon、claude-opus、claude-sonnet 为 low–high；`gemini-pro-orchestrator*` 不能设；都没有 `none` 和 `max`。填了模型族没有的档位时，后端就近取档并记进 notes，不会让任务失败。后端会自动传 `--new-project` 隔离当前 worktree 并在退出/stop 后清理临时项目 JSON。workspace-write 沙箱不联网，需要联网的任务不要交给它；服务端忙时会报 503，hq 会停用它、把剩下的任务交回主宿主。详见 `skills/hq/references/hosts/antigravity.md`。
 
 ```
-/hq --assist antigravity --assist-models T0=gemini-helium-low,T1=gemini-helium-medium,T2=gemini-helium-high --save
+/hq --assist antigravity --assist-models T0=gemini-helium-medium,T1=gemini-helium-high,T2=gemini-helium-xhigh --save
 ```
 ```bash
-python3 "$S" set --scope user --use antigravity --profile antigravity --models T0=gemini-helium-low,T1=gemini-helium-medium,T2=gemini-helium-high
+python3 "$S" set --scope user --use antigravity --profile antigravity --models T0=gemini-helium-medium,T1=gemini-helium-high,T2=gemini-helium-xhigh
 ```
 ```yaml
 assist:
   use: [antigravity]
   profiles:
     antigravity:
-      models: {T0: gemini-helium-low, T1: gemini-helium-medium, T2: gemini-helium-high}
+      models: {T0: gemini-helium-medium, T1: gemini-helium-high, T2: gemini-helium-xhigh}
 ```
-不带后缀、用 effort 指定思考深度的写法（效果和上面相同，T3 再交出去时用 `xhigh`）：
+不带后缀、用 effort 指定思考深度的写法（效果和上面相同，T3 再交出去时用 Neon）：
 ```
-/hq --assist antigravity --assist-max T3 --assist-models T0=gemini-helium,T1=gemini-helium,T2=gemini-helium,T3=gemini-helium --assist-effort T0=low,T1=medium,T2=high,T3=xhigh --save
+/hq --assist antigravity --assist-max T3 --assist-models T0=gemini-helium,T1=gemini-helium,T2=gemini-helium,T3=gemini-4-neon --assist-effort T0=medium,T1=high,T2=xhigh,T3=xhigh --save
 ```
 
 #### 组合使用
@@ -591,11 +591,11 @@ assist:
   profiles:
     codex:
       models: {T0: gpt-6-luna, T1: gpt-6.2-sol, T2: gpt-6.2-sol}
-      effort: {T0: low, T1: low, T2: medium}
+      effort: {T0: low, T1: medium, T2: xhigh}
     antigravity:
-      models: {T0: gemini-helium-low, T1: gemini-helium-medium, T2: gemini-helium-high}
+      models: {T0: gemini-helium-medium, T1: gemini-helium-high, T2: gemini-helium-xhigh}
     kimi:                 # 原生 Kimi Code CLI；经 claude CLI 时加 cli: claude 和 env_file
-      models: {T0: kimi-code/kimi-for-coding-highspeed, T1: kimi-code/k3, T2: kimi-code/k3}
+      models: {T0: kimi-code/kimi-for-coding-highspeed, T1: kimi-code/k3.1-pro, T2: kimi-code/k3.1-pro}
 ```
 
 ## 跨模型外部任务包：一个主会话，任意模型并行干活
@@ -941,12 +941,32 @@ PLAYBOOK 的 `runs_persist`：
 | **Antigravity（远程云端容器 / 本地 `agy` 与桌面端）** | `hosts/antigravity.md` 第 2–6 节 | 原生宿主（v0.19.0 起），显式区分双形态：**远程云端容器**（仅支持 `Workspace: "inherit"` 需手动 `git worktree add`，单容器 4–6 路 + Docker `flock` 串行，无 W/B 通道，通过 **F 通道** `/hq --stay --fed` 联邦多会话突破单容器上限）与**本地桌面/CLI**（支持 `branch`/`share`、W 通道 `--new-project`、`transcript.jsonl` 用量读取）；A 通道默认遵守 `Model: "inherit"` 规约，仅用户显式要求时才切档 |
 | Antigravity 作辅助执行者 | `hosts/antigravity.md` 第 7 节 | 在别的宿主上经 W 通道（`--cli antigravity`，命令 `agy --new-project`）承接 T0–T2 任务（`max_tier` 为 T3/T4 时含到该档）；已实机运行（agy 1.5.27，含付费多模型族） |
 
+### 不同模型的效果差距
+
+**hq 的产出质量和效率首先取决于你能用的模型。** 插件只能在这些模型里挑较合适的模型和思考深度，不能抹平模型之间的差距。同一个目标，在模型较弱的宿主里跑，返工通常更多，难任务可能做不好。
+
+按 2026-12-22 查到的公开评测，各家最强模型的代码得分如下（Artificial Analysis Coding Agent Index v2.1；不含最贵的 `max` 深度，括号里是 `max` 的得分）：
+
+| 模型 | 代码得分 | 每任务花费 | 建议承接 |
+|---|---|---|---|
+| Claude Opus 5.6 | 60（60） | $3.11 | T0–T4 |
+| Gemini 4 Neon | 59（没有 max） | $6.86 | T0–T4 |
+| GPT-6.3 Astra | 54（55） | $2.15 | T0–T4 |
+| DeepSeek V4.1 Flash | 47（49） | $0.36 | 代码到 T1，其他任务到 T0 |
+| Kimi K3.1 Pro | 39（49） | $2.50 | T0 |
+
+- **T3、T4 级的难任务，优先在 Claude Code、Codex 或有 Gemini 4 Neon 的 Antigravity 里跑**。Antigravity 默认推荐的 Gemini Helium 是 50 分，适合到 T2。
+- **DeepSeek、Kimi 更适合当辅助**：由上面的宿主统筹和审核，把简单任务交给它们。DeepSeek 得分较低但单价很低，做 T1 级代码任务划算；Kimi 主要适合用掉已有的订阅额度。
+- 模型弱于任务档位时，hq 会标 `⚠` 说明，不会悄悄降低任务档位或审核要求。
+- 排名会随新模型变化，评测也不是你的项目。完整数据、来源和没查到的项见 `skills/hq/references/model-data.md`；用 `/hq-retro` 看自己项目里的实际一次通过率。
+
 ## 设计要点
 
 - **要不要编排**：编排有固定开销，小任务不开子会话。
 - **并行以总用时为准**：优先缩短关键路径；小而相关的任务打包，大任务且文件不重叠才拆开。
 - **难度分档**：按 `calibration.md` 5 维打分得到抽象档位 T0–T4，再按宿主映射成具体模型（Claude Code 为 haiku/low 到 opus/high）；选档算上失败重来的成本，看不准先调研。
-- **拿不准就往上选**（`calibration.md` 规则 9）：Codex、dsh、DeepSeek 后端额度更便宜，上调一整档；Claude Code 默认只把思考深度上调一级（T2 改用 opus/low），需求模糊或高风险时上调一整档（可在 PLAYBOOK 的 `cost_weight` 调整）。
+- **思考深度跟着模型走**：同名深度在不同模型上水平不同，派发、`/hq --pack --model <模型>`、辅助执行者、审核、交接都用 `scripts/tier_effort.py` 查该模型在这一档的深度，模型弱于档位时标 ⚠。
+- **拿不准就往上选**（`calibration.md` 规则 9）：Codex、dsh、DeepSeek 后端额度更便宜，上调一整档；Claude Code 默认只把思考深度上调一级（T2 改用 opus/low），需求模糊或高风险时上调一整档；T3 已是最强模型，不因拿不准上调，只有高风险或难以自动验证时把深度加到 high（可在 PLAYBOOK 的 `cost_weight` 调整）。
 - **档位只看难度、与并发数无关**（规则 11）：你说“尽量多开”、任务多、资源或额度紧张、遇到限流时，只会少开或排队，不会为多开而降模型或思考深度；只有你明确说“为了多开可以用低一点的模型”才降，且数据、安全、最高档任务和所有审核默认不降。
 - **动态调档**：子会话遇到超范围衍生任务、难度超预期或反复失败时发检查点；卡住就升一档新开会话从分支接着做，不做降档交接。
 - **运行位置路由**：需要本地资源的任务一定在本地跑，能并行的长任务放到云端，小任务在进程内执行。
@@ -986,6 +1006,7 @@ PLAYBOOK 的 `runs_persist`：
   brief-template.md                      子会话任务说明模板（含验证级别、检查点）与交付格式（含 BLOCKERS）
   blockers.md                            能力缺口协议：分类、补救手段、处理原则、预检、告知格式
   handoff-template.md                    本地会话交接提示词模板 & 新 HQ 司令部接班提示词模板（/hq --handoff）
+  model-data.md                          全部模型的评测数据、来源和分档规则（选档依据）
   metrics-schema.md                      运行数据格式（JSONL，v1）和用量口径
   playbook-template.md                   项目经验手册 .hq/PLAYBOOK.md 的模板（含授权配置）
   roles/*.md                             角色卡（产品、设计、架构、开发、测试、安全、研究、运维、法务、运营增长、商务）
@@ -1011,6 +1032,9 @@ PLAYBOOK 的 `runs_persist`：
   preflight.py                           第 1 步侦察里确定性的读取（PLAYBOOK、台账、仓库、CI 触发、资源、辅助配置、文档阶段），只读，输出 JSON
   merge-gate.py                          归并前门禁（A/B/W/F 共用）：派发基线与候选提交比较、未提交项、增删改名两端、写界；same 确认还是审过的提交
   record.py                              运行记录：整批登记、交付状态分开记、收尾补事实只填判断、写入即校验、运行中告警、渲染台账任务表
+
+维护仓库用（不随插件安装）
+  .claude/skills/hq-update-models/       /hq-update-models：联网调研最新模型，更新对比表、支持的模型和推荐深度，开 PR
 
 适配器与安装
   scripts/bump-version.sh                发版：一次改齐各处版本号（--check 只核对）
@@ -1046,7 +1070,7 @@ python3 -m unittest discover tests
 **待核实**（详见各宿主文档第 5 节）：
 - Codex：并发上限新旧配置名并存时的行为；`codex cloud` 能否指定 model/effort。（agent 模板加载、档位生效、监控、中止和用量读取已于 2026-12-12 实机核实，见 `hosts/codex.md` 第 8 节。）
 - dsh：桌面端子代理模型路由设置的位置；并发上限配置键；非交互 CLI 命令（能否做 W 通道 worker）；`reasoning_effort` 取值范围；用量和成本的读取方式；中止子代理的方式；Schedule 的工具名。
-- DeepSeek（路径二、三）：`CLAUDE_CODE_EFFORT_LEVEL=max` 是否覆盖 hq 按档位设的 effort；`ANTHROPIC_DEFAULT_OPUS_MODEL` 能否设为 `deepseek-v4-pro`；`deepseek-flash` 与 `deepseek-v4-flash` 是否等价。
+- DeepSeek（路径二、三）：`CLAUDE_CODE_EFFORT_LEVEL=max` 是否覆盖 hq 按档位设的 effort。
 - Claude Code：本地 CLI 发起云端任务（通道 D）的参数。
 - OpenCode：`hq-t*` 子代理能否被识别、各档 `model#variant` 能否解析；中止子代理的方式；`opencode session export` 里的 token/成本字段；多个后台子代理同时运行时的权限审批。
 - W 通道后端：`opencode run`、`cursor-agent -p` 在本机各跑一次 `start/status/usage/stop`，核对参数是否被接受、`usage` 是否有 tokens（cursor 的用量字段名未知）。
@@ -1069,7 +1093,7 @@ bash <路径>/cli-worker.sh status --id smoke; bash <路径>/cli-worker.sh usage
 - 运行 `/hq` 跑一个小任务（一个 T0、一个 T3），核对子代理实际用的模型和思考深度与档位映射一致，并记下用量能否读到。
 
 **DeepSeek 后端跑一次小任务**（路径二）：按 `hosts/deepseek.md` 设好环境变量，在一个小仓库里运行 `/hq` 做一个 T0 任务和一个 T3 任务，然后核对：
-- 子代理实际用的模型：T0 应为 flash，T3 应为 pro（`CLAUDE_CODE_SUBAGENT_MODEL` 不要设）；
+- 子代理实际用的模型：T0 和 T3 都应为 flash（按 `hosts/deepseek.md` 设 `ANTHROPIC_DEFAULT_OPUS_MODEL`；`CLAUDE_CODE_SUBAGENT_MODEL` 不要设）；
 - effort：分别在设与不设 `CLAUDE_CODE_EFFORT_LEVEL=max` 时各跑一次，比较用时和用量，判断档位的思考深度是否被覆盖；
 - 用量：`.hq/runs/*.jsonl` 的 tokens 与 DeepSeek 控制台账单是否对得上（cost_usd 按 Claude 价格算，不可信）。
 

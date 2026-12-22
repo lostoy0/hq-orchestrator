@@ -50,12 +50,12 @@ class AssistConfigTest(unittest.TestCase):
         t = self.js("suggest", "--catalog", CATALOG)["tiers"]
         self.assertEqual(t["T0"]["model"], "m-small")          # retiring m-small-old skipped
         self.assertEqual(t["T1"]["model"], "m-main")
-        self.assertEqual(t["T2"], {"model": "m-main", "effort": "medium", "basis": t["T2"]["basis"]})
+        self.assertEqual(t["T2"], {"model": "m-main", "effort": "xhigh", "basis": t["T2"]["basis"]})
         self.assertEqual(t["T3"]["model"], "m-big")
         self.assertEqual(t["T4"]["effort"], "high")
         mm = self.run_("suggest", "--catalog", CATALOG, "--model-map").stdout.strip()
         # each model with the effort it gets (v0.24.6 printed models only, and render.sh fell back to tiers.tsv)
-        self.assertEqual(mm, "T0=m-small#low,T1=m-main#low,T2=m-main#medium,T3=m-big#medium,T4=m-big#high")
+        self.assertEqual(mm, "T0=m-small#low,T1=m-main#medium,T2=m-main#xhigh,T3=m-big#high,T4=m-big#high")
 
     def test_no_catalog_exits_4(self):
         self.run_("models", rc=4)
@@ -69,7 +69,7 @@ class AssistConfigTest(unittest.TestCase):
         eff = d["effective"]
         self.assertEqual(eff["use"], ["codex"])
         self.assertEqual(eff["profiles"]["codex"]["models"], {"T0": "m-small", "T1": "m-main", "T2": "m-main"})
-        self.assertEqual(eff["profiles"]["codex"]["effort"]["T2"], "medium")
+        self.assertEqual(eff["profiles"]["codex"]["effort"]["T2"], "xhigh")
         self.assertEqual(d["sources"]["use"], "user")
 
     def test_project_overrides_and_off(self):
@@ -225,7 +225,7 @@ class AssistConfigTest(unittest.TestCase):
         self.run_("set", "--scope", "user", "--use", "codex", "--max-tier", "T3", "--auto-models", "--catalog", CATALOG)
         p = self.js("show", "--project", self.proj)["effective"]["profiles"]["codex"]
         self.assertEqual(p["models"]["T3"], "m-big")
-        self.assertEqual(p["effort"]["T3"], "medium")
+        self.assertEqual(p["effort"]["T3"], "high")
         # Without --auto-models, check recommends T3 at run time.
         self.env["HQ_HOME"] = os.path.join(self.tmp, "h2")
         self.run_("set", "--scope", "user", "--use", "codex", "--max-tier", "T3")
@@ -317,7 +317,7 @@ class AssistConfigTest(unittest.TestCase):
         self.assertEqual(eff["max_tier"], "T4")
         p = eff["profiles"]["codex"]
         self.assertEqual((p["models"]["T3"], p["models"]["T4"]), ("m-big", "m-big"))
-        self.assertEqual((p["effort"]["T3"], p["effort"]["T4"]), ("medium", "high"))
+        self.assertEqual((p["effort"]["T3"], p["effort"]["T4"]), ("high", "high"))
         self.assertIn("≤T4", self.run_("check", "--project", self.proj, "--catalog", CATALOG).stdout)
         out = self.run_("show", "--project", self.proj).stdout
         self.assertIn("最多承接到 T4", out)
@@ -389,7 +389,7 @@ class AssistConfigTest(unittest.TestCase):
         self.run_("set", "--scope", "user", "--use", "codex", "--profile", "codex", "--effort", "T2=high",
                   "--auto-models", "--catalog", CATALOG)
         p = self.js("show", "--project", self.proj)["effective"]["profiles"]["codex"]
-        self.assertEqual(p["effort"], {"T0": "low", "T1": "low", "T2": "high"})
+        self.assertEqual(p["effort"], {"T0": "low", "T1": "medium", "T2": "high"})
         self.assertEqual(p["models"]["T2"], "m-main")
 
     def test_project_set_checks_merged_settings(self):

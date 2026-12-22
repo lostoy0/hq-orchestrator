@@ -19,17 +19,18 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 
 ### 0.2 选档：难度 → 推荐模型和思考深度
 
-每包照常按 `calibration.md` 五维打分得 T0–T4，规则 9（拿不准就往上选）照常生效。**铁律 8 不变：N 是多少、额度紧不紧，都不降档。**
+每包照常按 `calibration.md` 五维打分得 T0–T4，规则 9（拿不准就往上选；T3 只在风险 2 或验证难度 2 时加深）和规则 12（T0 代码任务）照常生效。**铁律 8 不变：N 是多少、额度紧不紧，都不降档。**
 
 | 模型来源 | 写法 | 每包的模型 | 思考深度 |
 |---|---|---|---|
-| 默认 | 不带 `--model` | 当前 HQ 会话的模型（台账头部 `host_model`） | 按档位：T0/T1 `low`，T2/T3 `medium`，T4 `high` |
-| 指定 | `--model <名>` | 全部用这个模型 | 按档位，同上 |
-| 自动推荐 | `--model auto` | 按 `calibration.md` 宿主映射 + PLAYBOOK「选档偏好」+ `assist.profiles` 给每包推荐具体模型（可以跨厂商） | 按所选映射 |
+| 默认 | 不带 `--model` | 当前 HQ 会话的模型（台账头部 `host_model`） | 按档位和这个模型查 `tier_effort.py`（见下） |
+| 指定 | `--model <名>` | 全部用这个模型 | 同上，按指定的这个模型查 |
+| 自动推荐 | `--model auto` | 按 `calibration.md` 宿主映射 + PLAYBOOK「选档偏好」+ `assist.profiles` 给每包推荐具体模型（可以跨厂商）；候选里去掉 `fit: false` 的，剩下的按宿主映射优先，用户要快或关键路径上的 T2 可推荐 `gpt-6.3-astra` | 按所选映射，映射没写深度的查 `tier_effort.py` |
 
+- **同名思考深度在不同模型上不是同一水平**（代码评测里 low：Opus 5.6 为 57 分，GPT-6.3 Astra 为 34 分），所以每包都按“档位 + 实际推荐的模型”定深度：计划 JSON 里写 `tier`、`model`、`kind`（`code`/`docs`/`research`/`review`/`config`，不写按 `code`）、`risk`（0–2）、`hard_verify`（验证难度 2 分时为 `true`），**不写 `effort`**，由脚本按 `calibration.md`“指定模型时的思考深度”补上，包头和开工报备用同一个值。用户明说了深度才写 `effort`；和建议不同时包头会标 `⚠`。例：`--model gpt-6.3-astra` 的 T1 是 medium、T3 是 high；`--model opus` 的 T2 是 low、T3 是 medium；`--model gemini-helium` 的 T1 是 high。
 - task 记录的 `flags` 加 `pack_model:current|param|auto`。
 - 选的模型比档位需要的强很多时（例如当前会话是最强模型、任务只有 T0/T1），包头加一行“可换更省：<该档映射的模型>”，帮用户省额度。
-- 选的模型明显弱于档位需要时（例如 T3/T4 任务指定了小模型），包头标 `⚠` 写明风险，**照出、不降档**，由用户决定换不换。
+- 选的模型明显弱于档位需要时（例如 T3/T4 任务指定了小模型），包头标 `⚠` 写明风险（`render-prompt` 按 `tier_effort.py` 的 `fit` 自动加；它不认识的模型由 HQ 判断），**照出、不降档**，由用户决定换不换。
 - **思考深度用通用词**（`low` / `medium` / `high` / `xhigh`），由用户发提示词前在执行端界面里设置。下面这张对照表**只用于包头**：`render-prompt` 按推荐模型只取对应的一行写在包头，**不放进启动提示词**（提示词里不出现任何模型名、厂商名或思考深度设置方法，见 0.4）：
 
 | 执行端 | 设置方法 |
@@ -44,7 +45,7 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 
 ### 0.3 输出格式（聊天里展示，同时落盘）
 
-先给每包写好任务说明 `.hq/packs/<pack_id>/<id>.brief.md`（按 `brief-template.md` 的目标、背景与入口、范围、验收标准、验证几节写，**不写**分支与提交、交付格式、模型和思考深度，这些由脚本统一生成），再把本批写成计划 JSON `.hq/packs/<pack_id>/plan.json`（之后要重新生成提示词或排查时直接复用；字段见第 5 节，带上 `title`、`tier`、`model`、`effort`、`est_min`、`brief`，顶层带 `repo`、`base_sha`、`push`），依次运行：
+先给每包写好任务说明 `.hq/packs/<pack_id>/<id>.brief.md`（按 `brief-template.md` 的目标、背景与入口、范围、验收标准、验证几节写，**不写**分支与提交、交付格式、模型和思考深度，这些由脚本统一生成），再把本批写成计划 JSON `.hq/packs/<pack_id>/plan.json`（之后要重新生成提示词或排查时直接复用；字段见第 5 节，带上 `title`、`tier`、`model`、`kind`、`risk`、`hard_verify`、`est_min`、`brief`，`effort` 按 0.2 留空由脚本补，顶层带 `repo`、`base_sha`、`push`），依次运行：
 1. `federated-locks.py check-plan --file <锁表> --plan <计划>`；
 2. `federated-locks.py render-prompt --file <锁表> --plan <计划> --out-dir .hq/packs/<pack_id> --markdown`：生成每包的包头和启动提示词，同时写进 `<id>.prompt.md`。有 `⚠` 警告（任务说明里出现了模型/厂商名、宿主专有的工具或命令写法、思考深度设置）时，先改任务说明再重新生成；确实是任务内容本身需要的（例如任务就是改某个模型的适配代码），保留并在包头说明；
 3. `federated-locks.py render-cards --file <锁表> --plan <计划> --reserve --pack-id <pack_id> --markdown`。`--reserve` 把这批登记为**预留**（pending），防止下一次 `--pack` 生成和它们写界重叠的包（见 0.5）。

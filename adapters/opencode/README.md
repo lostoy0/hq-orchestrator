@@ -11,7 +11,7 @@
   --model-map 'T0=<provider/小模型>,T1=<provider/中档>,T2=<provider/中档>,T3=<provider/最强>,T4=<provider/最强>'
 ```
 
-- 每个值写 `provider/model`，安装时按档位自动追加 `#low`/`#medium`/`#high`；模型没有这些 variant 时，直接写 `provider/model#<variant>`。
+- 每个值写 `provider/model`，安装时按档位自动追加 `#low`/`#medium`/`#high`；模型没有这些 variant 时，直接写 `provider/model#<variant>`。GPT、Gemini 系在低思考深度掉分多，先用 `python3 skills/hq/scripts/tier_effort.py --tier <档位> --model <模型>` 查建议值再写。
 - 用 `opencode models` 查看可用模型，不要凭记忆填。
 - 不带 `--model-map` 时装的是不含 model 的模板：子代理继承父会话模型，档位不生效（hq 会在 notes 记 `tier:not-applied`）。之后可以加 `--force` 带上映射重装。
 - `--scope project --project-dir <项目>` 装到项目的 `.opencode/agents/`。

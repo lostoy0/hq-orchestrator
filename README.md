@@ -25,7 +25,7 @@ Handing a big goal to a single session tends to drift, run serially and fill the
 5. **Review and merge**: a sub-session's result is merged only after review; each check-in merges everything delivered as one group and verifies once, and the full suite runs only at checkpoints.
 6. **Record and retro**: each run's usage and outcome go into `.hq/runs/`, and `/hq-retro` uses them to calibrate tiers.
 
-**Maturity**: Claude Code is the primary host and has been used for real; the other hosts' adapters follow official docs and most have not been run on a real host yet. See [Supported hosts](#supported-hosts) and [Known limitations](#known-limitations).
+**Maturity**: Claude Code is the primary host and has been used for real; the other hosts' adapters follow official docs and most have not been run on a real host yet. See [Supported hosts](#supported-hosts) and [Known limitations](#known-limitations). Results depend on the model you use: see [How much the model matters](#how-much-the-model-matters).
 
 ## Quick start
 
@@ -323,7 +323,7 @@ Off by default. When a large goal splits into many subtasks, the host can keep t
 |---|---|
 | Platform (profile) | `codex` (works once the codex CLI is installed; models are read automatically); `kimi` can use the native Kimi Code CLI (log in with `kimi login`, needs a Kimi Code subscription; no sandbox) or go through the `claude` CLI against the Anthropic-compatible API with an `env_file` (see `skills/hq/references/hosts/kimi.md`); `opencode`, `cursor` and `dsh` CLIs also work, as does `antigravity` (the Antigravity CLI `agy`, run on a real machine; see `skills/hq/references/hosts/antigravity.md`). Several profiles are tried in order; when one is disabled the next is used |
 | Tiers | By default only **T0–T2** go to an assist worker (`max_tier` defaults to T2); set `max_tier: T3` or `T4` (`--assist-max T3|T4`) explicitly to hand out tasks up to that tier as well, whose output is always independently reviewed. All reviews **always stay with the host**, using the host's own mapping (Claude Code: haiku/sonnet/opus, see section 3 of `skills/hq/references/hosts/claude-code.md`) |
-| Model and effort per tier | Each profile's `models` and `effort` are set per T0, T1, T2 (plus T3/T4 when enabled); codex may leave them empty and get a suggestion from the local model catalog (a strong model for T3/T4); other CLIs must set models up to the enabled tier; an unset effort means the tier default for codex (T0/T1 low, T2/T3 medium, T4 high) and no `--effort` for other CLIs |
+| Model and effort per tier | Each profile's `models` and `effort` are set per T0, T1, T2 (plus T3/T4 when enabled); codex may leave them empty and get a suggestion from the local model catalog (a strong model for T3/T4); other CLIs must set models up to the enabled tier; an unset effort is recommended per tier and model by `scripts/tier_effort.py` (for example T1 medium, T2 xhigh on gpt-6.2-sol; T3 high on gpt-6.3-astra) |
 | Relation to the host | Settings are not per host: in Claude Code the list is used as is; inside Codex, `codex` is the host itself, is skipped, and the next profile (for example kimi) is used |
 | Precedence | user-level `~/.hq/config.yaml` (every project) < `assist` in the project's `.hq/PLAYBOOK.md` (that project only) < this run's `/hq --assist …` flags, **field by field**: a project that only changes the T2 model keeps everything else from the user level |
 
@@ -349,7 +349,7 @@ It only saves (no run): writes `~/.hq/config.yaml`, fills the codex models per t
 ```
 To add Kimi as a second worker (native Kimi Code CLI, run `kimi login` first; the claude CLI route is in "Complete examples for each assist model" below):
 ```
-/hq --assist kimi --assist-models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3,T2=kimi-code/k3 --save
+/hq --assist kimi --assist-models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro --save
 /hq --assist codex,kimi --save
 ```
 Let assist workers take T3 or T4 as well (the default stops at T2; T3/T4 output always gets an independent review and failures go back to the host):
@@ -411,10 +411,10 @@ Needs: the `codex` CLI installed and logged in (`codex login`). Models may be le
 
 ```
 /hq --assist codex --save
-/hq --assist codex --assist-models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --assist-effort T0=low,T1=low,T2=medium --save
+/hq --assist codex --assist-models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --assist-effort T0=low,T1=medium,T2=xhigh --save
 ```
 ```bash
-python3 "$S" set --scope user --use codex --profile codex --models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --effort T0=low,T1=low,T2=medium
+python3 "$S" set --scope user --use codex --profile codex --models T0=gpt-6-luna,T1=gpt-6.2-sol,T2=gpt-6.2-sol --effort T0=low,T1=medium,T2=xhigh
 ```
 ```yaml
 assist:
@@ -422,7 +422,7 @@ assist:
   profiles:
     codex:
       models: {T0: gpt-6-luna, T1: gpt-6.2-sol, T2: gpt-6.2-sol}
-      effort: {T0: low, T1: low, T2: medium}
+      effort: {T0: low, T1: medium, T2: xhigh}
 ```
 
 #### Claude (Claude Code CLI)
@@ -451,17 +451,17 @@ Two routes; pick one (details in `skills/hq/references/hosts/kimi.md`).
 **Route 1: the native Kimi Code CLI.** CLI behavior verified on a real machine (kimi 2.7.3); Kimi models need an account with a Kimi Code subscription (the test account had none and got 403, so the models themselves are unconfirmed). Needs: Kimi Code CLI installed and `kimi login`. Model names are the aliases in `~/.kimi-code/config.toml` (list them with `grep '^\[models' ~/.kimi-code/config.toml`). Note: **no sandbox**; print mode allows every file, command and network access, so do not hand it read-only tasks. The CLI has no effort flag; each model runs at its default effort, so leave effort out.
 
 ```
-/hq --assist kimi --assist-models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3,T2=kimi-code/k3 --save
+/hq --assist kimi --assist-models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro --save
 ```
 ```bash
-python3 "$S" set --scope user --use kimi --profile kimi --models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3,T2=kimi-code/k3
+python3 "$S" set --scope user --use kimi --profile kimi --models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro
 ```
 ```yaml
 assist:
   use: [kimi]
   profiles:
     kimi:
-      models: {T0: kimi-code/kimi-for-coding-highspeed, T1: kimi-code/k3, T2: kimi-code/k3}
+      models: {T0: kimi-code/kimi-for-coding-highspeed, T1: kimi-code/k3.1-pro, T2: kimi-code/k3.1-pro}
 ```
 
 **Route 2: the claude CLI against the Anthropic-compatible API** (pay-as-you-go Moonshot API key). **Compiled from public docs, not run on a real machine**; take the API address and model names from the Moonshot console. First create the key file with mode 600:
@@ -497,17 +497,17 @@ To switch from route 2 to route 1, save again with `python3 "$S" set --scope use
 Needs: DeepSeek Harness installed. If the desktop app has not put `dsh` on PATH, the backend finds the bundled CLI (or set `HQ_DSH_BIN`). Without an `env_file` the key saved in the desktop app is used; to bill assist work separately, create a mode-600 file containing only `DEEPSEEK_API_KEY=<key>` and pass it with `--assist-env-file`. dsh efforts are only `off`/`low`/`high`/`max` (`medium` runs as `high`). Take model names from dsh's `list_subagent_models`; either `<provider>/<model>` or the bare model name works.
 
 ```
-/hq --assist dsh --assist-models T0=deepseek-v4-flash,T1=deepseek-v4-flash,T2=deepseek-v4-flash --assist-effort T0=low,T1=high,T2=high --save
+/hq --assist dsh --assist-models T0=deepseek-flash,T1=deepseek-flash,T2=deepseek-flash --assist-effort T0=low,T1=high,T2=high --save
 ```
 ```bash
-python3 "$S" set --scope user --use dsh --profile dsh --models T0=deepseek-v4-flash,T1=deepseek-v4-flash,T2=deepseek-v4-flash --effort T0=low,T1=high,T2=high
+python3 "$S" set --scope user --use dsh --profile dsh --models T0=deepseek-flash,T1=deepseek-flash,T2=deepseek-flash --effort T0=low,T1=high,T2=high
 ```
 ```yaml
 assist:
   use: [dsh]
   profiles:
     dsh:
-      models: {T0: deepseek-v4-flash, T1: deepseek-v4-flash, T2: deepseek-v4-flash}
+      models: {T0: deepseek-flash, T1: deepseek-flash, T2: deepseek-flash}
       effort: {T0: low, T1: high, T2: high}
       # env_file: ~/.hq/env/deepseek.env   # optional: only DEEPSEEK_API_KEY, mode 600
 ```
@@ -553,21 +553,21 @@ assist:
 Run on a real machine (agy 1.5.27; efforts rechecked on 1.5.30). Needs: the Antigravity CLI installed and logged in, with `agy models` listing models (set `HQ_AGY_BIN` if `agy` is not on PATH; paid accounts list multiple model families such as `gemini-helium-*`, `gemini-4-hydrogen-*`, `gemini-4-carbon-*`, `gemini-4-neon-*`, `claude-sonnet-5-5-*`, `claude-opus-5-5-*`). Most model names carry their effort as a suffix (`-low`, `-medium`, `-high`, `-xhigh`), so leave effort out; or use a bare name (such as `gemini-helium`) and set effort. Efforts per model family (checked on agy 1.5.30, helium on 1.6.1): helium, hydrogen and neon low–xhigh; carbon, claude-opus and claude-sonnet low–high; `gemini-pro-orchestrator*` none; no family has `none` or `max`. An effort the family lacks is moved to the nearest level and noted, so the task does not fail. The backend passes `--new-project` to isolate the worktree and cleans up the temporary project JSON on exit/stop. The workspace-write sandbox has no network, so do not hand it tasks that need the network; when the service is busy it returns 503, and hq disables it and gives the remaining tasks back to the host. Details in `skills/hq/references/hosts/antigravity.md`.
 
 ```
-/hq --assist antigravity --assist-models T0=gemini-helium-low,T1=gemini-helium-medium,T2=gemini-helium-high --save
+/hq --assist antigravity --assist-models T0=gemini-helium-medium,T1=gemini-helium-high,T2=gemini-helium-xhigh --save
 ```
 ```bash
-python3 "$S" set --scope user --use antigravity --profile antigravity --models T0=gemini-helium-low,T1=gemini-helium-medium,T2=gemini-helium-high
+python3 "$S" set --scope user --use antigravity --profile antigravity --models T0=gemini-helium-medium,T1=gemini-helium-high,T2=gemini-helium-xhigh
 ```
 ```yaml
 assist:
   use: [antigravity]
   profiles:
     antigravity:
-      models: {T0: gemini-helium-low, T1: gemini-helium-medium, T2: gemini-helium-high}
+      models: {T0: gemini-helium-medium, T1: gemini-helium-high, T2: gemini-helium-xhigh}
 ```
-Bare names with effort instead (same result; `xhigh` when T3 is handed out too):
+Bare names with effort instead (same result; Neon when T3 is handed out too):
 ```
-/hq --assist antigravity --assist-max T3 --assist-models T0=gemini-helium,T1=gemini-helium,T2=gemini-helium,T3=gemini-helium --assist-effort T0=low,T1=medium,T2=high,T3=xhigh --save
+/hq --assist antigravity --assist-max T3 --assist-models T0=gemini-helium,T1=gemini-helium,T2=gemini-helium,T3=gemini-4-neon --assist-effort T0=medium,T1=high,T2=xhigh,T3=xhigh --save
 ```
 
 #### Combining
@@ -591,11 +591,11 @@ assist:
   profiles:
     codex:
       models: {T0: gpt-6-luna, T1: gpt-6.2-sol, T2: gpt-6.2-sol}
-      effort: {T0: low, T1: low, T2: medium}
+      effort: {T0: low, T1: medium, T2: xhigh}
     antigravity:
-      models: {T0: gemini-helium-low, T1: gemini-helium-medium, T2: gemini-helium-high}
+      models: {T0: gemini-helium-medium, T1: gemini-helium-high, T2: gemini-helium-xhigh}
     kimi:                 # native Kimi Code CLI; for the claude CLI route add cli: claude and env_file
-      models: {T0: kimi-code/kimi-for-coding-highspeed, T1: kimi-code/k3, T2: kimi-code/k3}
+      models: {T0: kimi-code/kimi-for-coding-highspeed, T1: kimi-code/k3.1-pro, T2: kimi-code/k3.1-pro}
 ```
 
 ## Cross-model task packs: one coordinator, any model doing the work
@@ -941,12 +941,32 @@ Entirely voluntary, never uploaded automatically:
 | **Antigravity (Remote Cloud devbox / local `agy` & desktop)** | `hosts/antigravity.md` sections 2–6 | Native host (from v0.19.0) with two explicit morphologies: **Remote Cloud devbox** (`Workspace: "inherit"` + manual external `git worktree add`, 4–6 in-container subagents with `flock` for Docker IT, no W/B channel, scales across containers via **Channel F** federated multi-session `/hq --stay --fed`) and **Local desktop/CLI** (`Workspace="branch"/"share"`, local W channel `--new-project`, `transcript.jsonl` token usage); A channel defaults to `Model: "inherit"` unless the user explicitly asks to switch tiers |
 | Antigravity as an assist worker | `hosts/antigravity.md` section 7 | On another host, takes T0–T2 tasks (up to T3/T4 when `max_tier` says so) over the W channel (`--cli antigravity`, command `agy --new-project`); run on a real machine (agy 1.5.27, including paid multi-model families) |
 
+### How much the model matters
+
+**The quality and efficiency of hq depend first on the models you can use.** The plugin picks a suitable model and thinking depth from what is available; it cannot close the gap between models. On a host with weaker models, the same goal usually takes more rework, and hard tasks may not be done well.
+
+Coding scores of each vendor's strongest model in public benchmarks, as of 2026-12-22 (Artificial Analysis Coding Agent Index v2.1; the costliest `max` depth is excluded, its score is in parentheses):
+
+| Model | Coding score | Cost per task | Suggested tiers |
+|---|---|---|---|
+| Claude Opus 5.6 | 60 (60) | $3.11 | T0–T4 |
+| Gemini 4 Neon | 59 (no max) | $6.86 | T0–T4 |
+| GPT-6.3 Astra | 54 (55) | $2.15 | T0–T4 |
+| DeepSeek V4.1 Flash | 47 (49) | $0.36 | Code up to T1, other work T0 |
+| Kimi K3.1 Pro | 39 (49) | $2.50 | T0 |
+
+- **Run hard T3 and T4 tasks on Claude Code, Codex, or Antigravity with Gemini 4 Neon.** Gemini Helium, the default suggestion on Antigravity, scores 50 and suits work up to T2.
+- **DeepSeek and Kimi work better as assist workers**: let one of the hosts above coordinate and review, and hand them the simple tasks. DeepSeek scores lower but is very cheap, so it is good value for T1 code; Kimi mainly makes sense for using up a subscription you already have.
+- When a model is too weak for a task's tier, hq flags it with `⚠`. It does not quietly lower the tier or the review bar.
+- Rankings change as models ship, and benchmarks are not your project. Full data, sources and gaps are in `skills/hq/references/model-data.md`; use `/hq-retro` to see the real first-pass rate on your own work.
+
 ## Design highlights
 
 - **Orchestrate or not**: orchestration has a fixed overhead, so small tasks do not get sub-sessions.
 - **Parallelism serves total wall time**: shorten the critical path first; bundle small related tasks, and split only large tasks whose files do not overlap.
 - **Difficulty tiers**: scored on 5 dimensions in `calibration.md` into abstract tiers T0–T4, then mapped per host to concrete models (on Claude Code, haiku/low through opus/high). Tier choice includes the cost of failing and redoing; when difficulty is unclear, research first.
-- **Round up when unsure** (`calibration.md` rule 9): Codex, dsh and DeepSeek backends have cheaper quotas and go up a full tier; Claude Code raises only the thinking depth by one level by default (T2 moves to opus/low instead), and a full tier when the task is ambiguous or high-risk (adjust with `cost_weight` in the PLAYBOOK).
+- **Depth follows the model**: the same depth name means different quality on different models, so dispatch, `/hq --pack --model <model>`, assist workers, reviews and handoffs all look up the depth with `scripts/tier_effort.py` and flag a model that is too weak for the tier.
+- **Round up when unsure** (`calibration.md` rule 9): Codex, dsh and DeepSeek backends have cheaper quotas and go up a full tier; Claude Code raises only the thinking depth by one level by default (T2 moves to opus/low instead), and a full tier when the task is ambiguous or high-risk. T3 already uses the strongest model and stays put; only high risk or hard-to-automate verification raises its depth to high (adjust with `cost_weight` in the PLAYBOOK).
 - **Tiers depend only on difficulty, never on concurrency** (rule 11): when you ask to "run as many as possible", or there are many tasks, tight resources or quota, or rate limits, HQ runs fewer at once or queues them; it never lowers a model or thinking depth to fit more workers. It only does so when you explicitly say lower models are fine in order to run more, and even then data, security, top-tier tasks and all reviews stay put by default.
 - **Dynamic re-tiering**: sub-sessions send a checkpoint on out-of-scope derived work, unexpected difficulty or repeated failure; a stuck task is handed to a new session one tier higher that continues from its branch. No downgrade handoffs.
 - **Run-location routing**: tasks that need local resources always run locally; long tasks that can run in parallel go to the cloud; small tasks run in-process.
@@ -986,6 +1006,7 @@ Reference docs (skills/hq/references/)
   brief-template.md                      task brief template for sub-sessions (with verification level and checkpoints) and delivery format (with BLOCKERS)
   blockers.md                            capability-gap protocol: kinds, remedies, principles, preflight, how to tell the user
   handoff-template.md                    local-session handoff prompt template & new HQ takeover template (/hq --handoff)
+  model-data.md                          benchmark data, sources and tiering rules for every model (basis for tier picks)
   metrics-schema.md                      run-data format (JSONL, v1) and usage definitions
   playbook-template.md                   template for the project playbook .hq/PLAYBOOK.md (including authorization settings)
   roles/*.md                             role cards (product, design, architecture, engineering, QA, security, research, ops, legal, growth, business)
@@ -1011,6 +1032,9 @@ Scripts (skills/hq/scripts/)
   preflight.py                           the deterministic reads of step 1 (playbook, ledger, repository, CI triggers, resources, assist settings, doc stages); read-only, prints JSON
   merge-gate.py                          pre-merge gate shared by A/B/W/F: dispatch base vs candidate commit, uncommitted items, both ends of adds/deletes/renames, scope; `same` confirms it is still the reviewed commit
   record.py                              run records: batch registration, delivery states kept apart, facts filled at finish with only judgement typed in, validated on write, running alerts, ledger task table
+
+Repository maintenance (not installed with the plugin)
+  .claude/skills/hq-update-models/       /hq-update-models: researches the latest models online, updates the data tables, supported models and recommended depths, opens a PR
 
 Adapters and installation
   scripts/bump-version.sh                release: updates every version number in one go (--check only verifies)
@@ -1046,7 +1070,7 @@ dsh and some other tools cannot be installed in this repository's development en
 **To be verified** (details in section 5 of each host doc):
 - Codex: how the old and new concurrency-limit keys interact when both are set; whether `codex cloud` honors model/effort. (Template loading, tiers taking effect, monitoring, stopping and usage of native sub-agents were verified on a real machine on 2026-12-12; see section 8 of `hosts/codex.md`.)
 - dsh: where the desktop app's sub-agent model-routing setting is; the concurrency-limit config key; the non-interactive CLI command (whether it can be a W-channel worker); the range of `reasoning_effort`; how to read usage and cost; how to stop a sub-agent; the tool name for Schedule.
-- DeepSeek (paths 2 and 3): whether `CLAUDE_CODE_EFFORT_LEVEL=max` overrides the per-tier effort hq sets; whether `ANTHROPIC_DEFAULT_OPUS_MODEL` can be set to `deepseek-v4-pro`; whether `deepseek-flash` and `deepseek-v4-flash` are equivalent.
+- DeepSeek (paths 2 and 3): whether `CLAUDE_CODE_EFFORT_LEVEL=max` overrides the per-tier effort hq sets.
 - Claude Code: the flags for starting cloud tasks from the local CLI (channel D).
 - OpenCode: whether the `hq-t*` sub-agents are recognized and each tier's `model#variant` resolves; how to stop a sub-agent; token/cost fields in `opencode session export`; permission prompts when several background sub-agents run at once.
 - W backends: run `start/status/usage/stop` once each with `opencode run` and `cursor-agent -p` on your machine; check the flags are accepted and `usage` returns tokens (cursor's usage field names are unknown).
@@ -1069,7 +1093,7 @@ Ask codex to list the available agents and confirm hq-t0…hq-t4 are recognized.
 - run `/hq` on a small task (one T0, one T3) and check that the model and reasoning effort sub-agents actually used match the tier mapping, and note whether usage can be read.
 
 **Run one small task on the DeepSeek backend** (path 2): set the environment variables per `hosts/deepseek.md`, run `/hq` in a small repository with one T0 task and one T3 task, then check:
-- the model sub-agents actually used: flash for T0, pro for T3 (do not set `CLAUDE_CODE_SUBAGENT_MODEL`);
+- the model sub-agents actually used: flash for both T0 and T3 (set `ANTHROPIC_DEFAULT_OPUS_MODEL` as in `hosts/deepseek.md`; do not set `CLAUDE_CODE_SUBAGENT_MODEL`);
 - effort: run once with and once without `CLAUDE_CODE_EFFORT_LEVEL=max` and compare time and usage, to tell whether per-tier effort is overridden;
 - usage: whether tokens in `.hq/runs/*.jsonl` match the DeepSeek console bill (cost_usd is computed at Claude prices and is not reliable).
 

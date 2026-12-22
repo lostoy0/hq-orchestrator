@@ -31,6 +31,9 @@ import shutil
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import tier_effort  # noqa: E402
+
 TIERS = ["T0", "T1", "T2", "T3", "T4"]
 ASSIST_TIERS = TIERS              # max_tier may be any of T0–T4
 BASE_TIERS = TIERS[:3]            # tiers listed / filled even when max_tier is lower
@@ -38,8 +41,10 @@ HIGH_TIERS = TIERS[3:]            # T3, T4: only when max_tier reaches them (opt
 DEFAULT_MAX_TIER = "T2"
 # 由低到高；none–max 是服务端推理档位，ultra / persistent 是 Codex 客户端模式（2026-12-12 实测）
 EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
-# Default thinking depth per tier, same as adapters/tiers.tsv.
-TIER_EFFORT = {"T0": "low", "T1": "low", "T2": "medium", "T3": "medium", "T4": "high"}
+# Default thinking depth per tier for codex models tier_effort.py has no data on, by catalog class.
+# "mid" is the codex column of adapters/tiers.tsv for T0–T2, "strong" for T3–T4.
+CLASS_EFFORT = {"small": ("low", "medium", "high", "xhigh", "xhigh"), "mid": ("low", "medium", "xhigh", "xhigh", "xhigh"),
+                "strong": ("low", "medium", "medium", "high", "high")}
 KNOWN_CLIS = ["codex", "claude", "opencode", "cursor", "dsh", "antigravity", "kimi"]
 CLI_EXE = {"cursor": "cursor-agent", "antigravity": "agy"}
 CATALOG_CLIS = ["codex"]
@@ -539,6 +544,13 @@ def fit_effort(want, supported):
     return max(below, key=order.get) if below else min(known, key=order.get)
 
 
+def default_effort(tier, model):
+    """The depth for a catalog model at a tier: tier_effort.py when it knows the family, else by catalog class."""
+    rec = tier_effort.recommend(tier, model["slug"])
+    want = rec["effort"] if rec["family"] else CLASS_EFFORT[model["class"]][TIERS.index(tier)]
+    return fit_effort(want, model["efforts"])
+
+
 def suggest(cat):
     usable = [m for m in cat["models"] if m["listed"]]
     fresh = [m for m in usable if not m["retires_at"] and not m["old"]] or [m for m in usable if not m["retires_at"]] or usable
@@ -550,7 +562,7 @@ def suggest(cat):
         pick = next((by[c][0] for c in want[t] if by[c]), None)
         if not pick:
             continue
-        out[t] = {"model": pick["slug"], "effort": fit_effort(TIER_EFFORT[t], pick["efforts"]),
+        out[t] = {"model": pick["slug"], "effort": default_effort(t, pick),
                   "basis": "%s：%s" % (pick["class"], pick["description"] or "无说明")}
     return out
 
@@ -718,7 +730,6 @@ def check(eff, catalog_file=None, also=(), src=None):
         sug = suggest(cat)
         for t in (active_tiers(eff, p) if in_use else [t for t in TIERS if t in p.get("models", {})]):
             model = p.get("models", {}).get(t)
-            effort = p.get("effort", {}).get(t) or TIER_EFFORT[t]
             if not model:
                 if in_use and t in sug and (t in BASE_TIERS or t in opted_high(eff)):
                     fills.setdefault(name, {})[t] = sug[t]
@@ -730,6 +741,7 @@ def check(eff, catalog_file=None, also=(), src=None):
                 continue
             if m["retires_at"]:
                 warnings.append("%s：%s 的模型 %s 将于 %s 下线，建议换成 %s" % (name, t, model, m["retires_at"][:10], m["replaced_by"]))
+            effort = p.get("effort", {}).get(t) or default_effort(t, m)
             if m["efforts"] and effort not in m["efforts"]:
                 errors.append("%s：%s 的模型 %s 不支持思考深度 %s（支持 %s）" % (name, t, model, effort, ",".join(m["efforts"])))
     return errors, warnings, fills

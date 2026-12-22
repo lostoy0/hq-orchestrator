@@ -2254,6 +2254,8 @@ def build(runs, corrupt):
     models = group(tasks, lambda t: "%s/%s" % (t["model"] if isinstance(t.get("model"), str) else "unknown",
                                                t["effort"] if isinstance(t.get("effort"), str) else "unknown"), skip, norm)
     s_ = lambda t, k: t[k] if isinstance(t.get(k), str) else "unknown"
+    # the same model does code and non-code work at different quality, so tier mappings are judged per kind (3j)
+    kind_models = group(tasks, lambda t: "%s · %s/%s" % (s_(t, "kind"), s_(t, "model"), s_(t, "effort")), skip, norm)
     hosts = group(tasks, lambda t: "%s/%s" % (s_(t, "host"), s_(t, "channel")), skip, norm)
     extra, unattr, unattr_major = attribute_runs(runs)
     # 辅助执行者（v0.5.0 可选字段 assist）：null/缺失时 F 通道单列为 fed/<tier>，其余记为 main/<tier>（主宿主自己的模型）
@@ -2313,7 +2315,7 @@ def build(runs, corrupt):
                                 for i in ids]},
         # total tokens including cache reads (tokens_incl_cache_read, or subagent_tokens= in notes): its own measure
         "usage_incl_cache_read": usage_incl_cache_read(tasks),
-        "by_tier": tiers, "by_model": models, "by_host_channel": hosts, "by_assist": assist,
+        "by_tier": tiers, "by_model": models, "by_kind_model": kind_models, "by_host_channel": hosts, "by_assist": assist,
         "efficiency": effs,
         "cost": cost_by_kind(tasks),
         "adjust": adjust(tasks),
@@ -2552,6 +2554,13 @@ def render_md(rep):
                    [[d, r["value"], r["n"], f(r["first_pass_rate"], "p"), ci_s(r["first_pass_ci"]), f(r["escalation_rate"], "p"),
                      ci_s(r["escalation_ci"]), note(r)]
                     for d, rows in rep["by_score"].items() for r in rows])
+    if any(not g["key"].startswith("unknown · ") for g in rep["by_kind_model"]):
+        L += ["", "## 3j. 按任务类型 × 模型/思考深度（判断选档映射用这张表；每组至少 5 个任务再下结论）", ""] + table(
+            ["任务类型 · 模型/深度", "n", "一次通过率", "一次通过率 95% 区间", "首轮无返工率", "升档率", "平均 cost_usd",
+             "actual/est 中位数", "备注"],
+            [[g["key"], g["n"], fp_cell(g), ci_s(g["first_pass_ci"]), fp_cell(g, "first_round_clean_rate"),
+              f(g["escalation_rate"], "p"), f(g["avg_cost_usd"]), f(g["ratio_median"]),
+              "样本不足（<5）" if g["n"] < 5 else ""] for g in rep["by_kind_model"]])
     L += ["", "## 4. 效率", ""]
     has_wait = any(e.get("wait_n") for e in rep["efficiency"])
     def erow(e):
