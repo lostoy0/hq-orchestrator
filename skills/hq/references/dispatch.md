@@ -58,13 +58,13 @@ python3 <scripts>/dispatch.py --watch --only antigravity
 - 启动失败或不明都不自动重派。先到平台上看有没有会话在跑，再 `--retry <会话ID>`，或让 HQ 返工、取消。
 - Antigravity 的任务会一直连到交付（最多 2 小时），`--once` 也因此等到交付才退出，等的时候不再认领新任务；加 `--detach` 则开工就断开。任务开工后很久没动静（状态里写“已超过预计用时 2 倍”），多半是断开后云端停住了：在本机 `agy --remote-agent` 里用 `/resume` 打开那个会话，它会接着跑。
 - **本机执行要单独允许**：这次运行加 `--allow-local`，或让用户在终端里运行一次 `dispatch.py --authorize --allow-local` 一直允许（再运行不带它的 `--authorize` 收回）。没允许时本机任务只报告、不跑。
-- 本机任务走 `cli-worker.sh`：单独的工作目录、CLI 自己的沙箱，跑完由派发器推送 `hq/<会话ID>` 并登记结果。默认同时最多 2 个（`--max-local`），还要 `resources.sh` 说有空位。
+- 本机任务走 `cli-worker.sh`：单独的工作目录、CLI 自己的沙箱，跑完由派发器推送 `hq/<会话ID>` 并登记结果。默认同时最多 2 个（`--max-local`），还要 `resources.sh` 说有空位。第一次用的目录和本机分支叫 `<会话ID>`，返工或重派用 `<会话ID>-a<尝试>c<认领>`；都不自动删，合入后用 `cli-worker.sh clean --id <名字>` 清理。
 - 本机的授权、日志、运行记录在 `~/.hq/dispatch/`，不进仓库。
 
 | 平台 | 云端 | 本机 | 说明 |
 |---|---|---|---|
 | Antigravity | 能 | 能 | 见 `hosts/antigravity.md`；`gemini-pro-orchestrator*` 不能指定思考深度，拒绝 |
-| Claude Code | 能 | 能 | 见 `hosts/claude-code.md` |
+| Claude Code | 能 | 能 | 见 `hosts/claude-code.md`；Opus 4.6、Sonnet 4.6 没有 xhigh，更早的型号不能指定思考深度，拒绝。组织给思考深度设了上限时，超出的会被平台降到上限，派发器看不到，别写超过上限的档 |
 | Codex | 能，要 codex 0.180.0 或更新 | 能 | 见 `hosts/codex.md` 第 9 节；版本旧会提示 `codex update` |
 | DeepSeek | 没有 | 能 | 只有 low、high、max 三档，写 medium 会被拒绝 |
 | Kimi、Cursor、OpenCode | — | — | 不能指定思考深度，或没核实过指定了是否生效，拒绝派发；手贴提示词照常可用 |
@@ -109,7 +109,7 @@ python3 <scripts>/coord.py status
 
 - `/hq --stop`：主会话先停下自动接力，再 `coord.py pause`，所有机器的派发器都不再启动新任务。
 - 本机 `dispatch.py --stop`：立即停本机，再写同样的暂停标记；断网写不上会说明，网络好了再运行一次。
-- 两种都**不会停掉已经在跑的任务**：云端的到平台上停；本机的用 `cli-worker.sh stop --id <会话ID>`，或 `coord.py cancel`（派发器看到取消就会停掉它）。恢复用 `coord.py resume` 或 `dispatch.py --resume`。
+- 两种都**不会停掉已经在跑的任务**：云端的到平台上停；本机的用 `cli-worker.sh stop --id <名字>`（见第 3 节），或 `coord.py cancel`（派发器看到取消就会停掉它）。恢复用 `coord.py resume` 或 `dispatch.py --resume`。
 
 ## 8. 要知道的限制
 

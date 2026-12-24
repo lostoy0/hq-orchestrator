@@ -56,6 +56,15 @@ class Where(RunBase):
         self.run_d("--once", "--allow-local", rc=1)
         self.assertEqual((self.states()["p1-s1"], len(self.calls())), (("dispatch_unknown", "cli_failed"), 1))
 
+    def test_possibly_started_is_never_a_definite_failure(self):
+        """服务忙的字样和“可能已经建了”一起出现，或模型的话把输出冲掉了开头：都不能当成确定没启动。"""
+        for n, mode in ((1, "maybe429"), (2, "flood")):
+            self.publish(self.codex(n), pack="p%d" % n)
+            self.mode(mode)
+            out = self.run_d("--once", "--allow-local", "--task", "p%d-s%d" % (n, n), rc=1)
+            self.assertEqual(self.states()["p%d-s%d" % (n, n)][0], "dispatch_unknown", out)
+            self.assertNotIn("不会自动改到本机", out)
+
     # ---------- auto ----------
     def test_auto_is_the_cloud_except_for_must_local_tasks(self):
         out = self.publish(self.codex(1, tier="T0"), self.batch(2), self.codex(3, must_local="要用这台电脑的模拟器"), pack="p1")
@@ -97,6 +106,65 @@ class Where(RunBase):
         self.assertEqual(self.coord("rework", "--id", "p2-s2", "--note-file", note, "--where", "local")["where"], "local")
         self.assertEqual(self.state("p2-s2")["where"], "local")
 
+    def rework(self, sid, *args):
+        return self.coord("rework", "--id", sid, "--note-file", self.write(self.tmp, "n.md", "再改一下"), *args)
+
+    def test_local_rework_keeps_earlier_work_and_directories(self):
+        self.publish(self.codex(1), pack="p1", where="local")
+        self.run_d("--once", "--allow-local")
+        first = self.git("ls-remote", self.origin, "refs/heads/hq/p1-s1").split()[0]
+        self.rework("p1-s1")
+        self.run_d("--once", "--allow-local")
+        self.assertEqual(self.states()["p1-s1"], ("delivered", ""))
+        second = self.git("ls-remote", self.origin, "refs/heads/hq/p1-s1").split()[0]
+        self.git("merge-base", "--is-ancestor", first, second)
+        self.assertNotEqual(first, second)
+        for d in ("p1-s1", "p1-s1-a2c1"):
+            self.assertTrue(os.path.isdir(os.path.join(self.hq, ".hq/worktrees", d)))
+
+    def record_only(self, sid, base):
+        """云端执行端写不了协同分支时，把记录放进 hq/<会话ID> 上的空提交。"""
+        msg = "chore: 任务记录\n\nHQ-Dispatch-Record: {}"
+        c = self.git("commit-tree", base + "^{tree}", "-p", base, "-m", msg)
+        self.git("push", "-q", "origin", "%s:refs/heads/hq/%s" % (c, sid))
+        return c
+
+    def test_local_after_cloud_left_only_records(self):
+        self.publish(self.codex(1), pack="p1")
+        self.mode("noeffort")
+        self.run_d("--once", rc=1)
+        rec = self.record_only("p1-s1", self.base)
+        self.rework("p1-s1", "--where", "local")
+        self.run_d("--once", "--allow-local")
+        self.assertEqual(self.states()["p1-s1"], ("delivered", ""))
+        self.git("fetch", "-q", "origin", "hq/p1-s1")
+        self.git("merge-base", "--is-ancestor", rec, "FETCH_HEAD")
+
+    def test_work_that_cannot_be_pushed_is_reported_and_stops_nothing(self):
+        self.publish(self.codex(1), self.codex(2), pack="p1", where="local")
+        self.write(self.hq, "other.txt", "x")
+        self.git("add", "other.txt")
+        self.git("commit", "-qm", "别人的提交")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/hq/p1-s1")
+        self.git("reset", "-q", "--hard", self.base)
+        out = self.run_d("--once", "--allow-local", "--max-local", "1", rc=1)
+        self.assertIn("推不上", out)
+        self.assertEqual({k: v[0] for k, v in self.states().items()}, {"p1-s1": "failed", "p1-s2": "delivered"})
+
+    def test_effort_variable_does_not_override_the_task(self):
+        self.publish(self.codex(1), self.codex(2, must_local="x"), pack="p1")
+        self.run_d("--once", "--allow-local", env={"CLAUDE_CODE_EFFORT_LEVEL": "max"})
+        self.assertEqual([c["level"] for c in self.calls()], [None, None])
+
+    def test_interrupted_claim_is_not_continued_in_another_mode(self):
+        self.publish(self.codex(1), pack="p1")
+        code = ("import sys,os;sys.path.insert(0,%r);import dispatch as d;d.Dispatcher.launch=lambda *_:os._exit(9);"
+                "d.main(['--repo',%r,'--interval','0.1'])" % (SCRIPTS, self.hq))
+        subprocess.run([sys.executable, "-c", code], stdin=subprocess.DEVNULL, capture_output=True)
+        self.assertEqual(self.states()["p1-s1"][0], "claimed")
+        self.run_d("--once", "--where", "local", "--allow-local", rc=1)
+        self.assertEqual((self.states()["p1-s1"], self.calls()), (("failed", "interrupted"), []))
+
     # ---------- 拒绝 ----------
     def test_refused_unless_model_and_depth_are_exact(self):
         cases = [({"model": "k3.1-pro", "platform": "kimi", "effort": "high"}, "Kimi"), ({"model": "x-1", "platform": "cursor", "effort": "high"}, "Cursor"),
@@ -113,6 +181,13 @@ class Where(RunBase):
         self.assertEqual(set(coord.MODELS) - set(coord.NO_DEPTH), set(dispatch.LOCAL_CLI))
         for p in coord.CLOUD:
             self.assertTrue(dispatch.backend(p).NAME == p)
+
+    def test_claude_depths_follow_each_version(self):
+        ok = [("opus", "xhigh"), ("claude-opus-5-6", "max"), ("opus-4-7", "xhigh"), ("sonnet-5", "xhigh"), ("haiku-5-5", "high"), ("claude-fable-5-2", "max"),
+              ("claude-opus-4-6", "max"), ("sonnet-4-6", "high")]
+        bad = [("claude-opus-4-6", "xhigh"), ("sonnet-4-6", "xhigh"), ("claude-haiku-4-5", "high"), ("claude-sonnet-4-5", "max"), ("claude-opus-4-1", "low")]
+        self.assertEqual([x for x in ok if coord.model_error("claude", *x)], [])
+        self.assertEqual([x for x in bad if not coord.model_error("claude", *x)], [])
 
     def test_plan_fields_are_checked(self):
         for kw, why in (({"must_locl": "x"}, "must_locl"), ({"local": True}, "must_local"), ):

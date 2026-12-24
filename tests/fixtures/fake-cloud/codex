@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """假的 codex：认 `exec --cloud`（像真的一样建好会话先输出 thread.started，再一直输出到结束）和本机的 `exec`。
-mode 文件：old 没有 --effort；noeffort 云端不支持这个深度；maybe 报“可能已经建了”；其余正常。"""
+mode 文件：old 没有 --effort；noeffort 云端不支持这个深度；maybe 报“可能已经建了”；maybe429 同时带服务忙；flood 开工前输出很多；norecord 只能把记录写进代码分支；其余正常。"""
 import json
 import os
 import re
@@ -21,14 +21,14 @@ if args == ["exec", "--help"]:
 
 def note(**kw):
     with open(os.path.join(D, "calls.jsonl"), "a") as fh:
-        fh.write(json.dumps(dict(kw, argv=args, cwd=os.getcwd(), pid=os.getpid()), ensure_ascii=False) + "\n")
+        fh.write(json.dumps(dict(kw, argv=args, level=os.environ.get("CLAUDE_CODE_EFFORT_LEVEL"), cwd=os.getcwd(), pid=os.getpid()), ensure_ascii=False) + "\n")
 
 
 if "--cloud" not in args:                                # 本机执行：由 cli-worker.sh 从标准输入给任务说明
     text = sys.stdin.read()
     note(sid="local")
     m = re.search(r"入口 (src/m\d)/", text)
-    with open(os.path.join(m.group(1), "local.py"), "w") as fh:
+    with open(os.path.join(m.group(1), "local.py"), "a") as fh:
         fh.write("n = 1\n")
     print("{}")
     sys.exit(0)
@@ -37,10 +37,17 @@ sid = re.search(r"会话ID (\S+?)，", prompt).group(1)
 note(sid=sid, tty=os.isatty(0))
 if mode == "noeffort":
     sys.exit("Error: Unsupported --effort level for --cloud. Try low, medium, or high.")
+if mode == "maybe429":
+    print("Error: thread/start failed: 429 Too Many Requests; request outcome may be unknown", flush=True)
+    time.sleep(60)
 if mode == "maybe":
     sys.exit("Error: thread/start failed: gRPC failed; request outcome may be unknown: RpcStatus { code: 3, .. } (code -32000)")
 print('{"type":"thread.started","thread_id":"6b2ce540-b3dc-83e8-bfdb-82e036083051"}')
 print('{"type":"item.completed","item":{"type":"agent_message","text":"Not logged in. You have hit your usage limit"}}', flush=True)
+if mode == "flood":
+    for _ in range(600):
+        print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "x" * 1000 + " Not logged in"}}), flush=True)
+    sys.exit(0)
 subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.realpath(__file__)), "cloud.py"), prompt], start_new_session=True,
                  stdin=subprocess.DEVNULL, stdout=open(os.path.join(D, "cloud-%s.log" % sid), "ab"), stderr=subprocess.STDOUT)
 time.sleep(60)

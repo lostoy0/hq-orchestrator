@@ -7,7 +7,7 @@
 - 仓库取自当前目录的 GitHub 远程；建好会话先输出 `{"type":"thread.started","thread_id":…}`，之后一直输出到这一轮结束；
 - 对本地进程发 SIGKILL，云端那一轮照常跑完；
 - 云端默认的文件系统是只读的（包括 .git），要在会话里申请权限才能写，由平台自动审批；克隆到临时目录再做可以提交，
-  推送只试过 --dry-run。NOTE 就是告诉执行端这一点；
+  也能真实推送。NOTE 放在提示词最前面讲明这件事；luna 看了也常常不申请权限就结束；
 - `thread/start failed: … request outcome may be unknown`：会话可能已经建了，按“启动不明”处理。
 没有实测过的：下面 FAILURES 里除“深度不支持”以外的提示文字，取自 0.180.0 源码或同类提示。
 """
@@ -28,9 +28,11 @@ FAILURES = (
 )
 CREATED = re.compile(r'"type"\s*:\s*"thread\.started"\s*,\s*"thread_id"\s*:\s*"([0-9A-Za-z-]{8,64})"')
 ERROR_EVENT = re.compile(r'\{"type":"(?:error|turn\.failed)".*?(?=\{"type":"|\Z)', re.S)
-NOTE = ("\n\n环境提示：这个环境的仓库目录（包括 .git）可能默认只读。上面的命令因为只读失败，不算“不在正确的仓库里”："
-        "用 `mktemp -d` 新建一个临时目录，把 origin 克隆进去，之后所有步骤都在这个克隆里做，它就是只给本任务用的全新副本。"
-        "写文件、联网、提交和推送需要权限时，按平台的方式申请后重试同一条命令。")
+NOTE = ("先读这段环境说明：这个环境的命令默认在只读、不能联网的沙箱里运行，连 mktemp、git fetch 都会报 Read-only file system。这是正常的，"
+        "不算任务失败，不要因此停下：凡是要写文件或联网的命令（建目录、改文件、git clone、fetch、commit、push），"
+        "一律用命令工具的提权参数申请在沙箱外运行，平台会自动审批；申请被明确拒绝才算失败。\n"
+        "自带的仓库目录不要用。第一条命令就申请权限运行：`D=$(mktemp -d) && git clone -q \"$(git remote get-url origin)\" \"$D/repo\" && echo \"$D/repo\"`，"
+        "下面说的“仓库根目录”就是它输出的这个目录：它是只给本任务用的全新副本，之后每条命令都在它里面运行。\n\n")
 
 
 def binary():
@@ -54,7 +56,7 @@ def probe(dirs):
 
 
 def argv(job):
-    return [binary(), "exec", "--cloud", "--json", "-m", job["model"], "--effort", job["effort"], job["prompt"] + NOTE]
+    return [binary(), "exec", "--cloud", "--json", "-m", job["model"], "--effort", job["effort"], NOTE + job["prompt"]]
 
 
 def created(text):

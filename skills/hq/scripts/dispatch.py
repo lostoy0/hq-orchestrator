@@ -81,6 +81,11 @@ def backend(platform):
     return mod
 
 
+def cli_env():
+    """The environment for a CLI: without the variable that outranks Claude Code's --effort."""
+    return {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_EFFORT_LEVEL"}
+
+
 class Terminal:
     """One CLI in a pseudo-terminal. A thread keeps reading and answers the queries a real terminal would answer."""
     ANSWERS = ((b"\x1b[6n", b"\x1b[1;1R"), (b"\x1b[c", b"\x1b[?62;c"), (b"\x1b[0c", b"\x1b[?62;c"), (b"\x1b[>c", b"\x1b[>0;10;1c"),
@@ -91,7 +96,7 @@ class Terminal:
     def __init__(self, argv, cwd):
         master, slave = os.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 160, 0, 0))
-        env = dict(os.environ, TERM=os.environ.get("TERM") if os.environ.get("TERM") not in (None, "", "dumb") else "xterm-256color")
+        env = dict(cli_env(), TERM=os.environ.get("TERM") if os.environ.get("TERM") not in (None, "", "dumb") else "xterm-256color")
         if "CLAUDECODE" in env:          # 从 Claude Code 会话里运行时，不让启动的 CLI 以为自己是嵌套会话
             env = {k: v for k, v in env.items() if not k.startswith("CLAUDE") or k == "CLAUDE_CONFIG_DIR"}
         try:
@@ -128,7 +133,9 @@ class Terminal:
                         pass
             tail = seen[-8:]
             with self.lock:
-                self.raw = (self.raw + data)[-400000:]
+                self.raw += data
+                if len(self.raw) > 400000:                   # 开头留着：“会话已建好”那一行在开头，丢了就会把模型的话当成报错
+                    self.raw = self.raw[:50000] + self.raw[-300000:]
 
     def text(self):
         with self.lock:
@@ -451,7 +458,8 @@ class Dispatcher:
             k = now["claim"] + 1
             job.update(id=sid, pack_id=p["id"], attempt=now["attempt"], claim=k, platform=att["platform"], model=att["model"], effort=att["effort"],
                        channel=channel, title=now["title"], key="%s/a%d/%d" % (sid, now["attempt"], k), nonce=nonce, start_from=att["start_from"], start_branch=att.get("start_branch") or "hq/" + sid,
-                       base=att["base_sha"], owns=t["task"]["writes"] + t["task"]["convergent"], tasks=t["task"]["tasks"],
+                       worker=sid if now["attempt"] == k == 1 else "%s-a%dc%d" % (sid, now["attempt"], k),      # 上次的目录和分支留着，不删也不撞
+                       base=att["base_sha"], target=att["target"], owns=t["task"]["writes"] + t["task"]["convergent"], tasks=t["task"]["tasks"],
                        brief=(files[s.tree[d + "brief.md"][1]] or b"").decode("utf-8"))
             out = {d + "claim-%d.json" % k: dump(hq.record(
                 "claim", pack_id=p["id"], id=sid, attempt=now["attempt"], claim=k, dispatcher=self.me, nonce=nonce, channel=channel,
@@ -589,18 +597,18 @@ class Dispatcher:
         alive, text = job["term"].alive(), job["term"].text()
         log = self.cli_text(job)
         ref = job["be"].created(log) or job["be"].created(text)
-        hit = job["be"].failure(re.sub(r"\s+", "", text))     # 只看界面：CLI 自己的日志里，正常启动也会出现“没登录”
+        squeezed, maybe = re.sub(r"\s+", "", text), getattr(job["be"], "MAY_HAVE_STARTED", None)
+        maybe = bool(maybe and re.search(maybe, squeezed, re.I))
+        hit = job["be"].failure(squeezed)                    # 只看界面：CLI 自己的日志里，正常启动也会出现“没登录”
         if hit:
-            return self.finish(job, "unknown" if ref and hit[0] != "project_not_found" else "failed", hit[0], hit[1], ref)
+            return self.finish(job, "unknown" if maybe or ref and hit[0] != "project_not_found" else "failed", hit[0], hit[1], ref)
         waited = (time.monotonic() - job["t0"]) / 60.0
         limit = self.a.start_timeout if self.a.start_timeout is not None else job["be"].START_TIMEOUT_MIN
         done = not alive and ref and job["term"].proc.returncode == 0 and getattr(job["be"], "EXITS_WHEN_CREATED", False)
         if not alive and not done and waited * 60 > job.setdefault("grace", waited * 60 + 2 * self.interval):
             code = job["term"].proc.returncode               # 输出只留在本机日志：协同分支可能是公开的
             say("%s 的输出结尾：%s" % (job["id"], cx.SECRET_HINTS.sub("[已隐藏]", " ".join(text.split()))[-300:]))
-            maybe = getattr(job["be"], "MAY_HAVE_STARTED", None)
-            maybe = ref or code == 0 or (maybe and re.search(maybe, re.sub(r"\s+", "", text), re.I))
-            return self.finish(job, "unknown" if maybe else "failed", "cli_failed",
+            return self.finish(job, "unknown" if ref or code == 0 or maybe else "failed", "cli_failed",
                                "CLI 已退出（退出码 %s），没看到开工标记；输出在派发那台机器的本机日志里" % code, ref)
         if waited > limit:
             return self.finish(job, "unknown", "start_timeout", "启动 %d 分钟还没有开工标记" % waited, ref)
@@ -608,12 +616,24 @@ class Dispatcher:
     # ---------- local channel ----------
     def worker(self, *args):
         p = subprocess.run(["bash", os.path.join(HERE, "cli-worker.sh")] + list(args), cwd=self.ctx.top, stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+                           stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, env=cli_env())
         return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
 
     def exec_ns(self, job):
         return argparse.Namespace(task="%s/%s/a%d" % (job["pack_id"], job["id"], job["attempt"]), claim=job["claim"], executor="cli-worker（本机）",
                                   model=job["model"], depth=job["effort"], code_branch=None)
+
+    def local_start(self, job):
+        """The commit a local worker starts from: the attempt's start, plus record-only commits already on hq/<id>,
+        so that its work can be pushed there without force."""
+        co, start = self.co, job["start_from"]
+        head, cand = hq.code_candidate(co, "hq/" + job["id"])
+        if not co.rev(start):
+            co.fetch_refs("+refs/heads/%s:refs/remotes/%s/%s" % (job["start_branch"], co.remote, job["start_branch"]))
+        if head and cand != start and co.is_ancestor(start, cand):
+            hq.fetch_target(self.ctx, job["target"])         # 登记记录下面只有目标分支自己的提交，也可以接着用
+            cand = start if co.is_ancestor(cand, "refs/remotes/%s/%s" % (co.remote, job["target"])) else cand
+        return head if head and cand == start else start
 
     def launch_local(self, job):
         brief = self.home.path(os.path.join("logs", job["key"].replace("/", "-") + ".brief.md"))
@@ -621,9 +641,13 @@ class Dispatcher:
             fh.write(job["brief"])
         job.update(launched_at=now_utc(), t0=time.monotonic())
         self.journal(job["key"], phase="launching", launched_at=job["launched_at"])
-        if not self.co.rev(job["start_from"]):
-            self.co.fetch_refs("+refs/heads/%s:refs/remotes/%s/%s" % (job["start_branch"], self.co.remote, job["start_branch"]))
-        args = ["start", "--id", job["id"], "--cli", LOCAL_CLI[job["platform"]], "--model", job["model"], "--brief", brief, "--base", job["start_from"]]
+        try:
+            start = self.local_start(job)
+        except CoordError as e:
+            say("取不到 %s 的起点：%s" % (job["id"], e))
+            self.finish(job, "failed", "interrupted", "取不到代码的起点，没有启动")
+            return None
+        args = ["start", "--id", job["worker"], "--cli", LOCAL_CLI[job["platform"]], "--model", job["model"], "--brief", brief, "--base", start]
         if job["effort"]:
             args += ["--effort", job["effort"]]
         for x in job["owns"]:
@@ -643,17 +667,31 @@ class Dispatcher:
             say("%s 的开工标记没写上：%s" % (job["id"], e))
         return job
 
+    def push_work(self, job, head, br):
+        """True: pushed. False: it cannot be pushed. None: look again later. Raises only when the remote cannot be reached,
+        so one task that cannot be pushed never stops the others."""
+        rc, _, err = self.co.git("push", "-q", self.co.remote, "%s:refs/heads/%s" % (head, br), timeout=300)
+        if rc == 0 or self.co.ls_remote("refs/heads/" + br).get(br) == head:
+            return True
+        job["pushes"] = job.get("pushes", 0) + 1
+        say("%s 推不上 %s：%s" % (job["id"], br, cx.SECRET_HINTS.sub("[已隐藏]", scrub(" ".join(err.split())))[-300:]))
+        if re.search(r"non-fast-forward|fetch first", err) or job["pushes"] >= 5:
+            return False
+        job["next"] = time.monotonic() + 10 * self.interval
+        return None
+
     def watch_local(self, job, view):
+        wid = job.get("worker") or job["id"]
         if view is None or view["state"] in hq.TERMINAL:
-            say("%s 已结束或取消，停掉本机任务；改动留在 .hq/worktrees/%s" % (job["id"], job["id"]))
-            self.worker("stop", "--id", job["id"])
+            say("%s 已结束或取消，停掉本机任务；改动留在 .hq/worktrees/%s" % (job["id"], wid))
+            self.worker("stop", "--id", wid)
             self.active.pop(job["key"], None)
             self.journal(job["key"])
             return
         if time.monotonic() < job.get("next", 0):
             return
         job["next"] = time.monotonic() + min(5, self.interval)
-        rc, out, err = self.worker("status", "--id", job["id"])
+        rc, out, err = self.worker("status", "--id", wid)
         try:
             st = json.loads(out)
         except ValueError:
@@ -662,21 +700,24 @@ class Dispatcher:
             return
         ns, co, br = self.exec_ns(job), self.co, "hq/" + job["id"]
         commit = st.get("commit") or {}
-        head = co.rev("refs/heads/" + br)
+        head = co.rev("refs/heads/hq/" + wid)
         rec = {"schema": cx.SCHEMA, "id": job["id"], "attempt": job["attempt"], "claim": job["claim"], "kind": "result", "code_branch": br,
                "executor": ns.executor, "model": job["model"], "effort": job["effort"], "finished_at": now_utc()}
-        if st.get("state") == "done" and commit.get("result") == "committed" and head:
-            rc, _, err = co.git("push", "-q", co.remote, "%s:refs/heads/%s" % (head, br), timeout=300)
-            if rc != 0 and co.ls_remote("refs/heads/" + br).get(br) != head:
-                raise CoordError("push_failed", "%s 推不上去: %s" % (br, err[-200:]), 3)
+        done = st.get("state") == "done" and commit.get("result") == "committed" and bool(head)
+        pushed = done and self.push_work(job, head, br)
+        if pushed is None:
+            return
+        if done and not pushed:
+            rec.update(status="FAILED", reason="blocked", note="做完了，但推不上 %s（原因在派发那台机器的终端输出里）；提交 %s 留在那台电脑的分支 hq/%s" % (br, head, wid))
+        elif done:
             extra = commit.get("unowned") or []
             rec.update(status="DONE", done=job["tasks"], remaining="none", target="", base=job["base"], candidate=head,
                        diff_stat=co.out("diff", "--no-renames", "--shortstat", job["base"], head) or "0 files changed", review="未独立审查",
-                       ci=cx.NOT_PROVIDED, cleanup="worktree 保留在本机 .hq/worktrees/%s" % job["id"],
+                       ci=cx.NOT_PROVIDED, cleanup="worktree 保留在本机 .hq/worktrees/%s" % wid,
                        risks="归属外的改动没有提交：%s" % ", ".join(map(str, extra))[:500] if extra else "none", minutes=st.get("minutes"))
         else:
             rec.update(status="FAILED", reason="aborted", note="本机执行没有交付（%s，%s）：看 cli-worker.sh status --id %s" % (
-                st.get("state"), commit.get("result") or "没有提交", job["id"]))
+                st.get("state"), commit.get("result") or "没有提交", wid))
         cx.put_record(co, ns, rec)
         self.active.pop(job["key"], None)
         self.journal(job["key"])
@@ -704,7 +745,7 @@ class Dispatcher:
             if not open_ or (a.get("start") and j["channel"] == "cloud"):
                 self.journal(key)
             elif j["channel"] == "local" and j["phase"] in ("launching", "launched"):
-                rc, _o, _e = self.worker("status", "--id", j["id"])
+                rc, _o, _e = self.worker("status", "--id", j.get("worker") or j["id"])
                 if rc == 0:
                     say("接着等本机任务 %s" % j["id"])
                     self.active[key] = job
@@ -713,7 +754,7 @@ class Dispatcher:
             elif j["phase"] in ("claiming", "claimed"):       # 启动之前一定先记 launching，所以这里可以确定没启动过
                 # 只有它仍是最新一次认领、还在“已认领”、离判定不明还早，才接着启动；否则别处可能已经重派
                 fresh = (hq.minutes_since(c["claimed_at"], hq.datetime.datetime.now(hq.datetime.timezone.utc)) or 0) < hq.CLAIM_STALE_MIN - 10
-                same = (v["state"], v["attempt"], v["claim"]) == ("claimed", j["attempt"], j["claim"])
+                same = (v["state"], v["attempt"], v["claim"], self.where(v)) == ("claimed", j["attempt"], j["claim"], j["channel"])
                 pr = self.ready(j["platform"])[1] if j["channel"] == "cloud" and same and fresh and self.wanted(v) else None
                 if not pr or not pr["ok"] or self.home.stopped() or snap.paused():
                     self.finish(job, "failed", "interrupted", "派发器中断，没有启动")
@@ -887,6 +928,7 @@ class Dispatcher:
                   self.repo, self.co.branch, self.max,
                   "本机执行  允许：标明必须本地的任务，和用 local 方式派的任务，会在这台电脑上用你的 CLI 直接跑。\n"
                   "          能往这个仓库推送的人都能让你的电脑执行任务说明里的事；隔离靠各 CLI 自己的沙箱和单独的工作目录。" if local
+                  else "本机执行  只这一次运行允许（--allow-local），不记下来：这次的本机任务会在这台电脑上用你的 CLI 直接跑" if self.a.allow_local
                   else "本机执行  不允许", self.home.path("auth.json")))
         if input("输入 yes 允许：").strip().lower() != "yes":
             raise CoordError("not_authorized", "没有授权，未派发", 2)

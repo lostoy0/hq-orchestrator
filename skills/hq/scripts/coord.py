@@ -63,7 +63,11 @@ MODELS = {
     "antigravity": ((r"gemini-(?:helium|4-hydrogen|4-neon)", LMHX),
                     (r"gemini-4-(?:carbon|argon)|claude-(?:opus|sonnet)-5-5", LMHX[:3]),
                     (r"gemini-pro-orchestrator(?:-neon|-argon)?", ())),
-    "claude": ((r"(?:claude-)?(?:opus|sonnet|haiku|fable)(?:-\d{1,2}){0,2}", LMHX + ("max",)),),
+    # 各型号支持的档位见 code.claude.com/docs/en/model-config（2026-12-24 核对）；不支持的档位 CLI 会悄悄换成别的，所以按型号写死
+    "claude": ((r"(?:claude-)?(?:fable(?:-\d{1,2}){0,2}|opus(?:-4-[7-9]|-[5-9](?:-\d{1,2})?)?|sonnet(?:-[5-9](?:-\d{1,2})?)?|haiku(?:-5-5)?)",
+                LMHX + ("max",)),
+               (r"(?:claude-)?(?:opus|sonnet)-4-6", LMHX[:3] + ("max",)),
+               (r"(?:claude-)?(?:opus|sonnet|haiku)(?:-\d{1,2}){1,2}", ())),
     "codex": ((r"gpt-\d{1,2}(?:\.\d{1,2})?(?:-[a-z]{2,12}){0,2}", LMHX),),
     "deepseek": ((r"deepseek-[a-z0-9.-]{1,40}", ("low", "high", "max")),),
     "kimi": (), "opencode": (), "cursor": (),
