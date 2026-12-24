@@ -15,6 +15,7 @@
 
 登记（register）：一批任务一次登记，任务号含主会话自己做的（channel main）、派生的审核和重试。每项写归属（owns）、
 授权（auth）、基线（base）、验收引用（acceptance）、依赖（deps），F 会话或打包任务可写 items（逐项交付的子项编号）。
+每项还要写 score（5 维打分），缺了只告警、照常登记。
 登记表在 <runs>/<run_id>.tasks.json（不进复盘统计，中断后用 show 按任务号读回）。没有前置依赖的任务登记时打派发
 时间戳；有依赖或写了 "queued": true 的，真正派发时用 mark --dispatched 打。这一批还没有记录时顺带 --start-run。
 
@@ -22,7 +23,7 @@
 提交已集成（integrated）分开记。只有自身验收通过、且验收的那个提交已是集成分支的祖先（没有改动的任务验收通过即可）
 才算完成、才解锁后继；部分交付逐项算（items），没做完的（remaining）回流。ready 列出可以派发的后继和要回流的项。
 
-收尾（finish）：一次传一批判断。主会话只填判断类字段（见 JUDGEMENT）；事实字段（档位、通道、用时、尝试次数、
+收尾（finish）：每个任务合入或放弃的同一回合就收尾它（也接受一次传多个）。主会话只填判断类字段（见 JUDGEMENT）；事实字段（档位、通道、用时、尝试次数、
 越界、审核轮数、交付状态、时间戳……）由脚本从登记表、worker 目录、门禁输出（gate：merge-gate.py check 的 JSON）、
 审核记录（review，格式见 references/review-protocol.md）补，主会话传了就拒绝。写入前用 metrics.py 的同一套规则校验，
 有问题整批不写。同一任务再收尾时写一条带全部字段的完整修订。顺带返回运行中告警（alerts）。
@@ -342,6 +343,10 @@ def cmd_register(a):
         e["finished_at"] = None
         reg["tasks"][e["task_id"]] = e
         reg["order"].append(e["task_id"])
+    no_score = [t["task_id"] for t in doc["tasks"] if not metrics.VALID["score"](t)]
+    if no_score:
+        warnings.append("%s 缺 score（5 维打分 %s，各 0–2，至少一维有效）：已照常登记，但打分维度表（3i）用不上这些任务，下次登记时带上"
+                        % ("、".join(no_score), "/".join(metrics.SCORE_DIMS)))
     started = None
     if not os.path.exists(jsonl_path(a)) or os.path.getsize(jsonl_path(a)) == 0:
         res = metrics.start_run(a.runs, a.run)

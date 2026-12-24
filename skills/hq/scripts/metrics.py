@@ -435,6 +435,25 @@ def fp_stats(ts):
             "unreviewed_n": len(ts) - len(rev), "verified_unreviewed_n": sum(1 for t in ts if verified_unreviewed(t))}
 
 
+def is_review(t):
+    return t.get("kind") == "review"
+
+
+def nonreview_stats(ts):
+    """非审核任务一次通过率: the first-pass rate over tasks that are not kind=review (a task without a kind counts as
+    not a review, as in review_rounds_coverage). Review tasks pass at the first attempt almost by definition, so the
+    mixed rate overstates how well a tier or model does; tier-choice and downgrade signals read this one. The
+    coverages are over the same tasks."""
+    nr = [t for t in ts if not is_review(t)]
+    fp = fp_stats(nr)
+    out = {"nonreview_" + k: fp[k] for k in ("first_pass_rate", "first_pass_k", "first_pass_n", "reviewed_n",
+                                             "attempts_unknown_n")}
+    out.update(nonreview_n=len(nr), nonreview_first_pass_ci=wilson(fp["first_pass_k"], fp["first_pass_n"]),
+               nonreview_cov_first_pass=cov_frac(nr, ("attempts", "review_outcome")),
+               nonreview_cov_review=cov_frac(nr, ("review_outcome",)))
+    return out
+
+
 def issue(t, k):
     i = t.get("issues")
     return cnt(i.get(k)) if isinstance(i, dict) else 0
@@ -717,9 +736,10 @@ def downgrade_eligible(t, norm):
     """A risk=low task the downgrade hint may use: it has a run-normalized actual/est (time), a usable attempts
     count, a review outcome and a verification result (verify_pass true / false / "partial"). C3 of the 2026-12-15
     review: the hint used to combine the time of some tasks with the review of others (an intersection of zero gave
-    a strong hint); now its sample is the tasks that carry all four."""
-    return (t.get("risk") == "low" and norm.get(id(t)) is not None and attempts_of(t) is not None and reviewed(t)
-            and VALID["verify_pass"](t))
+    a strong hint); now its sample is the tasks that carry all four. Review tasks are left out: they nearly always
+    pass at the first attempt and say nothing about whether the tier is too high for the other work."""
+    return (not is_review(t) and t.get("risk") == "low" and norm.get(id(t)) is not None
+            and attempts_of(t) is not None and reviewed(t) and VALID["verify_pass"](t))
 
 
 def group(tasks, keyf, skip=frozenset(), norm=None):
@@ -743,14 +763,15 @@ def group(tasks, keyf, skip=frozenset(), norm=None):
         lfp = fp_stats(low)
         elig = [t for t in low if downgrade_eligible(t, norm)]
         moves = [tier_moves(t) for t in ts]
-        out.append(dict(fp, **{
+        out.append(dict(fp, **nonreview_stats(ts), **{
             "key": k, "n": n, "insufficient": n < MIN_N,
             "cost_n": len(cost), "tokens_n": len(toks),
             "first_pass_ci": wilson(fp["first_pass_k"], fp["first_pass_n"]),
             "low_n": len(low), "low_reviewed_n": lfp["reviewed_n"], "low_first_pass_k": lfp["first_pass_k"],
             "low_first_pass_n": lfp["first_pass_n"], "low_first_pass_rate": lfp["first_pass_rate"],
             "low_norm_ratio_median": med(low_norm), "low_norm_ratio_n": len(low_norm),
-            # the downgrade hint's sample (C3): risk=low tasks with time, attempts, review outcome and verify result
+            # the downgrade hint's sample (C3): risk=low non-review tasks with time, attempts, review outcome and
+            # verify result
             "low_eligible_n": len(elig),
             "low_eligible_first_pass_k": sum(1 for t in elig if first_pass(t)),
             "low_eligible_clean_k": sum(1 for t in elig if first_round_clean(t)),
@@ -1074,24 +1095,25 @@ def signals(tiers, models, overall_ratio, effs, plan=None, scale=None, cov=None)
     jt = (cov or {}).get("joint", {})
     for label, groups in (("tier", tiers), ("model/effort", models)):
         for g in groups:
-            fp, rn, rm = g["first_pass_rate"], g.get("first_pass_n", g.get("reviewed_n", g["n"])), g["ratio_median"]
+            # tier choice is judged on non-review tasks only (nonreview_stats)
+            fp, rn, rm = g["nonreview_first_pass_rate"], g["nonreview_first_pass_n"], g["ratio_median"]
             sc = "%s %s" % (label, g["key"])
-            d_fp = [("review_outcome", g.get("cov_review")), ("attempts+review_outcome", g.get("cov_first_pass"))]
+            d_fp = fp_deps(g)
             d_tm = [("est_min+actual_min", g.get("cov_time"))]
             # denominator = reviewed tasks with a usable attempts count; unreviewed ones and reviewed ones without
             # attempts are not counted as failures
             if rn >= 3 and fp is not None and fp < 0.6:
-                unk = g.get("attempts_unknown_n") or 0
-                add(sc, "一次通过率 %.0f%% (<60%%，已审核 %d 条%s)"
+                unk = g.get("nonreview_attempts_unknown_n") or 0
+                add(sc, "非审核任务一次通过率 %.0f%% (<60%%，已审核 %d 条%s)"
                     % (fp * 100, rn, "，另有尝试次数未知 %d 条不计" % unk if unk else ""), rn,
-                    prop=(g["first_pass_k"], rn, 0.6, "below"), deps=d_fp)
+                    prop=(g["nonreview_first_pass_k"], rn, 0.6, "below"), deps=d_fp)
             # 降档（v0.3.3）：只看 risk=low 的任务；actual/est 先除以所在 run 全部任务的中位数做归一化，
             # 避免把“整次运行估时偏保守”读成“档位过高”。1e-9：恰好 0.7 的浮点误差不算触发
             # C3（2026-12-15）：样本是同时有用时、尝试次数、审核结论和验证结果的任务（交集），要求一次通过、
             # 首轮无返工（冷审不到 2 轮）且验证通过，样本量按交集算
             ln, lrm = g.get("low_eligible_n", 0), g.get("low_eligible_norm_ratio_median")
             if ln >= 5 and g.get("low_eligible_ok_k") == ln and lrm is not None and lrm < DOWNGRADE_RATIO - 1e-9:
-                add(sc, "risk=low 任务一次通过、首轮无返工、验证通过均为 100%%（%d 条同时有用时、尝试次数、审核和验证结果），"
+                add(sc, "risk=low 非审核任务一次通过、首轮无返工、验证通过均为 100%%（%d 条同时有用时、尝试次数、审核和验证结果），"
                     "归一化 actual/est 中位数 %.2f (<0.7)，可能存在降档空间" % (ln, lrm), ln,
                     prop=(ln, ln, FULL_PASS_FLOOR, "above"),
                     deps=d_fp + d_tm + [("review_rounds", g.get("low_eligible_rounds_cov"))])
@@ -1332,7 +1354,7 @@ def by_flag(tasks):
         n = len(ts)
         cost = [num(t.get("cost_usd")) for t in ts if num(t.get("cost_usd")) is not None]
         rw, rwn = rework_stats(ts)
-        rows.append({"key": k, "n": n, "insufficient": n < MIN_N, **fp_stats(ts),
+        rows.append({"key": k, "n": n, "insufficient": n < MIN_N, **fp_stats(ts), **nonreview_stats(ts),
                      "cov_first_pass": cov_frac(ts, ("attempts", "review_outcome")),
                      "cov_review": cov_frac(ts, ("review_outcome",)),
                      "key_coverage": key_coverage(ts),
@@ -1400,8 +1422,14 @@ def recommendations(runs):
             "recommended_total": sum(cnt(x[3].get("recommended_next")) for x in rs)}
 
 
+def nr_val(g, k, default=None):
+    """The non-review value of field k in a group row; a row built without nonreview_* falls back to the plain field."""
+    return g.get("nonreview_" + k, g.get(k, default))
+
+
 def fp_deps(g):
-    return [("review_outcome", g.get("cov_review")), ("attempts+review_outcome", g.get("cov_first_pass"))]
+    """What a signal on the non-review first-pass rate depends on, over the same non-review tasks."""
+    return [("review_outcome", nr_val(g, "cov_review")), ("attempts+review_outcome", nr_val(g, "cov_first_pass"))]
 
 
 def extra_signals(add, flags, levels, rec, tasks=None):
@@ -1410,20 +1438,18 @@ def extra_signals(add, flags, levels, rec, tasks=None):
             if tasks is not None:
                 eff = [t for t in tasks if g["key"] in task_flags(t) and "model:inherit" not in task_flags(t)]
                 erw, _ = rework_stats(eff)
-                eg = dict(fp_stats(eff), rework_rate=erw,
-                          cov_first_pass=cov_frac(eff, ("attempts", "review_outcome")),
-                          cov_review=cov_frac(eff, ("review_outcome",)))
+                eg = dict(nonreview_stats(eff), rework_rate=erw)
             else:
                 eg = g
-            rn = eg.get("first_pass_n", eg.get("reviewed_n", eg.get("n", 0)))
-            if rn >= 5 and eg["first_pass_rate"] == 1 and (eg["rework_rate"] or 0) == 0:
-                add("flag %s" % g["key"], "规则 9 上调的任务一次通过率 100%%、返工 0：可以小范围实验不上调", rn,
-                    prop=(eg["first_pass_k"], rn, FULL_PASS_FLOOR, "above"), deps=fp_deps(eg))
+            rn = nr_val(eg, "first_pass_n", eg.get("n", 0))
+            if rn >= 5 and nr_val(eg, "first_pass_rate") == 1 and (eg["rework_rate"] or 0) == 0:
+                add("flag %s" % g["key"], "规则 9 上调的任务一次通过率 100%（只算非审核任务）、返工 0：可以小范围实验不上调", rn,
+                    prop=(nr_val(eg, "first_pass_k"), rn, FULL_PASS_FLOOR, "above"), deps=fp_deps(eg))
             continue
-        rn = g.get("first_pass_n", g.get("reviewed_n", g["n"]))
-        if rn >= 3 and g["key"].startswith("downgrade:") and g["first_pass_rate"] is not None and g["first_pass_rate"] < 0.6:
-            add("flag %s" % g["key"], "规则 11 授权降档的任务一次通过率 %.0f%% (<60%%)：降档代价偏高" % (g["first_pass_rate"] * 100), rn,
-                prop=(g["first_pass_k"], rn, 0.6, "below"), deps=fp_deps(g))
+        rn, fp = nr_val(g, "first_pass_n", g["n"]), nr_val(g, "first_pass_rate")
+        if rn >= 3 and g["key"].startswith("downgrade:") and fp is not None and fp < 0.6:
+            add("flag %s" % g["key"], "规则 11 授权降档的任务一次通过率 %.0f%% (<60%%，只算非审核任务)：降档代价偏高" % (fp * 100), rn,
+                prop=(nr_val(g, "first_pass_k"), rn, 0.6, "below"), deps=fp_deps(g))
     for g in levels:
         d_is = [("issues", g.get("cov_issues"))]
         if g["n"] >= 5 and g["escaped_per_task"] is not None and g["escaped_per_task"] > 0.3:
@@ -1455,6 +1481,7 @@ N_FIELD = {"missing_task_records": "checked_task_records", "extra_task_records":
            "low_norm_ratio_median": "low_norm_ratio_n", "low_first_pass_rate": "low_first_pass_n",
            "low_eligible_norm_ratio_median": "low_eligible_n",
            # first-pass rates are over reviewed tasks with a usable attempts count; rework over reviewed tasks
+           "nonreview_first_pass_rate": "nonreview_first_pass_n",
            "first_pass_rate": "first_pass_n", "first_round_clean_rate": "first_pass_n", "rework_rate": "rework_n",
            "avg_tokens_incl_cache_read": "tokens_incl_cache_read_n",
            "rate": "tasks", "review_rounds_coverage": "review_rounds_base_n",
@@ -2381,6 +2408,17 @@ def fp_cell(g, key="first_pass_rate"):
     return f(g[key], "p")
 
 
+def nonreview_cell(g):
+    """非审核任务一次通过率 cell with its counts; - when the group holds review tasks only."""
+    if not g["nonreview_n"]:
+        return "-"
+    if not g["nonreview_reviewed_n"]:
+        return "未审核"
+    if not g["nonreview_first_pass_n"]:
+        return "尝试次数未知"
+    return "%s（%d/%d）" % (f(g["nonreview_first_pass_rate"], "p"), g["nonreview_first_pass_k"], g["nonreview_first_pass_n"])
+
+
 def render_md(rep):
     o = rep["overview"]
     L = ["# HQ 指标报告 (schema v1)", "", "## 1. 总览", ""]
@@ -2487,12 +2525,12 @@ def render_md(rep):
         L += ["", "integration 含审核任务 found_issues 归到来源任务（同一 run 的 origin_task_id）的合入后问题（stage=\"integration\"，或旧数据未写 stage 且来源任务 issues.review==0），不计入审核任务自己；"
               "合入前独立冷审（stage=\"review\"）不叠加到 integration 与漏网 major；被归因了 major 问题的来源任务计入 major 数；未归因数是 origin_task_id 缺失、不在本 run 或指向审核任务自己的问题。"
               "若审核任务的 found_issues 和来源任务自己的 issues.integration 都记了同一问题，会重复计数；按约定只记在审核任务里。"]
-    gh = ["分组", "n", "有值数 cost/tokens/ratio", "一次通过率", "未审核", "已验证未审核", "首轮无返工率", "升档率", "交接率",
-          "平均 cost_usd", "平均 tokens", "actual/est 中位数", "备注"]
+    gh = ["分组", "n", "有值数 cost/tokens/ratio", "一次通过率", "未审核", "已验证未审核", "首轮无返工率", "非审核任务一次通过率",
+          "升档率", "交接率", "平均 cost_usd", "平均 tokens", "actual/est 中位数", "备注"]
     def grow(g):
         return [g["key"], g["n"], "%d/%d/%d" % (g["cost_n"], g["tokens_n"], g["ratio_n"]),
                 fp_cell(g), g["unreviewed_n"], g["verified_unreviewed_n"], fp_cell(g, "first_round_clean_rate"),
-                f(g["escalation_rate"], "p"), f(g["handoff_rate"], "p"),
+                nonreview_cell(g), f(g["escalation_rate"], "p"), f(g["handoff_rate"], "p"),
                 f(g["avg_cost_usd"]), f(g["avg_tokens"], "d"), f(g["ratio_median"]),
                 "；".join(x for x in ("样本不足" if g["insufficient"] else "",
                                      "未审核 %d 条" % g["unreviewed_n"] if g["unreviewed_n"] else "",
@@ -2509,6 +2547,8 @@ def render_md(rep):
           "不算未通过。全组都未审核时一次通过率写“未审核”。",
           "", "首轮无返工率：同一分母里一次通过、且没有返工（冷审不到 2 轮，没写 review_rounds 的按审核结论）的比例。"
           "一次通过率保留旧口径，冷审 4 轮才通过的任务仍算一次通过；看降档空间时两个都要看。",
+          "", "非审核任务一次通过率：同一口径只算 kind 不是 review 的任务，括号里是一次通过数/已审任务数；全组都是审核任务时写 -。"
+          "审核任务几乎必然一次通过，混在一起会高估选档效果；选档和降档信号按这一列判断。",
           "", "升档率只算升到更高档位的任务（tier_changes 里 to 比 from 高）；降档单独计数（6b 的降档任务数）。"]
     L += ["", "## 3a. 按档位", ""] + table(gh2, [grow2(g) for g in rep["by_tier"]])
     L += ["", "## 3b. 按模型/思考深度", ""] + table(gh2, [grow2(g) for g in rep["by_model"]])
