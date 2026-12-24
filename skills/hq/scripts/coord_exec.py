@@ -196,7 +196,7 @@ class Coord:
         return tip
 
     def _cache_file(self):
-        return os.path.join(self.common_dir, "hq-dispatch", self.branch.replace("/", "%") + ".json")
+        return os.path.join(self.common_dir, "hq-dispatch", (self.remote + "%" + self.branch).replace("/", "%") + ".json")
 
     def _last_seen(self):
         try:

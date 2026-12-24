@@ -179,6 +179,10 @@ class Guards(RunBase):
             self.publish(self.batch(9, tasks=["T-x"], writes=["src/m%d/a.py" % n]), pack="q1", repo=other, rc=1)
             self.assertIn("p1-s%d" % n, self.err)
         self.coord("discard", "--id", "p1-s1", "--reason", "x", repo=other, rc=1)
+        self.publish(self.batch(4), self.batch(5, model="gpt-5.5", effort="medium"), pack="p2")
+        self.inject("packs/p2/p2-s5/cancel.json", "{broken")
+        self.assertEqual(self.coord("cancel", "--pack", "p2", "--reason", "x")["skipped_anomaly"], ["p2-s5"])
+        self.assertEqual(self.states()["p2-s4"][0], "cancelled")
         for n in (1, 2, 3):
             self.coord("discard", "--id", "p1-s%d" % n, "--reason", "记录被改过")
         self.publish(self.batch(9, tasks=["T-x"], writes=["src/m2/a.py"]), pack="q1", repo=other)

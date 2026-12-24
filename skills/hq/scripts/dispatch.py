@@ -428,7 +428,9 @@ class Dispatcher:
         except CoordError as e:
             if e.code == "push_unknown":                     # 说不清推上去没有：留着日志，下一轮核对
                 self.reconcile = True
-                self.retry.discard(sid)                      # 这次重派由核对接着做，不能再认领一次
+                if sid in self.retry:                        # 这次重派由核对接着做，不能再认领一次
+                    self.retry.discard(sid)
+                    say("%s 的重派认领不知道写上去没有：写上去了会接着启动，没写上去要再运行一次 --retry" % sid)
             elif job:
                 self.journal(job["key"])
             raise

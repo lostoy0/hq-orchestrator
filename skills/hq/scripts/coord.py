@@ -1533,7 +1533,9 @@ def cmd_close(ctx):
             return [a.id]
         if a.pack not in s.packs:
             raise CoordError("no_pack", "没有批次 %s" % a.pack, 1)
-        return [x for x in sorted(s.packs[a.pack]["tasks"]) if derive_task(s.packs[a.pack], s.packs[a.pack]["tasks"][x])["state"] not in TERMINAL]
+        st = {x: derive_task(s.packs[a.pack], t)["state"] for x, t in sorted(s.packs[a.pack]["tasks"].items())}
+        info["skipped"] = [x for x in st if st[x] == "anomaly"]           # 异常任务只能逐个 discard
+        return [x for x in st if st[x] not in TERMINAL and st[x] != "anomaly"]
 
     def build(tip):
         s = Snap(co, tip, co.heads)
@@ -1549,6 +1551,8 @@ def cmd_close(ctx):
     done = archive_packs(ctx, None)
     snap = ctx.need()
     out = {"ok": True, "ids": a.id or a.pack, "locks": rebuild_locks(ctx, snap), "archived": done, "basis": snap.basis}
+    if info.get("skipped"):
+        out["skipped_anomaly"] = info["skipped"]
     if info["running"]:
         out["warning"] = "这些任务的云端会话可能还在跑，这里只是不再采用它们的结果，不会替你停掉：%s" % "、".join(info["running"])
     return out
