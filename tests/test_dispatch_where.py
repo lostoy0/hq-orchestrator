@@ -193,6 +193,16 @@ class Where(RunBase):
         self.assertFalse(any(map(self.alive, old)))
         self.assertEqual({k: v[0] for k, v in self.states().items()}, {"p1-s1": "delivered", "p1-s2": "cancelled"})
 
+    def test_watch_starts_a_waiting_task_when_the_machine_has_room_again(self):
+        """远端没有变化时，等资源的任务也要重新看。"""
+        self.publish(self.codex(1), pack="p1", where="local")
+        code = ("import sys;sys.path.insert(0,%r);import dispatch as d;n=[]\n"
+                "def slots(self):\n n.append(1)\n return (1 if len(n)>3 else 0,'内存紧张')\n"
+                "d.Dispatcher.local_slots=slots\n"
+                "sys.exit(d.main(['--repo',%r,'--interval','0.1','--watch','--limit','1','--allow-local']))" % (SCRIPTS, self.hq))
+        r = subprocess.run([sys.executable, "-c", code], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=40)
+        self.assertEqual((r.returncode, self.states()["p1-s1"][0]), (0, "delivered"), r.stdout + r.stderr)
+
     def test_worker_that_cannot_be_stopped_holds_its_task_back(self):
         d = dispatch.Dispatcher.__new__(dispatch.Dispatcher)
         for st, over in (({"state": "running"}, False), ({"state": "failed", "stop": {"survivors_n": 1}}, False),

@@ -295,6 +295,7 @@ class Dispatcher:
         self.retry = {x.strip() for x in a.retry.split(",")} if a.retry else set()
         self.active, self.blocked, self.probes, self.notes = {}, {}, {}, {}
         self.round_over = False                              # 只派一轮时：这一轮派完了，不再认领
+        self.waiting = False                                 # 有任务在等本机资源或平台恢复：远端没变化也要再看
         self.leftover = set()                                # 上次留在本机、还没停掉的任务
         self.gaps = set()                                    # 云端探测没过、已经报告过的任务
         self.held = {}                                       # 已开工、还连着本地进程的任务
@@ -810,6 +811,7 @@ class Dispatcher:
 
     def start_some(self, snap):
         """Claim and launch while there is room."""
+        self.waiting = False
         for v, _p, t in self.candidates(snap):
             if self.home.stopped():
                 return
@@ -824,9 +826,11 @@ class Dispatcher:
             if channel == "local":
                 why = self.local_gap(v)
                 if why:
+                    self.waiting = self.waiting or self.home.local_ok(self.a.allow_local)
                     self.note_once("slot:" + v["id"], "%s %s" % (v["id"], why))
                     continue
             elif gap:
+                self.waiting = self.waiting or self.blocked.get(plat, (None,))[0] is not None
                 if plat not in self.blocked and v["id"] not in self.gaps:      # 探测就没过；启动后才发现的，当时已经报告过
                     say("%s 没有认领：%s 的云端在这台机器上用不了（%s）：%s" % (v["id"], plat, gap[0], gap[1]))
                     self.offer_local(v["id"], v["id"] in self.retry)
@@ -889,7 +893,7 @@ class Dispatcher:
             try:
                 self.flush()
                 heads = self.co.ls_remote(self.co.ref, "refs/heads/hq/*")
-                if heads != last or again or self.active or self.held or self.reconcile:
+                if heads != last or again or self.active or self.held or self.reconcile or self.waiting:
                     last, again = heads, self.look()
                 if delay != self.interval:
                     say("远端恢复")
