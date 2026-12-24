@@ -335,7 +335,7 @@
 | E3(W3) | 缺失率看不到（无效值不算缺失） | `tests/test_metrics_stages.py::Enough::test_missing_rates` |
 | E4(W3) | 对照表里引用的用例不存在或被改名 | `tests/test_regression_map.py::RegressionMapTest::test_every_case_exists` |
 | E5(W3) | 宿主映射表核实日期和待核实项混写、两处不一致 | `tests/test_host_verification.py::Calibration::test_two_places_agree` |
-| E5(W3) | 借更新宿主表顺手换掉 Claude Code 的 T3/T4 型号 | `tests/test_host_verification.py::Calibration::test_claude_code_mapping_unchanged` |
+| E5(W3) | 借更新宿主表顺手换掉 Claude Code 的 T3/T4 型号 | `tests/test_host_verification.py::Calibration::test_claude_code_mapping` |
 
 ## 汇报已声明不做
 
