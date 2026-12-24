@@ -49,7 +49,7 @@ import coord_exec as cx                                     # noqa: E402
 from coord_exec import CoordError, dump, now_utc, scrub     # noqa: E402
 
 NO_CHANNEL = {
-    "codex": "codex-cli 0.177.4 没有云端任务子命令（--remote 是连远程 app server）",
+    "codex": "codex-cli 有云端入口（codex exec --cloud），还没有适配",
     "kimi": "Kimi CLI 的帮助里没有云端任务入口",
     "opencode": "OpenCode 的帮助里没有云端任务入口",
     "cursor": "没有适配 Cursor 的云端任务",
