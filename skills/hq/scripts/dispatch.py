@@ -523,7 +523,7 @@ class Dispatcher:
         alive, text = job["term"].alive(), job["term"].text()
         log = self.cli_text(job)
         ref = job["be"].created(log) or job["be"].created(text)
-        hit = job["be"].failure(re.sub(r"\s+", "", text)) or job["be"].failure(re.sub(r"\s+", "", log))
+        hit = job["be"].failure(re.sub(r"\s+", "", text))     # 只看界面：CLI 自己的日志里，正常启动也会出现“没登录”
         if hit:
             return self.finish(job, "unknown" if ref and hit[0] != "project_not_found" else "failed", hit[0], hit[1], ref)
         waited = (time.monotonic() - job["t0"]) / 60.0

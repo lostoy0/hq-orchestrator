@@ -5,6 +5,7 @@
 - 从发起到云端开始执行约 2 分钟；看到开工后对本地进程发 SIGKILL，云端任务照常跑完；发 Ctrl-C 会中断云端任务；
 - 在没信任过的目录启动会停在信任确认框：只报告，不自动确认，也不改 trustedWorkspaces；
 - `--project` 写错时 agy 不报错，改用本机默认的云端项目，所以要从输出里认出来并停下；
+- 启动画面和 CLI 日志里，正常登录过程中也会短暂出现“没有登录”（agy 1.6.4 实测），所以只认界面上的明确提示；
 - 日志里 `Created conversation <id>` 的 ID 接不回会话，只记录，不使用。
 没有实测过的：下面 FAILURES 里除信任确认框以外的提示文字，取自 agy 1.6.4 程序里的字符串。
 """
@@ -24,6 +25,7 @@ FAILURES = (
     ("project_not_found", r"Remoteproject.{0,120}?notfound", "云端没有这个仓库对应的项目：先在 Antigravity 里把仓库建成云端项目"),
     ("busy", r"experiencinghightraffic|MODEL_CAPACITY_EXHAUSTED|modelisoverloaded|servicebusy", "Antigravity 服务忙，稍后再试"),
 )
+WORKING = re.compile(r"[●○](?:Running|Ran|Thought)")
 CREATED = re.compile(r"Created conversation ([0-9A-Za-z-]{8,64})")
 
 
@@ -70,6 +72,7 @@ def created(text):
 
 
 def failure(squeezed):
+    squeezed = WORKING.split(squeezed, maxsplit=1)[0]        # 会话开始干活以后，界面上是模型说的话，不能当报错
     for code, rx, msg in FAILURES:
         if re.search(rx, squeezed, re.I):
             return code, msg

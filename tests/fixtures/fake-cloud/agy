@@ -47,10 +47,15 @@ if mode == "crash":
 if mode in TEXT:
     show(TEXT[mode])
 if mode in ("lost", "ok", "quota-late"):
+    show("Welcome to the Antigravity CLI. You are currently not signed in. Signing in...")
     with open(args["--log-file"], "a") as fh:
+        fh.write("W1223 cannot get the signed-in user: You are not logged into Antigravity.\n")
         fh.write("I1223 Created conversation 0123abcd-0000-1111\n")
 if mode == "quota-late":
     show(TEXT["quota"])
+if mode == "ok":
+    show("● Running (git fetch) ... the task says: individual quota reached, You are signed out")
+    time.sleep(0.5)
 if mode == "ok":          # “云端”：独立的进程组，本地进程被杀也照跑
     subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cloud.py"), prompt], start_new_session=True,
                      stdin=subprocess.DEVNULL, stdout=open(os.path.join(D, "cloud-%s.log" % sid), "ab"), stderr=subprocess.STDOUT)
