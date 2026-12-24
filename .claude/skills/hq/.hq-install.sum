@@ -1,6 +1,6 @@
-2170051393 422321 ./CHANGELOG.md
-3631956092 52828 ./SKILL.md
-1139932235 7 ./VERSION
+3688152041 429229 ./CHANGELOG.md
+3304864150 53105 ./SKILL.md
+1110003916 7 ./VERSION
 2028110655 29609 ./calibration.md
 1827270679 12688 ./references/backlog-schema.md
 3228154395 12598 ./references/blockers.md
@@ -15,7 +15,7 @@
 201487167 6471 ./references/hosts/generic.md
 2097460308 11777 ./references/hosts/kimi.md
 300388533 11794 ./references/hosts/opencode.md
-1797691051 87231 ./references/metrics-schema.md
+1171526103 88303 ./references/metrics-schema.md
 543770328 8120 ./references/model-data.md
 3311212020 5879 ./references/modes/assist.md
 2429361647 3743 ./references/modes/backlog.md
@@ -27,7 +27,7 @@
 2657323579 2475 ./references/recipes/refactor.md
 2922823130 1948 ./references/recipes/upgrade.md
 1643837413 2959 ./references/recipes/visual.md
-2635031259 6420 ./references/review-protocol.md
+1868850078 6996 ./references/review-protocol.md
 4287455313 2134 ./references/roles/README.md
 98993917 1477 ./references/roles/architect.md
 801116630 1050 ./references/roles/business.md
@@ -61,11 +61,11 @@
 1444794832 107364 ./scripts/federated-locks.py
 2853050430 12516 ./scripts/fetch-page.py
 2933189 19825 ./scripts/merge-gate.py
-30961012 214404 ./scripts/metrics.py
+93924993 216736 ./scripts/metrics.py
 2211628807 12579 ./scripts/preflight.py
 3793855179 24655 ./scripts/prototype-check.py
 2846064455 22949 ./scripts/prototype-walk.mjs
-669403711 47279 ./scripts/record.py
+335600106 47783 ./scripts/record.py
 2634582408 16115 ./scripts/resources.sh
 15314286 13488 ./scripts/runs-persist.sh
 3997639982 60186 ./scripts/scale.py

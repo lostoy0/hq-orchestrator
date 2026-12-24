@@ -25,6 +25,44 @@
 
 ---
 
+## v0.27.1（2026-12-24）
+
+### 逐任务收尾：任务合入或放弃的同一回合就 `finish`，子会话一回报就 `mark --claimed`
+- **改动**（`skills/hq/SKILL.md` 第 7 步“监控”、第 9 步“收尾”；`skills/hq/scripts/record.py` 只改开头说明）：第 9 步由“审核归并后，一批一次”改为每个任务合入或放弃的同一回合就 `record.py finish` 这一个任务，批末只做 `close`；第 7 步新增“子会话一回报就停表”（不分通道，含审核任务），先 `record.py mark --claimed` 再审核。第 7 步原来的“回报一到就进入审核”并入这一条，第 9 步删掉两处重复说明；SKILL.md 因本条和下一条净增 277 字节，都是执行时必须看到的硬性步骤和登记字段，不能移到按需读取的文件。
+- **原因/假设**：常驻模式滚动派发，没有明确的批末，整批记录漏写，用时也把等待算了进去。2026-12-23 的 6 个 run、51 条任务是事后补录，actual_min 0/51；w38 的 4 条 REV 任务 actual_min 都是 616 分钟。改后中断不丢记录，用时可信。
+- **验收指标**：之后 3 个 run 里 issues 覆盖率 ≥ 90%，actual_min 覆盖率 ≥ 80%；事后补录 0 条（人工核对：看 `finished_at` 和合入提交的时间）。
+- **验收判定**：`coverage.fields.issues.rate >= 0.9 n>=10 since=0.27.1`；`coverage.fields.actual_min.rate >= 0.8 n>=10 since=0.27.1`
+- **验证方式**：指标
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-24.md`
+
+### 登记清单加 `score`，缺了告警、不拦截
+- **改动**（`skills/hq/SKILL.md` 第 6 步“整批登记一次”、`skills/hq/scripts/record.py` 的 `register`）：字段清单加 5 维打分 `score` 和各维键名；登记时没有 `score`、或没有一维是 0/1/2（与覆盖率口径相同）的任务合并成一条 `warnings`，照常登记。
+- **原因/假设**：字段清单没提 score，选档打分无法复盘：score 覆盖率 0.27.0 为 1/51，之前为 61/202。改后打分维度表（3i）可用。
+- **验收指标**：score 覆盖率 ≥ 80%。
+- **验收判定**：`coverage.fields.score.rate >= 0.8 n>=10 since=0.27.1`
+- **验证方式**：指标
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-24.md`
+
+### 一次通过率另列“非审核任务”，选档和降档信号按它判断
+- **改动**（`skills/hq/scripts/metrics.py` 的 3a–3d 分组、“一次通过率 < 60%”“可能降档”和规则 9/11 标记信号；`skills/hq/references/metrics-schema.md` 汇总口径）：3a–3d 加一列“非审核任务一次通过率”（写成“34.8%（8/23）”；JSON `nonreview_first_pass_*`，验收判定可读）；上述信号的数值、样本量、区间和覆盖率都只用非审核任务，“可能降档”的样本也去掉审核任务。原来的一次通过率列和 `first_pass_*` 不变，不推翻“一次通过率保留旧口径”的裁决。
+- **原因/假设**：审核任务几乎必然一次通过，混在一起会高估选档效果：最近 10 个 run 审核任务 35/35，非审核任务 15/50；T4 混合 41/56（73%），非审核只有 8/23（35%）。改后选档判断不被抬高。
+- **验收指标**：3a 各档新列的分母等于该档非审核已审任务数（人工核对；`attempts` 不可用的任务与旧列一样不进分母，在备注列出）。
+- **验收判定**：不适用：表达式只能拿一个字段和常数比，不能比较两个计数是否相等。
+- **验证方式**：指标（下次复盘出报告后核对 3a；合入前只用临时用例核对过，没有入库的回归测试）
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-24.md`
+
+### 第 2 轮及以后的修复派出前先落盘审核记录并 `finish`，按 `alerts` 决定去留
+- **改动**（`skills/hq/references/review-protocol.md` 第 4 节“次轮”）：第 2 轮起审完仍要修的，派修复前先写 `.hq/reviews/<id>.json` 并 `record.py finish`（`review_outcome` 记 `rework`）；返回的 `alerts` 有 `review_rounds` 就停下，没有才派；用户批准超限的写进“决策”区和 `notes`。
+- **原因/假设**：轮次超限的告警只在收尾时才出现，过程中看不到：5 个任务审查 ≥ 4 轮（R1E 5 轮，R1-CI1、T-11-64、R1P-S2、R1P-S5 各 4 轮，跨 3 个 run），“严重度不降”信号 3 条。改后到上限前就停下换做法。
+- **验收指标**：审查 ≥ 4 轮且没有用户批准记录的任务为 0（人工核对 `review_rounds` 和 `notes`）。
+- **验收判定**：不适用：报告只有“≥3 轮任务数”，也读不出用户是否批准。
+- **验证方式**：指标（下次复盘逐个核对 ≥ 4 轮的任务）
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-24.md`
+
 ## v0.27.0（2026-12-22）
 
 ### `/hq --pack --model` 支持平台名和逗号列表
@@ -102,7 +140,7 @@
 - **验收指标**：`tests/test_retro_20261221.py` 回归测试通过；上线后连续 ≥3 个含 F 通道或多轮冷审的 run（since 0.25.4）中 F 通道实报用时覆盖 100%（未报写 `null`，需复盘人工核对）、`efficiency[*].inconsistent` 为空（0 矛盾，需复盘人工核对）、各组 `ratio_excluded == 0`、`T4` 有效用时比样本恢复且 `rework_rate` 不上升。
 - **验收判定**：`sum(by_tier[*].ratio_excluded) <= 0 n>=3 since=0.25.4`
 - **验证方式**：指标（单元测试已实跑通过：`tests/test_retro_20261221.py`；另需真实运行数据验证 F 通道覆盖与零时间矛盾）
-- **状态**：待验证
+- **状态**：已撤回（2026-12-24 复盘：效果未达到，代码保留；ratio_excluded 37，目标 0，n=4。只撤回效果声明，代码和字段保留）
 - **复盘报告**：`.hq/retro/2026-12-21.md`（分别在 x-miniapp 与 x-argus 项目里，不在本仓库）
 
 ### 审核归因按 `stage` 分流、统一 `Medium` 严重度映射与 `record.py` 退修强拦截
@@ -141,7 +179,7 @@
 - **验收指标**：`tests/test_retro_20261221.py` 通过；上线后连续 ≥3 个 run（since 0.25.4）中 `quality.overall.review_rounds_coverage >= 0.5`（非审核类已审任务，`x-argus` 目标 ≥ 90%）、`coverage.fields.review_wait_min.rate >= 0.5`、`by_assist` 中 F 通道不再混入 `main/*` 且 `by_host_channel` 无 `unknown/*`、F 通道未实报模型时 `flags` 含 `model:assumed` 覆盖 100%（后三项需复盘人工核对）。
 - **验收判定**：`quality.overall.review_rounds_coverage >= 0.5 n>=3 since=0.25.4`；`coverage.fields.review_wait_min.rate >= 0.5 n>=3 since=0.25.4`
 - **验证方式**：指标（单元测试已实跑通过：`tests/test_retro_20261221.py`；覆盖率与分组纯净度待真实运行数据验证）
-- **状态**：待验证
+- **状态**：已撤回（2026-12-24 复盘：效果未达到，代码保留；review_wait_min 覆盖 2%，目标 50%，n=124；同条的 review_rounds 覆盖 94% 已达到。只撤回效果声明，代码和字段保留）
 - **复盘报告**：`.hq/retro/2026-12-21.md`（分别在 x-miniapp 与 x-argus 项目里，不在本仓库）
 
 ### 数据卫生检查扩展与能力缺口/待修规范：`--lint` 新增 4 类告警、`record.py close` 提醒显式写 `capability_gaps: []`
@@ -168,7 +206,7 @@
 - **验收指标**：`tests/test_install.sh` 157 项全过（覆盖形态 B 不新建 `~/.gemini/skills`、形态 A 仍落 `~/.gemini/skills`、`dup_notes` 形态 B 不误报 `.claude/skills`、形态 A 仍告警 `.gemini/skills` 与 `.claude/skills` 并存）；`tests/test_release.sh` 与文档一致性/宿主单测全过；本机仓库实跑 `bash install.sh --list` 与 `--update --host auto` 无多余告警。
 - **验证方式**：回归：`tests/test_install.sh`、`tests/test_doc_consistency.py`、`tests/test_doc_wiring.py`、`tests/test_host_verification.py`、`tests/test_release.sh`（157 + 14 + 81 项全部通过）
 - **验收判定**：不适用：目录分流与告警去噪由固定回归测试把关。
-- **状态**：待验证
+- **状态**：已验证（2026-12-24 复盘：`--check-changelog` 整项结论“可结案”，回归测试覆盖全部条件）
 - **复盘报告**：无（基于 v0.25.2 macOS 本机实测优化）
 
 ---
@@ -185,7 +223,7 @@
 - **验收指标**：`tests/test_install.sh` 153 项全过（覆盖形态 A/B 探测、`~/.gemini/skills` 安装/列出/升级不误判孤儿/卸载、无 `.hq-install.json` 副本防误覆盖与 `--force` 备份接管、多目录 `dup_notes`、`--host gemini` 退出码 2 及 bash 3.2 多字节变量检查，改动前新增 21 项全部失败）；`tests/test_doc_consistency.py`、`tests/test_doc_wiring.py`、`tests/test_host_verification.py`、`tests/test_preflight.py`、`tests/test_release.sh` 及全量单测通过。
 - **验证方式**：回归：`tests/test_install.sh`、`tests/test_doc_consistency.py`、`tests/test_doc_wiring.py`、`tests/test_host_verification.py`、`tests/test_preflight.py`、`tests/test_release.sh`（改动前 21 项失败，改动后全部通过）
 - **验收判定**：不适用：安装、探测、接管、多目录提示与文档接线均由固定回归测试把关。
-- **状态**：待验证
+- **状态**：已验证（2026-12-24 复盘：`--check-changelog` 整项结论“可结案”，回归测试覆盖全部条件）
 - **复盘报告**：无（基于 v0.25.1 Antigravity 形态 A 实测问题修复）
 
 ---
@@ -205,6 +243,7 @@
 - **验收判定**：`by_verify_level[key=high].escaped_per_task <= 1.0 n>=5 since=0.25.1`；`by_verify_level[key=code].escaped_major <= 0 n>=5 since=0.25.1`；`quality.overall.drift_rate <= 0 n>=5 since=0.25.1`；`quality.overall.integration_pass_rate >= 1.0 n>=5 since=0.25.1`
 - **状态**：待验证
 - **复盘报告**：`.hq/retro/2026-12-17.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
+- **复盘记录**：2026-12-24 待人工核对：high 级漏网 major 为 0，但样本（n=54 至 65）里 0.27.0 的部分是补录，独立性不足，下次用当场记录的数据再核对
 
 ### 审核与返工记录口径：原地修复 major 计 `rework` 与 `attempts+1`，批量后审须补写覆盖行
 - **改动**（`skills/hq/references/metrics-schema.md` task 表格 `attempts`、`review_outcome`、`independent_review` 三行；`skills/hq/SKILL.md` 第 9 步）：
@@ -228,6 +267,7 @@
 - **验收判定**：`by_verify_level[key=doc].verify_rate >= 0.9 n>=3 since=0.25.1`
 - **状态**：待验证
 - **复盘报告**：`.hq/retro/2026-12-17.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
+- **复盘记录**：2026-12-24 待人工核对：审核任务 60/60 记为 true，0.27.0 的部分是补录
 
 ### 规则标记与信号：`model:inherit` 入白名单，3h 基线行排除纯环境元标签，规则 9 信号排除未生效分档
 - **改动**（`skills/hq/scripts/metrics.py` 的 `NOTE_FLAG_RE`、`EXPORT_FLAGS`、`is_rule_flag`、`by_flag`、`extra_signals`、`build`；`skills/hq/references/metrics-schema.md` `flags` 行、3h 汇总口径与脱敏导出白名单；`tests/test_metrics_retro.py` 新增 3 个用例）：
@@ -252,7 +292,7 @@
 - **验收指标**：`tests/test_metrics_lint.py` 6 个单测通过；下次复盘（n ≥ 10）`coverage.fields.score.rate >= 0.8`（当前 30.0%）、6f `other` 枚举越界数 = 0（当前 1）、`found_issues` 与 `independent_review` 不一致数 = 0（当前 1 处差值 + 4 处漏写；后两项需复盘人工核对并结合 `--lint` 确认）。
 - **验证方式**：指标（单元测试已实跑通过：`tests/test_metrics_lint.py`；覆盖率与卫生指标待真实运行数据验证）
 - **验收判定**：`coverage.fields.score.rate >= 0.8 n>=10 since=0.25.1`
-- **状态**：待验证
+- **状态**：已撤回（2026-12-24 复盘：效果未达到，代码保留；score 覆盖 19%，目标 80%，n=144。只撤回效果声明，代码和字段保留）
 - **复盘报告**：`.hq/retro/2026-12-17.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
 
 ---
@@ -291,7 +331,7 @@
 - **验收指标**：`tests/test_metrics_stages.py` 9 个用例（改动前全部失败）；`tests/test_retro_wiring.py` 的 E3Wiring 2 个（改动前失败）；`--check-run` 对带阶段字段的 run 行照常通过；全量测试通过。
 - **验证方式**：回归：`tests/test_metrics_stages.py`、`tests/test_retro_wiring.py`（改动前 11 个失败，改动后全部通过）
 - **验收判定**：不适用：报告新增一节，由固定回归测试把关。
-- **状态**：待验证
+- **状态**：已验证（2026-12-24 复盘：`--check-changelog` 整项结论“可结案”，回归测试覆盖全部条件）
 - **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
 
 ### 第 3 波 E4：行为回归：第 0–2 波的反例对照表入库，缺的补上
@@ -300,7 +340,7 @@
 - **验收指标**：`tests/test_regression_map.py` 3 个用例（改动前对照表不存在，全部失败）；`tests/test_merge_gate.py::CloudBranchTest` 2 个用例（改动前代码上也通过：补的是覆盖，不是修复）；全量测试通过。
 - **验证方式**：回归：`tests/test_regression_map.py`、`tests/test_merge_gate.py`（改动前对照表测试 3 个失败，改动后全部通过）
 - **验收判定**：不适用：由固定回归测试把关。
-- **状态**：待验证
+- **状态**：已验证（2026-12-24 复盘：`--check-changelog` 整项结论“可结案”，回归测试覆盖全部条件）
 - **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
 
 ### 第 3 波 E5：宿主映射表分列“核实日期”和“待核实项”
@@ -309,7 +349,7 @@
 - **验收指标**：`tests/test_host_verification.py` 5 个用例（改动前 4 个失败；“宿主文档都在表里”那个是守护，改动前就过）；全量测试通过。
 - **验证方式**：回归：`tests/test_host_verification.py`（改动前 4 个失败，改动后全部通过）
 - **验收判定**：不适用：文档结构由固定回归测试把关。
-- **状态**：待验证
+- **状态**：已验证（2026-12-24 复盘：`--check-changelog` 整项结论“可结案”，回归测试覆盖全部条件）
 - **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
 
 ### 第 2 波 C1：从零到上线的追溯表（`stage-status.py --trace`）和版本收口冒烟复用
@@ -535,7 +575,7 @@
 - **原因/假设**：三方交叉评审（CX-D8、A-10）复现：同一任务“审核拦住 major、用户又报了一个 minor”被算成漏到用户的 major（同样两个问题分在两个任务上则算 0）；trim 那一批归给 p3 的 major 因为 p3 没有 task 行，在所有 major 统计里消失。假设：按发现环节记严重度、分不出时标“未知”而不是猜，验收判定就不会因为审核做得好而判“未达到”，也不会因为漏记来源任务而判“达到”。
 - **验收指标**：上述反例入库为回归测试（`tests/test_metrics_stage_severity.py` 共 13 例，改动前 12 例失败），全量测试通过；之后两次复盘里，`escaped_major_unknown` 合计不超过 major 任务的 20%（新记录按环节记严重度）。
 - **验收判定**：`quality.overall.escaped_major_unknown <= 0 n>=10 since=0.24.7`
-- **状态**：待验证
+- **状态**：已验证（2026-12-24 复盘：`--check-changelog` 整项结论“达到”，escaped_major_unknown = 0，n=144）
 - **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
 
 ### 指标口径修正：尝试次数未知、--last 和版本筛选、升降档分方向、返工率和质量护栏、路径拼错、估时偏保守、人工条件
@@ -571,7 +611,7 @@
 - **原因/假设**：三方交叉评审（A-13、AG-08）复现：A 通道拿不到不含缓存的用量，`tokens` 全写 null，仓库真实记录 14 个任务的成本覆盖率是 0%，约 285 万 token 只在 notes 里。改动后同一份数据显示 9/14 个任务有值，合计 2,847,250。假设：A 通道的用量有了结构化字段之后，复盘能在同一口径内比较各类任务的开销，又不会和 `tokens` 混在一起。
 - **验收指标**：上述反例入库为回归测试（`tests/test_metrics_cache_tokens.py` 共 6 例，改动前全部失败），全量测试通过；之后的运行记录里，A 通道任务 `tokens_incl_cache_read` 的覆盖率 ≥ 80%。
 - **验收判定**：`coverage.fields.tokens_incl_cache_read.rate >= 0.5 n>=10 since=0.24.7`
-- **状态**：待验证
+- **状态**：已撤回（2026-12-24 复盘：效果未达到，代码保留；tokens_incl_cache_read 覆盖 17%，目标 50%，n=144。只撤回效果声明，代码和字段保留）
 - **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
 
 ### 资源检测（`resources.sh`）：Linux 从自己的 cgroup 路径逐级取限额，有限额读不到用量记 UNKNOWN；固定 C 区域设置；0 个槽位写明受限项
@@ -1066,7 +1106,7 @@
 - **原因/假设**：x-argus 复盘（2026-12-14，7 个 run / 96 个 task，v0.24.4）返工率 2.1%（2/96），原始行却有 21/96 个任务经过多轮审查，15 轮的任务在 runs 里零记录——多轮返工在指标里看不见，也就触发不了熔断。全仓返工审计里 23 个模块 ≥3 轮冷审，其中 1 个单计划 15 轮全 FAIL、R5–R15 每轮 1–3 个 Medium 不降（约 49 小时 / $602）。假设：轮数和每轮严重度入库后，发散型返工能在第 3 轮被信号看见、触发熔断；返工率会如实上升，这是口径修正，不是质量变差。
 - **验收指标**：下次复盘 `review_rounds` 在已审任务上覆盖 ≥90%；返工率与按原始行重算的返工率相差 ≤2 个百分点（后者需要人工按原始行重算，机器判定只覆盖前者）。
 - **验收判定**：`quality.overall.review_rounds_coverage >= 0.9 n>=10 since=0.24.6`
-- **状态**：待验证
+- **状态**：已撤回（2026-12-24 复盘：效果未达到，代码保留；review_rounds 覆盖 88%，目标 90%，n=78。只撤回效果声明，代码和字段保留）
 - **复盘报告**：`.hq/retro/2026-12-14.md`（在执行复盘的项目里，不在本仓库）
 
 ### `metrics.py --check-run`：逐 run 校验记录口径，自动写入插件版本
@@ -1079,6 +1119,7 @@
 - **验收判定**：`overview.missing_task_records <= 0 since=0.24.6`
 - **状态**：待验证
 - **复盘报告**：`.hq/retro/2026-12-14.md`（在执行复盘的项目里，不在本仓库）
+- **复盘记录**：2026-12-24 待人工核对：6 个 run 没有收口，51 条任务补录，“缺 run 行为 0”目前不成立
 
 ### 失败规则：发散型返工换会话做根因设计复审；开放输入语言的验收标准
 - **改动**（`skills/hq/calibration.md` 规则 5，校准表 0.5.7；`skills/hq/SKILL.md` 第 2 步“每个任务记录”一句、第 7 步“卡住”分诊）：
@@ -1508,7 +1549,7 @@
 - **原因/假设**：opc-forge 复盘（2026-11-26，4 次运行、约 130 条任务记录）审核覆盖率约 22%，未审核任务被算成未通过，所有档位都报“一次通过率 < 60%”的假信号；首轮复盘时 issues、verify_evidence 覆盖率为 0%，约 35 个任务没有记录，报告却显示 0% 而不是“没有数据”。预期改后不再出现因缺审核结论造成的整列低通过率，低覆盖时明确显示“数据不足”，并促使主会话补全记录。
 - **验收指标**：下次复盘关键字段覆盖率 ≥ 90%；报告中不再出现由缺少审核结论造成的整列低通过率（人工核对 3a/3b 的“未审核”列与第 7 节）；低覆盖时报告显示“数据不足”。
 - **验收判定**：`coverage.fields.issues.rate >= 0.9 n>=20`；`coverage.fields.verify_evidence.rate >= 0.9 n>=20`；`coverage.fields.review_outcome.rate >= 0.9 n>=20`
-- **状态**：待验证
+- **状态**：已撤回（2026-12-24 复盘：效果未达到，代码保留；issues 覆盖 75%，目标 90%，n=144；verify_evidence 100%、review_outcome 96% 已达到。只撤回效果声明，代码和字段保留）
 - **复盘报告**：opc-forge 复盘（2026-11-26，报告在该项目 `.hq/retro/` 下，不在本仓库）
 
 ## v0.11.1（2026-11-29）
