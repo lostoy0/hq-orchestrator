@@ -25,6 +25,21 @@
 
 ---
 
+## 未发布
+
+### 任务包经协同分支自动派发和回收，不用再手工贴提示词和卡片
+- **改动**（新增 `skills/hq/scripts/` 的 `coord.py`、`coord_exec.py`、`dispatch.py`、`cloud-backends/`，`skills/hq/references/dispatch.md`，`docs/design-dispatch.md`；`federated-locks.py` 的提示词模板多一种交付方式；`skills/hq/SKILL.md` 第 0 步、`references/modes/federated.md`、`references/modes/report-stop.md`、`references/playbook-template.md`、`references/hosts/antigravity.md`、`references/hosts/claude-code.md`、两份 README）：
+  - `/hq --pack [N] --publish` 把整批任务推到固定的协同分支 `hq/dispatch`（独立历史，只存任务和状态）。写界、公共收敛文件、归属主会话都存在上面，本地锁表成为可重建的副本，任务在跑时预留不再因 24 小时到期。
+  - `/hq --dispatch` 在用户本机认领任务并启动云端会话，不依赖大模型。目前只接 Antigravity（`agy --remote-agent`）；其他平台标 `no_cloud_channel`，不改到本机跑。首次在一个仓库使用要用户在终端里确认。
+  - `/hq --sync` 不贴卡片时从协同分支收结果，验收、合入前核对、登记集成都要归属主会话；`--status` 看全部任务，`--watch` 等到有变化再收；自动接力加了每轮、累计、连续失败三道刹车。
+  - 不带 `--publish` 的 `--pack` 和三张卡片不变。
+- **原因/假设**：云端主会话调不了其他厂商的 CLI，每个包要手工贴两次、贴回两次。改后每批只剩发布和收取，手工贴的次数应为 0，且不因抢占或中断重复启动。
+- **验收指标**：之后 3 批用 `--publish` 的任务，手工贴提示词或卡片 0 次、同一尝试重复启动 0 次、写界冲突后合入 0 次；F 通道非审核任务一次通过率不低于改动前。
+- **验收判定**：不适用：要按批次人工核对协同分支上的记录，指标报告里没有这些字段。
+- **验证方式**：观察，到期 2027-03-31（协议和派发逻辑已由 `tests/test_dispatch_flow.py`、`tests/test_dispatch_sync.py`、`tests/test_dispatch_run.py` 覆盖）
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ## v0.28.0（2026-12-24）
 
 ### Claude Code 选档：T2 改用 opus/low，T3、T4 默认都用 opus/medium，反复解决不了才升 high

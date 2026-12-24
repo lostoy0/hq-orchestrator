@@ -27,7 +27,7 @@
 
 ## 2. `/hq --stop [--push] [--no-push] [--now]`（6 步安全刹车收口 SOP）
 
-1. **立即停派（Stop Dispatching）**：禁止再派发任何新子任务或新批次，关闭本次 `auto_relay` 自动接力，取消所有未触发的巡检定时器（`schedule_checkin` / `manage_task`）。
+1. **立即停派（Stop Dispatching）**：禁止再派发任何新子任务或新批次，关闭本次 `auto_relay` 自动接力，取消所有未触发的巡检定时器（`schedule_checkin` / `manage_task`）。发布过任务包（有协同分支）时再运行 `coord.py pause --reason "<原因>"`，让各台机器的派发器都不再启动新任务；没写成功就如实告诉用户。已在云端跑的任务不会因此停下，要说清楚。
 2. **停在最近安全边界（Safe Checkpoint）**：
    - 默认模式：正在收尾的短原子操作（单文件收尾、正在跑完的测试、最后一步合并）等它到达干净边界再落袋；长任务/多阶段子会话立即发收口消息要求交付当前已完成部分（`PARTIAL`），不再进入下一阶段。
    - 带 `--now`（或说“立刻停”）：不等任何在跑任务收尾，立即 `stop_worker`（Antigravity 本地形态 `kill` 前先 `git branch -f hq/<id>` 保全子代理已有提交）。

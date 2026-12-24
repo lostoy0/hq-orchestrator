@@ -58,6 +58,9 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.28.0/ins
 | `/hq --pack [N] [--model <平台名,…\|auto\|模型名>] [--push branch\|direct] [--sop lite\|full] [目标]` | 任意宿主可用：拉出一批可并行的外部任务包（默认最多 5 个），每包 = 模型中立的启动提示词 + 开工报备；你手动发给任意模型的会话执行，完工卡片贴回 HQ 审核归并。没开工的包会预留写界，下次打包不重叠。详见[跨模型外部任务包](#跨模型外部任务包一个主会话任意模型并行干活) | `/hq --pack`<br>`/hq --pack 3 --model auto`<br>`/hq --pack 2 --model codex,antigravity 给 api 加导出 CSV` |
 | `/hq --fed` | 联邦多会话模式（F 通道）：开启全局写锁、成对启动包与收口自动接力；可和 `--stay`、`--backlog` 组合 | `/hq --stay --fed`<br>`/hq --fed --backlog R1` |
 | `/hq --lock` | 登记外部会话的写锁；直接粘贴 `【HQ 开工报备】` 也会自动触发 | `/hq --lock` 后粘贴开工报备 |
+| `/hq --pack [N] --publish` | 和 `--pack` 一样选任务，但推到协同分支 `hq/dispatch`，不用手工贴。详见[自动派发和回收](#自动派发和回收) | `/hq --pack 3 --model antigravity --publish` |
+| `/hq --dispatch [--once\|--watch\|--dry-run\|--status\|--stop\|--resume]` | 在你本机运行：认领已发布的任务包，启动云端会话（目前支持 Antigravity） | `/hq --dispatch --watch --only antigravity` |
+| `/hq --sync [--status\|--watch]`（不带卡片） | 从协同分支收结果；`--status` 只看全部任务状态；`--watch` 等到有变化再收 | `/hq --sync --status` |
 | `/hq --sync` | 拉取外部会话的提交、零越界审计、审核合入并释锁，自动给出下一批包；直接粘贴 `【HQ 同步汇报卡片】` 也会自动触发 | `/hq --sync` 后粘贴同步卡片 |
 | `/hq --unlock <会话ID>` | 释放中止的外部会话的写锁，或撤销没开工的预留包；未完成任务回到就绪队列 | `/hq --unlock S2` |
 | `/hq --handoff` | 更新交接手册，输出新 HQ 一键接班提示词（含活跃外部锁和全部规约） | `/hq --handoff` |
@@ -643,6 +646,25 @@ python3 "$D/federated-locks.py" render-prompt --file .hq/federated-locks.json --
 
 执行端完工后，把同步卡片贴回主会话：主会话检查改动没有越界、审核、合并、更新状态，再补上下一个包。档位只看任务难度，不因为包多就降档；指定的模型弱于任务需要时会标 ⚠ 提醒。包也保存在 `.hq/packs/` 里，提示词太长时直接打开文件复制。没开工的包会预留它的文件范围（默认 24 小时），下次打包不会和它重叠；不打算做的用 `/hq --unlock <会话ID>` 撤销。完整协议见 `skills/hq/references/federated-sessions.md` 第 0 节。
 
+### 自动派发和回收
+
+贴提示词、贴卡片这两步可以换成同一仓库里的一条协同分支（`hq/dispatch`，只存任务和状态，永不合并）：HQ 往上发布，你本机的一个小脚本去启动云端会话，执行端把结果写回来。
+
+1. 在主会话：`/hq --pack 3 --model antigravity --publish`。
+2. 在你本机的仓库目录里打开终端运行（`$D` 同上）。第一次会让你确认这个仓库：
+   ```bash
+   python3 "$D/dispatch.py" --watch
+   ```
+3. 回到主会话：`/hq --sync` 收结果，检查越界、审核、合入，和贴卡片时一样。随时用 `/hq --sync --status` 看全部任务；终端里是 `python3 "$D/coord.py" status`。
+
+- 任务在平台的云端跑，默认整个仓库同时最多 3 个（`--max`、`--max-platform`）。目前只有 Antigravity 有云端通道；其他平台的任务标 `no_cloud_channel`，不会改到你本机跑。
+- 上一批没跑完也能再发一批，写界重叠的会被拒绝。
+- 启动失败或说不清有没有启动的，都不自动重派：先到平台上看，再 `--retry <会话ID>`。
+- `python3 "$D/dispatch.py" --stop` 停止所有机器继续派发；已在云端跑的任务会继续跑。
+- 公开仓库里，任务说明和结果也是公开的。能往仓库推送的人，都能让派发器用你的账号启动会话。
+
+详见 `skills/hq/references/dispatch.md`。
+
 ## W 通道与跨厂商 worker
 
 默认关闭。`skills/hq/scripts/cli-worker.sh` 在独立 git worktree（`.hq/worktrees/<id>`，分支 `hq/<id>`）里后台运行一个 CLI worker，任何有 shell 的宿主都能用：
@@ -1014,6 +1036,7 @@ PLAYBOOK 的 `runs_persist`：
   stages/common.md                       阶段技能通用规则：产物目录、编号与追溯、模式、评审协议、决策优先级
   backlog-schema.md                      计划清单 backlog.json 的格式
   review-protocol.md                     审核收口办法：首轮全量、逐条分诊、轮次上限、迟到发现、F 通道收口（代码、文档、F 共用）
+  dispatch.md                            自动派发和回收：协同分支、发布、派发器、收结果、限制
   modes/*.md                             可选模式（辅助执行者、常驻、按计划执行、联邦与外部任务包、汇报与安全停机），由 SKILL.md 第 0 步按需读取
 
 脚本（skills/hq/scripts/）
@@ -1031,6 +1054,8 @@ PLAYBOOK 的 `runs_persist`：
   visual-diff.mjs                        连已在运行的页面按路由、视口、主题、角色截图（要 Playwright），以及任意两三组 PNG 的改前 / 批准目标 / 改后对照
   fetch-page.py                          用 curl 走会话代理抓取网页正文（宿主自带的抓取工具打不开时用）
   preflight.py                           第 1 步侦察里确定性的读取（PLAYBOOK、台账、仓库、CI 触发、资源、辅助配置、文档阶段），只读，输出 JSON
+  coord.py、coord_exec.py                协同分支：发布、状态、同步、验收、返工、取消、暂停；coord_exec.py 是执行端写开工标记和结果的小工具
+  dispatch.py、cloud-backends/*.py       在你本机运行：认领已发布的任务包并启动云端会话；每个平台一个后端文件
   merge-gate.py                          归并前门禁（A/B/W/F 共用）：派发基线与候选提交比较、未提交项、增删改名两端、写界；same 确认还是审过的提交
   record.py                              运行记录：整批登记、交付状态分开记、收尾补事实只填判断、写入即校验、运行中告警、渲染台账任务表
 
@@ -1061,7 +1086,7 @@ PLAYBOOK 的 `runs_persist`：
 for t in tests/test_*.sh; do bash "$t" || echo "FAILED: $t"; done
 python3 -m unittest discover tests
 ```
-- `test_cli_worker.sh` 用 `tests/fixtures/fake-cli/` 下的假 `codex`、`claude`、`opencode`、`cursor-agent`、`dsh`、`agy` 测参数拼接和用量解析，不调用真实 CLI。
+- `test_cli_worker.sh` 用 `tests/fixtures/fake-cli/` 下的假 `codex`、`claude`、`opencode`、`cursor-agent`、`dsh`、`agy` 测参数拼接和用量解析，不调用真实 CLI。`test_dispatch_*.py` 用本地裸仓库和 `tests/fixtures/fake-cloud/` 测协同分支和派发器，不联网。
 - `resources.sh` 支持 `HQ_FAKE_CORES`、`HQ_FAKE_LOAD1`、`HQ_FAKE_MEM_TOTAL_MB` 等环境变量注入模拟读数，用来覆盖 GREEN/YELLOW/RED 各种情况；`HQ_FAKE_UNREADABLE=cores,mem_total,…` 模拟读不到的读数（UNKNOWN）。
 
 ## 待核实项与本机验证清单

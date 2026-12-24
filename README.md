@@ -58,6 +58,9 @@ Other ways to install (in-project copies, cloud sessions, manual copying and mor
 | `/hq --pack [N] [--model <platform,…\|auto\|model>] [--push branch\|direct] [--sop lite\|full] [goal]` | Works on any host: pulls a batch of parallel external task packs (default at most 5). Each pack = a model-neutral startup prompt + a check-in card. You paste them into sessions of any model; their sync cards come back to HQ for review and merge. Packs not yet started reserve their write scope so the next batch cannot overlap. See [Cross-model task packs](#cross-model-task-packs-one-coordinator-any-model-doing-the-work) | `/hq --pack`<br>`/hq --pack 3 --model auto`<br>`/hq --pack 2 --model codex,antigravity add CSV export to the api` |
 | `/hq --fed` | Federated multi-session mode (Channel F): global write-locks, paired startup packs and automatic relay on sync; combines with `--stay` and `--backlog` | `/hq --stay --fed`<br>`/hq --fed --backlog R1` |
 | `/hq --lock` | Register an external session's write lock; pasting an `【HQ 开工报备】` check-in card also triggers it | `/hq --lock`, then paste the check-in card |
+| `/hq --pack [N] --publish` | Same as `--pack`, but the batch goes to the coordination branch `hq/dispatch` instead of being pasted by hand. See [Automatic dispatch](#automatic-dispatch) | `/hq --pack 3 --model antigravity --publish` |
+| `/hq --dispatch [--once\|--watch\|--dry-run\|--status\|--stop\|--resume]` | On your own machine: claim published packs and start their cloud sessions (Antigravity for now) | `/hq --dispatch --watch --only antigravity` |
+| `/hq --sync [--status\|--watch]` without a card | Collect results from the coordination branch; `--status` only shows the state of every pack; `--watch` waits for the next change | `/hq --sync --status` |
 | `/hq --sync` | Fetch an external session's commits, audit scope, review, merge and release the lock, then issue the next packs; pasting an `【HQ 同步汇报卡片】` sync card also triggers it | `/hq --sync`, then paste the sync card |
 | `/hq --unlock <session-id>` | Release the lock of an aborted external session, or cancel a reserved pack that never started; unfinished tasks go back to the ready queue | `/hq --unlock S2` |
 | `/hq --handoff` | Update the handoff doc and emit a takeover prompt for a new HQ session (with active external locks and all rules) | `/hq --handoff` |
@@ -643,6 +646,25 @@ Each pack shows its tier, recommended model and reasoning effort, and estimated 
 
 When the executor finishes, paste its sync card back into HQ: HQ checks the changes stayed in scope, reviews, merges, updates the ledger and issues the next pack. Tiers follow task difficulty only, never the number of packs; if the model you name is weaker than a task needs, the pack is marked with ⚠. Packs are also saved under `.hq/packs/` for long prompts. A pack that has not started reserves its file scope (24 hours by default) so the next batch cannot overlap it; cancel one with `/hq --unlock <session-id>`. Full protocol: `skills/hq/references/federated-sessions.md`, section 0.
 
+### Automatic dispatch
+
+Pasting prompts and cards by hand can be replaced by a coordination branch in the same repository (`hq/dispatch`: tasks and state only, never merged). HQ publishes there, a small script on your machine starts the cloud sessions, and executors write their results back.
+
+1. In the HQ session: `/hq --pack 3 --model antigravity --publish`.
+2. On your machine, in a terminal inside the repository (`$D` as above). The first run asks you to confirm this repository:
+   ```bash
+   python3 "$D/dispatch.py" --watch
+   ```
+3. Back in HQ: `/hq --sync` collects results, checks scope, reviews and merges, exactly as with cards. `/hq --sync --status` shows every pack at any time; in a terminal it is `python3 "$D/coord.py" status`.
+
+- Tasks run in the platform's cloud, at most 3 at once per repository by default (`--max`, `--max-platform`). Only Antigravity has a cloud backend so far; tasks for other platforms are marked `no_cloud_channel` and never moved to your machine.
+- You can publish more batches while others run. Overlapping write scopes are refused.
+- A launch that failed, or may have happened, is never retried by itself: check the platform, then `--retry <session-id>`.
+- `python3 "$D/dispatch.py" --stop` stops further launches everywhere. Tasks already running in the cloud keep running.
+- In a public repository the task descriptions and results are public too. Anyone who can push to the repository can make the dispatcher start sessions on your account.
+
+Details: `skills/hq/references/dispatch.md`.
+
 ## W channel and cross-vendor workers
 
 Off by default. `skills/hq/scripts/cli-worker.sh` runs a CLI worker in the background in a separate git worktree (`.hq/worktrees/<id>`, branch `hq/<id>`); any host with a shell can use it:
@@ -1014,6 +1036,7 @@ Reference docs (skills/hq/references/)
   stages/common.md                       shared rules for stage skills: output layout, ids and traceability, modes, review protocol, decision order
   backlog-schema.md                      format of the backlog.json plan
   review-protocol.md                     how reviews close: full first round, item-by-item triage, round limits, late findings, Channel F closing (shared by code, docs and F)
+  dispatch.md                            automatic dispatch: coordination branch, publish, dispatcher, collecting results, limits
   modes/*.md                             optional modes (assist workers, standing, backlog, federated and packs, report and safe stop), read on demand from step 0 of SKILL.md
 
 Scripts (skills/hq/scripts/)
@@ -1031,6 +1054,8 @@ Scripts (skills/hq/scripts/)
   visual-diff.mjs                        screenshots of a running app by route, viewport, theme and role (needs Playwright), and a before / approved target / after comparison of any two or three folders of PNGs
   fetch-page.py                          fetches a page's text with curl through the session proxy (when the host's own fetch tool cannot reach sites)
   preflight.py                           the deterministic reads of step 1 (playbook, ledger, repository, CI triggers, resources, assist settings, doc stages); read-only, prints JSON
+  coord.py, coord_exec.py                coordination branch: publish, status, sync, accept, rework, cancel, pause; coord_exec.py is the small tool executors use to write their start mark and result
+  dispatch.py, cloud-backends/*.py       runs on your machine: claims published packs and starts cloud sessions; one backend file per platform
   merge-gate.py                          pre-merge gate shared by A/B/W/F: dispatch base vs candidate commit, uncommitted items, both ends of adds/deletes/renames, scope; `same` confirms it is still the reviewed commit
   record.py                              run records: batch registration, delivery states kept apart, facts filled at finish with only judgement typed in, validated on write, running alerts, ledger task table
 
