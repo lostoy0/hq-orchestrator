@@ -58,8 +58,8 @@ Other ways to install (in-project copies, cloud sessions, manual copying and mor
 | `/hq --pack [N] [--model <platform,…\|auto\|model>] [--push branch\|direct] [--sop lite\|full] [goal]` | Works on any host: pulls a batch of parallel external task packs (default at most 5). Each pack = a model-neutral startup prompt + a check-in card. You paste them into sessions of any model; their sync cards come back to HQ for review and merge. Packs not yet started reserve their write scope so the next batch cannot overlap. See [Cross-model task packs](#cross-model-task-packs-one-coordinator-any-model-doing-the-work) | `/hq --pack`<br>`/hq --pack 3 --model auto`<br>`/hq --pack 2 --model codex,antigravity add CSV export to the api` |
 | `/hq --fed` | Federated multi-session mode (Channel F): global write-locks, paired startup packs and automatic relay on sync; combines with `--stay` and `--backlog` | `/hq --stay --fed`<br>`/hq --fed --backlog R1` |
 | `/hq --lock` | Register an external session's write lock; pasting an `【HQ 开工报备】` check-in card also triggers it | `/hq --lock`, then paste the check-in card |
-| `/hq --pack [N] --publish` | Same as `--pack`, but the batch goes to the coordination branch `hq/dispatch` instead of being pasted by hand. See [Automatic dispatch](#automatic-dispatch) | `/hq --pack 3 --model antigravity --publish` |
-| `/hq --dispatch [--once\|--watch\|--dry-run\|--status\|--stop\|--resume]` | On your own machine: claim published packs and start their cloud sessions (Antigravity and Claude Code) | `/hq --dispatch --watch --only antigravity` |
+| `/hq --pack [N] --publish [--where auto\|local]` | Same as `--pack`, but the batch goes to the coordination branch `hq/dispatch` instead of being pasted by hand. See [Automatic dispatch](#automatic-dispatch) | `/hq --pack 3 --model antigravity --publish` |
+| `/hq --dispatch [--once\|--watch\|--dry-run\|--status\|--stop\|--resume]` | On your own machine: claim published packs and start their cloud sessions (Antigravity, Claude Code and Codex), or run local ones | `/hq --dispatch --watch --only antigravity` |
 | `/hq --sync [--status\|--watch]` without a card | Collect results from the coordination branch; `--status` only shows the state of every pack; `--watch` waits for the next change | `/hq --sync --status` |
 | `/hq --sync` | Fetch an external session's commits, audit scope, review, merge and release the lock, then issue the next packs; pasting an `【HQ 同步汇报卡片】` sync card also triggers it | `/hq --sync`, then paste the sync card |
 | `/hq --unlock <session-id>` | Release the lock of an aborted external session, or cancel a reserved pack that never started; unfinished tasks go back to the ready queue | `/hq --unlock S2` |
@@ -657,12 +657,16 @@ Pasting prompts and cards by hand can be replaced by a coordination branch in th
    ```
 3. Back in HQ: `/hq --sync` collects results, checks scope, reviews and merges, exactly as with cards. `/hq --sync --status` shows every pack at any time; in a terminal it is `python3 "$D/coord.py" status`.
 
-- Tasks run in the platform's cloud, at most 3 at once per repository by default (`--max`, `--max-platform`). Antigravity and Claude Code have cloud backends; tasks for other platforms are marked `no_cloud_channel` and never moved to your machine.
+- Where a task runs depends on the command, not on its difficulty. `--where auto` (default) uses the platform's cloud; `--where local` runs the whole batch on your machine. A task the plan marks as local-only (`must_local`, with the reason) always runs on your machine.
+- When the cloud cannot take a task, it stops and says why. It never moves to your machine by itself; the dispatcher prints the command that would do it.
+- The exact model and thinking depth must be settable, or the task is refused. Antigravity, Claude Code and Codex (0.180.0 or later) work in the cloud and locally, DeepSeek only locally. Kimi, Cursor and OpenCode are refused; pasting prompts by hand still works for them.
+- Running on your machine needs your permission: `--allow-local` for one run, or `python3 "$D/dispatch.py" --authorize --allow-local` once in a terminal.
+- At most 3 tasks run at once per repository by default (`--max`, `--max-platform`), of which at most 2 on your machine (`--max-local`, and only if resources allow).
 - You can publish more batches while others run. Overlapping write scopes are refused.
 - For Antigravity the dispatcher keeps its small local process connected until the task delivers, because a disconnected session sometimes pauses. `--detach` lets go as soon as the task has started.
 - A launch that failed, or may have happened, is never retried by itself: check the platform, then `--retry <session-id>`.
 - `python3 "$D/dispatch.py" --stop` stops further launches everywhere. Tasks already running in the cloud keep running.
-- In a public repository the task descriptions and results are public too. Anyone who can push to the repository can make the dispatcher start sessions on your account.
+- In a public repository the task descriptions and results are public too. Anyone who can push to the repository can make the dispatcher start sessions on your account, and run tasks on your machine if you allowed that.
 
 Details: `skills/hq/references/dispatch.md`.
 
@@ -1095,7 +1099,7 @@ python3 -m unittest discover tests
 dsh and some other tools cannot be installed in this repository's development environment, so the items below need testing on your machine. Please record results in the project's `.hq/PLAYBOOK.md` (host mapping) or open an issue.
 
 **To be verified** (details in section 5 of each host doc):
-- Codex: how the old and new concurrency-limit keys interact when both are set; whether `codex cloud` honors model/effort. (Template loading, tiers taking effect, monitoring, stopping and usage of native sub-agents were verified on a real machine on 2026-12-12; see section 8 of `hosts/codex.md`.)
+- Codex: how the old and new concurrency-limit keys interact when both are set; real pushes from a Codex cloud session. (Template loading, tiers taking effect, monitoring, stopping and usage of native sub-agents were verified on a real machine on 2026-12-12; see section 8 of `hosts/codex.md`.)
 - dsh: where the desktop app's sub-agent model-routing setting is; the concurrency-limit config key; the non-interactive CLI command (whether it can be a W-channel worker); the range of `reasoning_effort`; how to read usage and cost; how to stop a sub-agent; the tool name for Schedule.
 - DeepSeek (paths 2 and 3): whether `CLAUDE_CODE_EFFORT_LEVEL=max` overrides the per-tier effort hq sets.
 - Claude Code: the flags for starting cloud tasks from the local CLI (channel D).

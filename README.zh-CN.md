@@ -58,8 +58,8 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.28.0/ins
 | `/hq --pack [N] [--model <平台名,…\|auto\|模型名>] [--push branch\|direct] [--sop lite\|full] [目标]` | 任意宿主可用：拉出一批可并行的外部任务包（默认最多 5 个），每包 = 模型中立的启动提示词 + 开工报备；你手动发给任意模型的会话执行，完工卡片贴回 HQ 审核归并。没开工的包会预留写界，下次打包不重叠。详见[跨模型外部任务包](#跨模型外部任务包一个主会话任意模型并行干活) | `/hq --pack`<br>`/hq --pack 3 --model auto`<br>`/hq --pack 2 --model codex,antigravity 给 api 加导出 CSV` |
 | `/hq --fed` | 联邦多会话模式（F 通道）：开启全局写锁、成对启动包与收口自动接力；可和 `--stay`、`--backlog` 组合 | `/hq --stay --fed`<br>`/hq --fed --backlog R1` |
 | `/hq --lock` | 登记外部会话的写锁；直接粘贴 `【HQ 开工报备】` 也会自动触发 | `/hq --lock` 后粘贴开工报备 |
-| `/hq --pack [N] --publish` | 和 `--pack` 一样选任务，但推到协同分支 `hq/dispatch`，不用手工贴。详见[自动派发和回收](#自动派发和回收) | `/hq --pack 3 --model antigravity --publish` |
-| `/hq --dispatch [--once\|--watch\|--dry-run\|--status\|--stop\|--resume]` | 在你本机运行：认领已发布的任务包，启动云端会话（目前支持 Antigravity 和 Claude Code） | `/hq --dispatch --watch --only antigravity` |
+| `/hq --pack [N] --publish [--where auto\|local]` | 和 `--pack` 一样选任务，但推到协同分支 `hq/dispatch`，不用手工贴。详见[自动派发和回收](#自动派发和回收) | `/hq --pack 3 --model antigravity --publish` |
+| `/hq --dispatch [--once\|--watch\|--dry-run\|--status\|--stop\|--resume]` | 在你本机运行：认领已发布的任务包，启动云端会话（支持 Antigravity、Claude Code 和 Codex），或在本机跑 | `/hq --dispatch --watch --only antigravity` |
 | `/hq --sync [--status\|--watch]`（不带卡片） | 从协同分支收结果；`--status` 只看全部任务状态；`--watch` 等到有变化再收 | `/hq --sync --status` |
 | `/hq --sync` | 拉取外部会话的提交、零越界审计、审核合入并释锁，自动给出下一批包；直接粘贴 `【HQ 同步汇报卡片】` 也会自动触发 | `/hq --sync` 后粘贴同步卡片 |
 | `/hq --unlock <会话ID>` | 释放中止的外部会话的写锁，或撤销没开工的预留包；未完成任务回到就绪队列 | `/hq --unlock S2` |
@@ -657,12 +657,16 @@ python3 "$D/federated-locks.py" render-prompt --file .hq/federated-locks.json --
    ```
 3. 回到主会话：`/hq --sync` 收结果，检查越界、审核、合入，和贴卡片时一样。随时用 `/hq --sync --status` 看全部任务；终端里是 `python3 "$D/coord.py" status`。
 
-- 任务在平台的云端跑，默认整个仓库同时最多 3 个（`--max`、`--max-platform`）。目前 Antigravity 和 Claude Code 有云端通道；其他平台的任务标 `no_cloud_channel`，不会改到你本机跑。
+- 任务在哪跑只看命令，不看难度。`--where auto`（默认）走平台的云端，`--where local` 整批在你本机跑。计划里标明必须本地的任务（`must_local`，写明原因）总在你本机跑。
+- 云端用不了时，任务停下并写明原因，不会自动改到你本机；派发器会打印改到本机的命令，用不用由你定。
+- 模型和思考深度必须能准确指定，否则拒绝派发。Antigravity、Claude Code、Codex（0.180.0 或更新）云端和本机都行，DeepSeek 只能在本机；Kimi、Cursor、OpenCode 会被拒绝，手贴提示词照常可用。
+- 在你本机跑要你允许：这次运行加 `--allow-local`，或在终端里运行一次 `python3 "$D/dispatch.py" --authorize --allow-local`。
+- 默认整个仓库同时最多 3 个任务（`--max`、`--max-platform`），其中本机最多 2 个（`--max-local`，还要资源够）。
 - 上一批没跑完也能再发一批，写界重叠的会被拒绝。
 - Antigravity 的任务，派发器会让本机的小进程一直连到交付，因为断开后云端偶尔会停住；加 `--detach` 则开工就断开。
 - 启动失败或说不清有没有启动的，都不自动重派：先到平台上看，再 `--retry <会话ID>`。
 - `python3 "$D/dispatch.py" --stop` 停止所有机器继续派发；已在云端跑的任务会继续跑。
-- 公开仓库里，任务说明和结果也是公开的。能往仓库推送的人，都能让派发器用你的账号启动会话。
+- 公开仓库里，任务说明和结果也是公开的。能往仓库推送的人，都能让派发器用你的账号启动会话；你允许了本机执行，也能让任务在你的电脑上跑。
 
 详见 `skills/hq/references/dispatch.md`。
 
@@ -1095,7 +1099,7 @@ python3 -m unittest discover tests
 本仓库的开发环境装不了 dsh 等工具，下面这些需要你在本机实测。结果请写进项目 `.hq/PLAYBOOK.md`（宿主映射）或提 issue。
 
 **待核实**（详见各宿主文档第 5 节）：
-- Codex：并发上限新旧配置名并存时的行为；`codex cloud` 能否指定 model/effort。（agent 模板加载、档位生效、监控、中止和用量读取已于 2026-12-12 实机核实，见 `hosts/codex.md` 第 8 节。）
+- Codex：并发上限新旧配置名并存时的行为；Codex 云端会话的真实推送。（agent 模板加载、档位生效、监控、中止和用量读取已于 2026-12-12 实机核实，见 `hosts/codex.md` 第 8 节。）
 - dsh：桌面端子代理模型路由设置的位置；并发上限配置键；非交互 CLI 命令（能否做 W 通道 worker）；`reasoning_effort` 取值范围；用量和成本的读取方式；中止子代理的方式；Schedule 的工具名。
 - DeepSeek（路径二、三）：`CLAUDE_CODE_EFFORT_LEVEL=max` 是否覆盖 hq 按档位设的 effort。
 - Claude Code：本地 CLI 发起云端任务（通道 D）的参数。

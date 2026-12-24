@@ -203,18 +203,21 @@ class Cloud(RunBase):
         self.assertEqual(len(self.calls()), 3)
 
     def test_no_cloud_channel_never_falls_back_to_this_machine(self):
-        self.publish(self.batch(1, model="gpt-5.5", effort="medium"), self.batch(2), pack="p1")
-        self.run_d("--once", "--allow-local", rc=1)
-        self.assertEqual(self.states(), {"p1-s1": ("failed", "no_cloud_channel"), "p1-s2": ("started", "")})
+        self.publish(self.batch(1, model="deepseek-flash", effort="high"), pack="p1", rc=2)
+        self.assertIn("DeepSeek 没有云端", self.err)
+        self.publish(self.batch(1, model="deepseek-flash", effort="high"), self.batch(2), pack="p1", args=["--where", "local"])
+        self.assertIn("no_cloud_channel", self.run_d("--once", "--allow-local", "--where", "auto", rc=1))
+        self.assertEqual(self.states(), {"p1-s1": ("published", ""), "p1-s2": ("started", "")})
         self.assertFalse(os.path.exists(os.path.join(self.hq, ".hq", "workers")))
 
     def test_filters_and_dry_run(self):
-        self.publish(self.batch(1, model="gpt-5.5", effort="medium"), self.batch(2), self.batch(3), pack="p1")
-        out = self.run_d("--dry-run")
+        self.publish(self.batch(1, model="deepseek-flash", effort="high"), self.batch(2), self.batch(3), pack="p1", where="local")
+        self.assertIn("在本机用 cli-worker.sh 执行。现在不行：要在本机执行", self.run_d("--dry-run"))
+        out = self.run_d("--dry-run", "--where", "cloud")
         self.assertIn("no_cloud_channel", out)
         self.assertIn("--remote-agent", out)
         self.assertEqual((self.calls(), set(self.states().values())), ([], {("published", "")}))
-        self.run_d("--once", "--only", "antigravity", "--task", "p1-s3")
+        self.run_d("--once", "--where", "auto", "--only", "antigravity", "--task", "p1-s3")
         self.assertEqual(self.states(), {"p1-s1": ("published", ""), "p1-s2": ("published", ""), "p1-s3": ("started", "")})
 
     def test_two_dispatchers_one_launch(self):
@@ -351,9 +354,12 @@ class Lifecycle(RunBase):
         self.run_d("--once")
         self.assertEqual(len(self.calls()), 1)
 
-    def test_local_only_with_both_switches(self):
-        self.publish(self.batch(1, model="gpt-5.5", effort="medium", local=True), pack="p1")
-        self.assertIn("--allow-local", self.run_d("--once"))
+    def test_must_be_local_whatever_the_mode_says(self):
+        out = self.publish(self.batch(1, model="gpt-5.5", effort="medium", must_local="要用这台电脑的模拟器"), pack="p1", args=["--where", "cloud"])
+        self.assertEqual((out["where"], out["tasks"][0]["where"]), ("auto", "local"))
+        self.assertIn("要用这台电脑的模拟器", self.show("packs/p1/p1-s1/a1/prompt.md"))
+        self.assertIn("本机（必须：要用这台电脑的模拟器）", self.coord("status", text=True))
+        self.assertIn("--allow-local", self.run_d("--once", "--where", "cloud"))
         self.assertEqual(self.states(), {"p1-s1": ("published", "")})
         bin_ = os.path.join(self.tmp, "bin")
         self.write(self.tmp, "bin/codex", "#!/bin/sh\ncat >/dev/null\necho 'n = 1' > src/m1/local.py\necho '{}'\n")

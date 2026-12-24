@@ -56,6 +56,8 @@ federated:                # 联邦多会话（F 通道，references/federated-se
   host_concurrency: {}    # 可选覆写单容器并发，如 {light: 5, heavy: 4}
   pending_ttl_h: 24       # /hq --pack 预留包的有效期（小时），过期不再占用写界
   dispatch_branch: hq/dispatch   # 自动派发用的协同分支（references/dispatch.md），主会话和派发器都读这里
+  dispatch_where: auto    # 任务在哪跑：auto（云端，必须本地的除外）| local（都在本机）；命令里的 --where 优先
+  dispatch_max_local: 2   # 派发器在本机同时最多跑几个（还要看资源）。允许不允许本机执行不在这里设，由用户在本机授权
   dispatch_max: 3         # 仓库同时在途的任务上限
   dispatch_max_platform: {}      # 各平台在途上限，如 {antigravity: 2}
   dispatch_interval_s: 20 # 派发器轮询间隔（秒）

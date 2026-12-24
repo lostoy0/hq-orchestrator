@@ -2,13 +2,13 @@
 """协同分支（默认 hq/dispatch）的协议和主会话命令：发布任务包、看状态、同步、等待、验收、返工、取消、接管、暂停。
 
   coord.py status   [--pack P] [--platform X] [--state S] [--all] [--brief] [--json]     只读，可直接在终端运行
-  coord.py publish  --plan <计划.json> [--pack-id ID] [--auto] [--dry-run]               发布一批（写界冲突、密钥、直推都会拒绝）
+  coord.py publish  --plan <计划.json> [--where auto|local] [--pack-id ID] [--auto] [--dry-run]    发布一批（写界冲突、密钥、直推都会拒绝）
   coord.py sync     [--discover] [--from-branch <会话ID>=<分支>]                          重建本地锁表，取回候选并跑归并门禁，列出要处理的事
   coord.py wait     [--timeout 分钟] [--interval 秒] [--all]                             阻塞到有新的开工、交付或失败，返回一行 JSON
   coord.py accept   --id ID --review "<独立审核结论>|none"                               验收：重跑门禁，确认候选没变
   coord.py premerge --id ID                                                              合入前最后核对，输出要合入的提交
   coord.py integrated --id ID --commit <合入后的提交> [--into <分支>] [--squash]          登记已集成，释放写界
-  coord.py rework   --id ID --note-file <返工说明.md> [--platform X --model M --effort E]  新开一次尝试
+  coord.py rework   --id ID --note-file <返工说明.md> [--platform X --model M --effort E --where W]  新开一次尝试
   coord.py abandon | cancel --id ID --reason "<原因>"      cancel 也可用 --pack P 取消整批
   coord.py discard --id ID --reason "<原因>"               放弃一个“异常”任务并释放它的写界（先看过 show）
   coord.py takeover --pack P --reason "<原因>"             接管别的主会话的批次（留记录）
@@ -18,6 +18,9 @@
   coord.py import-card --id ID --card <卡片.txt|->          执行端没法写分支时，把用户贴回的卡片登记成结果
   coord.py show     --id ID [--prompt]                     看一个任务的全部记录，或手工启动用的提示词
   coord.py archive  [--pack P]     coord.py validate      coord.py whoami
+
+在哪跑（--where，默认 PLAYBOOK federated.dispatch_where，再默认 auto）：auto 走云端，只有计划里标了 must_local 的任务在本机跑；
+local 整批在本机跑。cloud 是 auto 的另一种写法。云端失败不会自动改到本机。平台不能准确指定模型和思考深度的，一律不发布。
 
 公共参数：--repo . --remote origin --branch <协同分支> --owner <主会话标识> --file <本地锁表>
 每条命令先只取协同分支的最新状态，输出里带 basis（分支、提交号、获取时间）。取不到最新状态时只有 status 会用缓存，并标“已过期”。
@@ -54,19 +57,25 @@ te = _load("hq_tier_effort", "tier_effort.py")
 RESERVED = ("dispatch", "runs", "integration", "main", "master", "wip", "retro", "archive", "head")
 RESERVED_PREFIX = ("wip-", "retro-")
 LMHX = ("low", "medium", "high", "xhigh")
-# 平台 → (模型名整串匹配, 能用的思考深度)。派发器只接受这里有的；深度不在列表里就拒绝，不就近降档。
-# antigravity 的深度和 backends/antigravity.sh 的 agy_efforts 一致，改表时两处一起改。
+# 平台 → (模型名整串匹配, 能准确指定的思考深度)。派发器只接受这里有的；深度不在列表里就拒绝，不就近降档，也不用平台的默认档。
+# antigravity 的深度和 backends/antigravity.sh 的 agy_efforts 一致，改表时两处一起改；deepseek 见 backends/dsh.sh。
 MODELS = {
     "antigravity": ((r"gemini-(?:helium|4-hydrogen|4-neon)", LMHX),
                     (r"gemini-4-(?:carbon|argon)|claude-(?:opus|sonnet)-5-5", LMHX[:3]),
                     (r"gemini-pro-orchestrator(?:-neon|-argon)?", ())),
     "claude": ((r"(?:claude-)?(?:opus|sonnet|haiku|fable)(?:-\d{1,2}){0,2}", LMHX + ("max",)),),
     "codex": ((r"gpt-\d{1,2}(?:\.\d{1,2})?(?:-[a-z]{2,12}){0,2}", LMHX),),
-    "deepseek": ((r"deepseek-[a-z0-9.-]{1,40}", LMHX),),
-    "kimi": ((r"(?:kimi-code/)?k\d(?:\.\d)?(?:-[a-z]{2,12}){0,2}", LMHX),),
-    "opencode": ((r"[a-z0-9][a-z0-9._-]{0,40}(?:/[a-z0-9][a-z0-9._-]{0,60}){0,2}", LMHX),),
-    "cursor": ((r"[a-z0-9][a-z0-9._-]{0,60}", LMHX),),
+    "deepseek": ((r"deepseek-[a-z0-9.-]{1,40}", ("low", "high", "max")),),
+    "kimi": (), "opencode": (), "cursor": (),
 }
+NO_DEPTH = {      # 不能指定、或没法确认生效的平台：不派发，手贴提示词照常可用
+    "kimi": "Kimi 命令行没有思考深度参数",
+    "opencode": "OpenCode 会不会按指定的思考深度运行还没有核实过",
+    "cursor": "Cursor 命令行没有思考深度参数",
+}
+WHERE = ("auto", "local")                                      # auto：走云端，标了 must_local 的在本机；命令里写 cloud 也认
+CLOUD = ("antigravity", "claude", "codex")                    # 有云端后端的平台：cloud-backends/<平台>.py
+NO_CLOUD = {"deepseek": "DeepSeek 没有云端任务入口"}
 STATES = {
     "published": "已发布", "claimed": "已认领", "launched": "已启动", "started": "已开工", "delivered": "已交付",
     "accepted": "已验收", "integrated": "已集成", "failed": "失败", "rework": "待返工", "cancelled": "取消",
@@ -79,7 +88,7 @@ CLAIM_STALE_MIN = 30          # 认领或启动后这么久没有下文，算启
 RECENT_H = 72
 ERROR_CODES = ("no_cloud_channel", "untrusted_dir", "not_logged_in", "quota", "busy", "model_unavailable",
                "project_not_found", "cli_missing", "cli_failed", "start_timeout", "interrupted", "local_refused",
-               "no_local_slot", "worker_failed", "cloud_disabled")
+               "no_local_slot", "worker_failed", "cloud_disabled", "cli_outdated")
 
 
 # ---------- schemas ----------
@@ -157,8 +166,8 @@ SCHEMAS = {   # kind → {字段: (检查, 可选?)}；字段清单是固定的�
              "convergent_files": (_paths,)},
     "owner": {"pack_id": (ID,), "seq": (_int(1, 9999),), "owner": (ID,), "previous": (ID,), "at": (_ts,), "reason": (_s(1000, None, False),)},
     "task": {"pack_id": (ID,), "id": (ID,), "title": (_s(300),), "tasks": (_strs(),), "tier": (_s(2),), "work_kind": (_s(20),),
-             "est_min": (_num,), "writes": (_paths,), "convergent": (_paths,), "code_branch": (BR,), "local": (_bool,), "created_at": (_ts,)},
-    "attempt": dict(_ATT, pack_id=(ID,), platform=(_one(*MODELS),), model=(_s(100, MODEL_RE, False),), effort=(_s(20),),
+             "est_min": (_num,), "writes": (_paths,), "convergent": (_paths,), "code_branch": (BR,), "must_local": (_s(300),), "created_at": (_ts,)},
+    "attempt": dict(_ATT, pack_id=(ID,), where=(_one(*WHERE),), platform=(_one(*MODELS),), model=(_s(100, MODEL_RE, False),), effort=(_s(20),),
                     base_sha=(SHA,), start_from=(SHA,), start_branch=(BR, OPT), target=(BR,), prompt_sha256=(_s(64, HEX64),), brief_sha256=(_s(64, HEX64),),
                     tool=(_s(100, TOOL_RE),), by=(ID,), reason=(_s(1000),), created_at=(_ts,)),
     "claim": dict(_ATT, pack_id=(ID,), claim=(_int(1, 99),), dispatcher=(ID,), nonce=(ID,), channel=(_one("cloud", "local"),),
@@ -216,11 +225,15 @@ def check_record(kind, rec):
 def model_error(platform, model, effort):
     if platform not in MODELS:
         return "不认识的平台 %r" % platform
+    if platform in NO_DEPTH:
+        return "%s，不能保证按指定的模型和思考深度跑，不派发：换平台，或手贴提示词" % NO_DEPTH[platform]
     for rx, efforts in MODELS[platform]:
         if re.fullmatch(rx, model or ""):
-            if (effort in efforts) or (not efforts and not effort):
+            if effort in efforts:
                 return None
-            return "%s 上的 %s 没有思考深度 %r（可用：%s）" % (platform, model, effort, "、".join(efforts) or "不能设置，留空")
+            if not efforts:
+                return "%s 上的 %s 不能指定思考深度，不派发：换一个模型" % (platform, model)
+            return "%s 上的 %s %s（可用：%s）" % (platform, model, "没有思考深度 %r" % effort if effort else "没有写思考深度", "、".join(efforts))
     return "平台 %s 的白名单里没有模型 %r" % (platform, model)
 
 
@@ -566,6 +579,7 @@ def derive_task(p, t, now=None):
     if begin:
         stop = parse_ts(end) if end else now
         elapsed = round(max(0.0, (stop - parse_ts(begin)).total_seconds() / 60.0), 1)
+    where = "local" if task.get("must_local") else att.get("where", "")
     attention, why = None, ""
     if state == "anomaly":
         attention, why = "human", "记录互相矛盾：" + "；".join(bad[:3])
@@ -575,8 +589,8 @@ def derive_task(p, t, now=None):
         attention, why = "human", "不确定有没有启动：%s。先到平台上看有没有在跑，再决定等、--retry 还是取消" % (message or code)
     elif state == "started" and elapsed and elapsed > 2 * (task.get("est_min") or 60):
         attention, why = "human", "已超过预计用时 2 倍"
-    elif state == "published" and task.get("local"):
-        attention, why = "human", "必须在本机执行：派发器要带 --allow-local"
+    elif state == "published" and where == "local":
+        attention, why = "human", "等本机派发器来跑，它要有本机执行的权限（--allow-local）"
     elif state in ("delivered", "accepted", "rework"):
         attention, why = "hq", {"delivered": "等归属主会话审核", "accepted": "已验收，等合入", "rework": "等主会话发布下一次尝试"}[state]
     times = [x for x in (task.get("created_at"), begin, end, (a.get("integrated") or {}).get("at"), (t["cancel"] or t["discard"] or {}).get("at")) if x]
@@ -585,7 +599,8 @@ def derive_task(p, t, now=None):
         "platform": att.get("platform", ""), "model": att.get("model", ""), "effort": att.get("effort", ""), "owner": owner,
         "state": state, "would_be": maybe if state != maybe else None, "attempt": a["n"], "claim": k, "code": code,
         "elapsed_min": elapsed, "est_min": task.get("est_min"), "code_branch": (res or start or {}).get("code_branch") or task.get("code_branch", ""),
-        "attention": attention, "why": why, "anomalies": bad, "notes": notes, "archived": p["archived"], "local": bool(task.get("local")),
+        "attention": attention, "why": why, "anomalies": bad, "notes": notes, "archived": p["archived"],
+        "where": where, "must_local": task.get("must_local", ""),
         "holds_scope": state not in TERMINAL,
         "in_flight": maybe in IN_FLIGHT, "updated_at": max(times) if times else "", "via": a.get("via"),
         "created_at": task.get("created_at", ""), "channel": (claim or {}).get("channel"),
@@ -884,11 +899,32 @@ def plan_batches(raw):
             raise CoordError("bad_platform", "批次 %s 看不出平台（model=%r）：写 platform，可用 %s" % (b.get("id"), spec, "、".join(MODELS)), 2)
         if not spec:
             raise CoordError("bad_model", "批次 %s 没有 model" % b.get("id"), 2)
-        local = b.pop("local", False)
-        if not isinstance(local, bool):
-            raise CoordError("bad_plan", "批次 %s 的 local 必须是 true 或 false" % b.get("id"), 2)
-        out.append((b, plat, local))
+        out.append((b, plat))
     return out
+
+
+def pick_where(ctx, plan=None):
+    """The mode this command asks for: --where, then the plan, then the PLAYBOOK, then auto. Difficulty plays no part."""
+    for src, v in (("--where", ctx.a.where), ("计划的 where", (plan or {}).get("where")), ("PLAYBOOK 的 dispatch_where", ctx.playbook.get("dispatch_where"))):
+        if v not in (None, ""):
+            v = "auto" if v == "cloud" else v
+            if v not in WHERE:
+                raise CoordError("bad_where", "%s 只能是 %s: %r" % (src, "、".join(WHERE), v), 2)
+            return v
+    return "auto"
+
+
+def check_where(sid, plat, where, must_local):
+    """Refuse at publish what could never run: the cloud of a platform without one."""
+    if where == "auto" and not must_local and plat not in CLOUD:
+        raise CoordError("no_cloud_channel", "任务 %s：%s，没有派发：换平台，或改用 --where local 在本机跑" % (sid, NO_CLOUD.get(plat, plat + " 没有云端")), 2)
+
+
+def where_text(v):
+    """Where a task runs, for people: the actual place once it is claimed, else where it will go."""
+    if v["must_local"]:
+        return "本机（必须：%s）" % v["must_local"]
+    return {"cloud": "云端", "local": "本机", "auto": "云端"}.get(v["channel"] or v["where"], "-")
 
 
 def check_sid(sid):
@@ -918,7 +954,7 @@ def attempt_files(ctx, st, b, info, brief, plat, model, effort, reason):
     tool, tool_data = tool_file()
     d = "packs/%s/%s/a%d/" % (info["pack_id"], b["id"], info["attempt"])
     prompt = render_prompt(ctx, st, dict(b, _brief=brief), dict(info, tool=tool)) + "\n"
-    att = record("attempt", pack_id=info["pack_id"], id=b["id"], attempt=info["attempt"], platform=plat, model=model, effort=effort or "",
+    att = record("attempt", pack_id=info["pack_id"], id=b["id"], attempt=info["attempt"], where=info["where"], platform=plat, model=model, effort=effort or "",
                  base_sha=info["base_sha"], start_from=info["start_from"], target=b["branch"],
                  prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(), brief_sha256=hashlib.sha256((brief + "\n").encode()).hexdigest(),
                  tool=tool, by=ctx.owner, reason=reason, created_at=now_utc())
@@ -970,6 +1006,10 @@ def cmd_publish(ctx):
         raise CoordError("bad_plan", "计划要是带 batches 数组的对象", 2)
     if (a.push or plan.get("push") or "branch") != "branch":
         raise CoordError("push_direct", "--publish 不能和 --push direct 一起用：云端执行端只推 hq/<会话ID>，由主会话审核后合入", 2)
+    unknown = fl.unknown_fields(plan)
+    if unknown:
+        raise CoordError("bad_plan", "；".join(unknown), 2)
+    where = pick_where(ctx, plan)
     me, repo = ctx.owner, my_repo(ctx)
     if plan.get("repo") and repo_identity(str(plan["repo"])) != repo:
         raise CoordError("repo_mismatch", "计划里的仓库 %s 不是当前仓库 %s" % (repo_identity(str(plan["repo"])), repo), 2)
@@ -982,16 +1022,20 @@ def cmd_publish(ctx):
     except ValueError as e:
         raise CoordError("bad_plan", "计划的独占或收敛清单不合法: %s" % e, 2)
     items, warnings, secrets = [], [], []
-    for raw, plat, local in plan_batches(plan["batches"]):
+    for raw, plat in plan_batches(plan["batches"]):
         b = fl.normalize_batch(raw)
         short, sid = b["id"], "%s-%s" % (pack_id, b["id"].lower())
         check_sid(sid)
         b["id"] = sid
         b["model"], b["effort"] = split_model(plat, b["model"], b.get("effort") or "")
+        err = model_error(plat, b["model"], b["effort"])
+        if err:
+            raise CoordError("bad_model", "任务 %s：%s" % (short, err), 2)
+        check_where(short, plat, where, b.get("must_local"))
         brief = fl._read_brief(raw.get("brief"), base_dir)
         if not brief:
             raise CoordError("no_brief", "批次 %s 缺少任务说明（brief）" % short, 2)
-        text = brief + "\n" + b.get("title", "") + "\n" + b["note"]
+        text = "\n".join((brief, b.get("title", ""), b["note"], b.get("must_local", "")))
         secrets += ["%s：%s" % (short, x) for x in cx.find_secrets(text)]
         if cx.SECRET_HINTS.search(text):
             warnings.append("%s 的任务说明里有像“密码=…”的写法，确认不是真的密钥" % short)
@@ -1001,10 +1045,10 @@ def cmd_publish(ctx):
         warnings += ["%s：%s" % (short, w) for w in fl.cold_start_hints(brief)]
         if b.get("tier"):
             warnings += ["%s：%s" % (short, w) for w in fl.tier_warnings(b)]
-        items.append((b, plat, local, brief))
+        items.append((b, plat, brief))
     if secrets:
         raise CoordError("secret", "任务说明里有像密钥的文字，没有发布（%s）：删掉，改成说明去哪里取" % "；".join(secrets), 2)
-    targets = {b["branch"] for b, _p, _l, _t in items}
+    targets = {b["branch"] for b, _p, _t in items}
     if len(targets) != 1:
         raise CoordError("bad_plan", "一批任务要有同一个目标分支，现在是 %s" % "、".join(sorted(targets)), 2)
     target = targets.pop()
@@ -1024,17 +1068,17 @@ def cmd_publish(ctx):
         if snap.packs.get(pack_id):
             raise CoordError("duplicate_pack", "批次 ID %s 已经用过" % pack_id, 1)
         used = {t["id"].lower() for _p, t in snap.tasks()} | {h.lower()[3:] for h in co.heads if h.lower().startswith("hq/")}
-        clash = [b["id"] for b, _p, _l, _t in items if b["id"].lower() in used]
+        clash = [b["id"] for b, _p, _t in items if b["id"].lower() in used]
         if clash:
             raise CoordError("duplicate_id", "会话 ID 或同名代码分支已存在: %s" % "、".join(clash), 1)
         if a.auto:
             relay_brakes(ctx, snap, len(items))
         busy = {x: v["id"] for v in seen["before"] if v["holds_scope"] for x in v["tasks"]}
-        again = ["%s（在 %s）" % (x, busy[x]) for b, _p, _l, _t in items for x in b["tasks"] if x in busy]
+        again = ["%s（在 %s）" % (x, busy[x]) for b, _p, _t in items for x in b["tasks"] if x in busy]
         if again:
             raise CoordError("already_published", "这些任务已发布且没结束，不重复发布: %s" % "、".join(again), 1)
         st = scope_state(ctx, snap, read_table(ctx))
-        normed, conflicts = fl.validate_batches(st, [b for b, _p, _l, _t in items], ex, cv, strict=False)
+        normed, conflicts = fl.validate_batches(st, [b for b, _p, _t in items], ex, cv, strict=False)
         if conflicts:
             raise CoordError("conflict", "写界冲突，没有发布：" + "；".join(conflicts_text(conflicts)), 1, conflicts=conflicts)
         for b in normed:
@@ -1043,8 +1087,8 @@ def cmd_publish(ctx):
         if not tip:
             files = {"meta.json": dump(record("meta", branch=co.branch, created_at=now_utc())), "README.md": README.encode()}
         files.update(hold_changes(ctx, snap))
-        for b, plat, local, brief in items:
-            info = {"repo": repo, "pack_id": pack_id, "base_sha": base, "start_from": base, "attempt": 1}
+        for b, plat, brief in items:
+            info = {"repo": repo, "where": where, "pack_id": pack_id, "base_sha": base, "start_from": base, "attempt": 1}
             fs, tool, data = attempt_files(ctx, st, b, info, brief, plat, b["model"], b["effort"], "")
             files.update(fs)
             if tool not in snap.tree:
@@ -1052,10 +1096,10 @@ def cmd_publish(ctx):
             files["packs/%s/%s/task.json" % (pack_id, b["id"])] = dump(record(
                 "task", pack_id=pack_id, id=b["id"], title=b.get("title", "")[:300], tasks=b["tasks"], tier=b.get("tier", ""),
                 work_kind=b.get("kind", "code"), est_min=b.get("est_min"), writes=b["writes"], convergent=b["convergent"],
-                code_branch="hq/" + b["id"], local=local, created_at=now_utc()))
+                code_branch="hq/" + b["id"], must_local=b.get("must_local", ""), created_at=now_utc()))
         files["packs/%s/pack.json" % pack_id] = dump(record(
             "pack", pack_id=pack_id, owner=me, repo=repo, base_sha=base, target=target, created_at=now_utc(), auto=bool(a.auto),
-            tasks=[b["id"] for b, _p, _l, _t in items], hq_exclusive_files=ex, convergent_files=cv))
+            tasks=[b["id"] for b, _p, _t in items], hq_exclusive_files=ex, convergent_files=cv))
         for path, data in files.items():
             if data and path.endswith(".json"):
                 err = check_record(classify(path)[0], json.loads(data))
@@ -1065,10 +1109,14 @@ def cmd_publish(ctx):
         return {} if a.dry_run else files
 
     sha = co.transact(build, "发布 %s：%d 个任务\n\nHQ-Actor: hq:%s" % (pack_id, len(items), me))
-    out = {"ok": True, "dry_run": bool(a.dry_run), "pack_id": pack_id, "owner": me, "repo": repo, "commit": sha if not a.dry_run else None,
+    out = {"ok": True, "dry_run": bool(a.dry_run), "pack_id": pack_id, "where": where, "owner": me, "repo": repo, "commit": sha if not a.dry_run else None,
            "tasks": [{"id": b["id"], "title": b.get("title", ""), "tier": b.get("tier", ""), "platform": p, "model": b["model"],
-                      "effort": b["effort"], "code_branch": "hq/" + b["id"], "local": l, "writes": b["writes"]} for b, p, l, _t in items],
+                      "effort": b["effort"], "code_branch": "hq/" + b["id"], "where": "local" if b.get("must_local") else where,
+                      "must_local": b.get("must_local", ""), "writes": b["writes"]} for b, p, _t in items],
            "in_flight_before": counts(seen["before"]), "warnings": warnings, "paused": bool(seen["paused"])}
+    here = [b["id"] for b, _p, _t in items if b.get("must_local") or where == "local"]
+    if here:
+        warnings.append("%s 会在派发器所在的电脑上跑：那台电脑要有本机执行的权限（dispatch.py --allow-local）" % "、".join(here))
     vis = visibility(repo)
     out["visibility"] = vis
     if vis == "public":
@@ -1143,10 +1191,10 @@ def status_text(out):
                 L.append("- %s %s：%s（%s）" % (v["id"], v["title"], STATES[v["state"]], v["why"]))
         return "\n".join(L)
     if out["tasks"]:
-        L += ["", "| 会话 ID | 标题 | 平台 / 模型 / 深度 | 状态 | 尝试 | 已用时 | 代码分支 | 归属 | 需要处理 |", "|---|---|---|---|---|---|---|---|---|"]
+        L += ["", "| 会话 ID | 标题 | 平台 / 模型 / 深度 | 在哪跑 | 状态 | 尝试 | 已用时 | 代码分支 | 归属 | 需要处理 |", "|---|---|---|---|---|---|---|---|---|---|"]
         for v in out["tasks"]:
             L.append("| %s |" % " | ".join(map(cell, (
-                v["id"], v["title"], " / ".join(x or "-" for x in (v["platform"], v["model"], v["effort"])), STATES[v["state"]],
+                v["id"], v["title"], " / ".join(x or "-" for x in (v["platform"], v["model"], v["effort"])), where_text(v), STATES[v["state"]],
                 v["attempt"], "%g 分钟" % v["elapsed_min"] if v["elapsed_min"] is not None else "-", v["code_branch"], v["owner"],
                 {"human": "是：", "hq": "主会话："}.get(v["attention"], "") + v["why"] if v["attention"] else "否"))))
     if out["holds"]:
@@ -1294,7 +1342,7 @@ def cmd_sync(ctx):
     out = {"ok": True, "basis": snap.basis, "owner": me, "locks": locks, "paused": snap.paused(), "problems": snap.problems,
            "review": [], "merge": [], "attention": [], "others": [], "running": [], "waiting": []}
     for v in sorted(views, key=sort_key):
-        brief = {k: v[k] for k in ("id", "pack_id", "title", "state", "attempt", "platform", "model", "effort", "why", "code_branch", "elapsed_min", "owner")}
+        brief = {k: v[k] for k in ("id", "pack_id", "title", "state", "attempt", "platform", "model", "effort", "where", "channel", "why", "code_branch", "elapsed_min", "owner")}
         if v["state"] in TERMINAL:
             continue
         if v["attention"] and v["owner"] != me:
@@ -1602,7 +1650,7 @@ def cmd_rework(ctx):
         res = t["attempts"][v["attempt"]].get("result") or t["attempts"][v["attempt"]].get("card") or {}
         head, cand = code_candidate(co, "hq/" + a.id)
         fetch_target(ctx, att["target"])
-        if cand and co.is_ancestor(cand, "refs/remotes/%s/%s" % (co.remote, att["target"])):
+        if cand and cand != res.get("candidate") and co.is_ancestor(cand, "refs/remotes/%s/%s" % (co.remote, att["target"])):
             cand = None                                              # 只有登记记录，没有这个任务自己的提交
         start, sbr = cand or att["base_sha"], "hq/" + a.id if cand else ""
         prev, other = att.get("start_branch") or "", None            # 有的平台只能推自己的分支，上次的代码在那里
@@ -1622,16 +1670,18 @@ def cmd_rework(ctx):
         if a.model and not effort and t["task"]["tier"]:
             effort = te.recommend(t["task"]["tier"], model, t["task"]["work_kind"] or "code")["effort"]
         st = scope_state(ctx, snap, read_table(ctx))
-        task = t["task"]
+        task, where = t["task"], pick_where(ctx, {"where": att["where"]})
+        check_where(a.id, plat, where, task["must_local"])
         b = {"id": a.id, "title": task["title"], "tasks": task["tasks"], "writes": task["writes"], "convergent": task["convergent"],
-             "branch": att["target"], "est_min": task["est_min"]}
-        info = {"repo": p["pack"]["repo"], "pack_id": p["id"], "base_sha": att["base_sha"], "start_from": start, "start_branch": sbr, "attempt": n, "exists": bool(head)}
+             "branch": att["target"], "est_min": task["est_min"], "must_local": task["must_local"]}
+        info = {"repo": p["pack"]["repo"], "where": where, "pack_id": p["id"], "base_sha": att["base_sha"], "start_from": start, "start_branch": sbr, "attempt": n, "exists": bool(head)}
         files, tool, data = attempt_files(ctx, st, b, info, brief, plat, model, effort, " ".join(note.split())[:300])
         if tool not in snap.tree:
             files[tool] = data
         if v["state"] != "rework":
             files.update(close_changes(ctx, snap, a.id, "rework", " ".join(note.split())[:1000]))
-        out.update(ok=True, id=a.id, attempt=n, platform=plat, model=model, effort=effort, start_from=start)
+        out.update(ok=True, id=a.id, attempt=n, platform=plat, model=model, effort=effort, start_from=start,
+                   where="local" if task["must_local"] else where)
         if v["in_flight"]:
             out["warning"] = "上一次尝试的云端会话可能还在跑；它写不进新的尝试，但可能往 hq/%s 推提交，最好先到平台上停掉它" % a.id
         return files
@@ -1866,14 +1916,15 @@ def parser():
         return s
     req, flag = {"required": True}, {"action": "store_true"}
     cmd("status", cmd_status, ("--pack",), ("--platform",), ("--state",), ("--all", flag), ("--brief", flag))
-    cmd("publish", cmd_publish, ("--plan", req), ("--pack-id",), ("--auto", flag), ("--dry-run", flag),
+    place = ("--where", {"choices": WHERE + ("cloud",), "help": "在哪跑：auto 走云端（必须本地的除外，cloud 同义），local 在本机"})
+    cmd("publish", cmd_publish, ("--plan", req), place, ("--pack-id",), ("--auto", flag), ("--dry-run", flag),
         ("--push", {"choices": ("branch", "direct")}), ("--repo-id", {"help": "仓库名 owner/repo（默认从 origin 读）"}))
     cmd("sync", cmd_sync, ("--discover", flag), ("--from-branch", {"action": "append"}))
     cmd("wait", cmd_wait, ("--timeout", {"type": float, "default": 30}), ("--interval", {"type": float, "default": 20}), ("--all", flag))
     cmd("accept", cmd_accept, ("--id", req), ("--review", req), ("--candidate",), ("--note",), ("--allow-empty", flag))
     cmd("premerge", cmd_premerge, ("--id", req), ("--allow-empty", flag))
     cmd("integrated", cmd_integrated, ("--id", req), ("--commit", req), ("--into",), ("--squash", flag), ("--note",))
-    cmd("rework", cmd_rework, ("--id", req), ("--note-file", req), ("--platform", {"choices": sorted(MODELS)}), ("--model",), ("--effort",))
+    cmd("rework", cmd_rework, ("--id", req), ("--note-file", req), ("--platform", {"choices": sorted(MODELS)}), ("--model",), ("--effort",), place)
     cmd("abandon", cmd_close, ("--id", req), ("--reason", req))
     cmd("cancel", cmd_close, ("--id",), ("--pack",), ("--reason", req))
     cmd("discard", cmd_discard, ("--id", req), ("--reason", req))

@@ -72,6 +72,7 @@
 | hold_reason | 字符串 | `hold` 时必填 | 在等谁的什么决定，如“等客户确认是否加入导出功能” |
 | needs_human | 数组 | 否 | 需要人或真实环境的部分：`device`（真机）、`ios_build`（iOS 构建/签名）、`store_account`（应用商店账号）、`test_account`（支付等测试账号）、`customer_doc`（客户提供的资料）、`manual_check`（人工核对）。有这个字段的任务不会整个交给云端子会话 |
 | human_step | 字符串 | 有 `needs_human` 时必填 | 需要人做的那一步，一句话，如“在真机上用测试账号下单并截图” |
+| must_local | 字符串 | 否 | 只能在用户的电脑上执行的任务写原因，一句话，如“要用这台电脑上的 iOS 模拟器”。有这个字段的任务从不交给云端；判断标准见 `federated-sessions.md` 第 5 节。需要**人**动手的写 `needs_human`，两者可以同时有 |
 | ready_after | 里程碑 id | 否 | 不早于这个里程碑开始，如 `"M-ACCOUNTS"` |
 | run_id | 字符串或 `null` | 否 | `/hq` 执行它的 run |
 | branch | 字符串或 `null` | 否 | 合并来源分支 |

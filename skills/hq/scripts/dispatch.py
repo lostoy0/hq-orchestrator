@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""任务包派发器：在用户本机运行，从协同分支认领任务，调用各平台的 CLI 启动云端会话。不依赖大模型，只用标准库。
+"""任务包派发器：在用户本机运行，从协同分支认领任务，调用各平台的 CLI 启动云端会话，或在本机执行。不依赖大模型，只用标准库。
 
   dispatch.py                 派发一轮：并发上限内能派的都派出去，等到都交付（或启动失败、超时）后退出（同 --once）；加 --detach 则开工就退出
   dispatch.py --watch         常驻：轮询协同分支，有新任务就派；Ctrl-C 或 --stop 结束
@@ -7,7 +7,16 @@
   dispatch.py --status        本机派发器和协同分支的情况
   dispatch.py --stop          立即停止本机继续派发，并给协同分支写暂停标记（已在云端跑的任务不受影响）
   dispatch.py --resume        解除停止和暂停
-  dispatch.py --authorize     允许在这个仓库派发（首次使用时要你在终端里确认）
+  dispatch.py --authorize [--allow-local]   允许在这个仓库派发（首次使用时要你在终端里确认）；加 --allow-local 同时允许在本机执行，
+                              再运行一次不带它的 --authorize 就收回本机执行
+
+在哪跑由发布时的 --where 决定，和任务难度无关：
+  auto   走云端（cloud 同义）。用不了就报告原因，不会自动改到本机
+  local  在本机跑。标明必须本地的任务不管写的是什么，都在本机跑
+  --where auto|local          这次运行改用这个方式（必须本地的任务除外）。云端没启动成、想改到本机时：
+                              --where local --allow-local --task <会话ID> --retry <会话ID>
+  --allow-local               这次运行允许在本机执行（走 cli-worker.sh，受 resources.sh 限制）。没有这个权限，本机的任务只报告、不跑
+  --max-local N               本机同时最多跑几个（默认 PLAYBOOK federated.dispatch_max_local，再默认 2）
 
 筛选和上限：
   --only antigravity,claude   只派这些平台      --pack P   --task <会话ID>[,…]
@@ -18,7 +27,6 @@
   --start-timeout 分钟        启动后多久没有开工标记算“启动不明”
   --detach                    看到开工标记就断开本地进程。默认会一直连到交付，因为有的平台断开后偶尔会停住（见 cloud-backends/）
   --retry <会话ID>[,…]        重新派“启动失败”或“启动不明”的任务。先到平台上确认没有会话在跑
-  --allow-local               允许在本机执行标明必须本地的任务（走 cli-worker.sh，受 resources.sh 限制）；其他任务从不在本机跑
 
 认领成功推上远端后才启动；开工只认协同分支上的开工标记。退出码：0 正常；1 有任务启动失败或不明；2 参数、授权或环境问题；3 网络。
 本机状态（授权、日志、运行记录）在 ~/.hq/dispatch/，不进仓库。
@@ -48,16 +56,8 @@ import coord as hq                                          # noqa: E402
 import coord_exec as cx                                     # noqa: E402
 from coord_exec import CoordError, dump, now_utc, scrub     # noqa: E402
 
-NO_CHANNEL = {
-    "codex": "codex-cli 有云端入口（codex exec --cloud），还没有适配",
-    "kimi": "Kimi CLI 的帮助里没有云端任务入口",
-    "opencode": "OpenCode 的帮助里没有云端任务入口",
-    "cursor": "没有适配 Cursor 的云端任务",
-    "deepseek": "没有云端任务入口",
-}
-LOCAL_CLI = {"claude": "claude", "codex": "codex", "antigravity": "antigravity", "kimi": "kimi", "opencode": "opencode",
-             "cursor": "cursor", "deepseek": "dsh"}
-PLATFORM_WIDE = ("cli_missing", "untrusted_dir", "not_logged_in", "quota", "project_not_found", "busy", "cloud_disabled")
+LOCAL_CLI = {"claude": "claude", "codex": "codex", "antigravity": "antigravity", "deepseek": "dsh"}
+PLATFORM_WIDE = ("cli_missing", "cli_outdated", "untrusted_dir", "not_logged_in", "quota", "project_not_found", "busy", "cloud_disabled")
 BUSY_WAIT_S = 600
 MAX_FAILS = 3
 HOLD_MAX_MIN = 120           # 开工后最多连这么久，之后断开，云端自己跑
@@ -73,7 +73,7 @@ def say(msg):
 
 def backend(platform):
     path = os.path.join(HERE, "cloud-backends", platform + ".py")
-    if platform in NO_CHANNEL or platform not in hq.MODELS or not os.path.isfile(path):
+    if platform not in hq.CLOUD:
         return None
     spec = importlib.util.spec_from_file_location("hq_cloud_" + platform, path)
     mod = importlib.util.module_from_spec(spec)
@@ -241,6 +241,10 @@ class Home:
         v = self.read("auth.json", {})
         return v.get("repo") == self.repo and v.get("branch") == self.branch
 
+    def local_ok(self, flag=False):
+        """May tasks run on this machine: --allow-local on this run, or the user's standing permission."""
+        return flag or (self.authorized() and self.read("auth.json", {}).get("local") is True)
+
 
 def parse_caps(raw):
     """{"antigravity": 2} from a mapping or `antigravity=2,claude=1`."""
@@ -272,9 +276,10 @@ class Dispatcher:
         pb = ctx.playbook
         try:
             self.max = a.max if a.max is not None else int(pb.get("dispatch_max") or 3)
+            self.max_local = a.max_local if a.max_local is not None else int(pb.get("dispatch_max_local") or 2)
             self.interval = a.interval if a.interval is not None else float(pb.get("dispatch_interval_s") or 20)
         except (TypeError, ValueError):
-            raise CoordError("playbook", "PLAYBOOK 的 dispatch_max 或 dispatch_interval_s 不是数字", 2)
+            raise CoordError("playbook", "PLAYBOOK 的 dispatch_max、dispatch_max_local 或 dispatch_interval_s 不是数字", 2)
         self.caps = parse_caps(a.max_platform if a.max_platform is not None else pb.get("dispatch_max_platform"))
         self.only = {x.strip().lower() for x in a.only.split(",")} if a.only else None
         if self.only and self.only - set(hq.MODELS):
@@ -283,6 +288,7 @@ class Dispatcher:
         self.retry = {x.strip() for x in a.retry.split(",")} if a.retry else set()
         self.active, self.blocked, self.probes, self.notes = {}, {}, {}, {}
         self.round_over = False                              # 只派一轮时：这一轮派完了，不再认领
+        self.gaps = set()                                    # 云端探测没过、已经报告过的任务
         self.held = {}                                       # 已开工、还连着本地进程的任务
         self.reconcile = True                                # journal.json has to be compared with the branch
         self.launched = self.fails = self.bad = 0
@@ -341,17 +347,34 @@ class Dispatcher:
             v = hq.derive_task(p, t)
             if not self.wanted(v):
                 continue
-            again = v["id"] in self.retry and v["state"] in ("failed", "dispatch_unknown") and v["claim"] and not self.has_start(t, v)
-            if v["state"] != "published" and not again:
+            if not self.plan(v, t):
                 continue
             if p["pack"]["repo"] != self.repo:
                 self.note_once("repo:" + v["id"], "跳过 %s：任务写的仓库是 %s，本机 origin 是 %s" % (v["id"], p["pack"]["repo"], self.repo))
                 continue
-            if v["local"] and not self.a.allow_local:
-                self.note_once("local:" + v["id"], "跳过 %s：必须在本机执行，要加 --allow-local" % v["id"])
-                continue
             out.append((v, p, t))
         return sorted(out, key=lambda x: (x[0]["created_at"], x[0]["id"]))
+
+    def where(self, v):
+        return "local" if v["must_local"] or (self.a.where or v["where"]) == "local" else "cloud"
+
+    def plan(self, v, t):
+        """The channel of a task's next claim, or None when it is not ours to start."""
+        again = v["id"] in self.retry and v["state"] in ("failed", "dispatch_unknown") and v["claim"] and not self.has_start(t, v)
+        return self.where(v) if v["state"] == "published" or again else None
+
+    def cloud_gap(self, platform):
+        """(code, message) when this machine cannot start cloud sessions of a platform now, else None."""
+        be, pr = self.ready(platform)
+        if not be:
+            return "no_cloud_channel", hq.NO_CLOUD.get(platform, "没有适配")
+        if not pr["ok"]:
+            return pr["code"], pr["message"]
+        until, why, code = self.blocked.get(platform, (0, "", ""))
+        if until is None or time.monotonic() < until:
+            return code, why
+        self.blocked.pop(platform, None)
+        return None
 
     def wanted(self, v):
         return not ((self.only and v["platform"] not in self.only) or (self.a.pack and v["pack_id"] != self.a.pack)
@@ -388,9 +411,19 @@ class Dispatcher:
         except ValueError:
             return 0, "读不到资源情况"
 
+    def local_gap(self, v):
+        """Why this machine cannot run one more task itself, or None."""
+        if not self.home.local_ok(self.a.allow_local):
+            return "要在本机执行，这台电脑还没有允许：加 --allow-local，或用 --authorize --allow-local 一直允许"
+        n = sum(1 for j in self.active.values() if j["channel"] == "local")
+        if n >= self.max_local:
+            return "本机已在跑 %d 个，到了 --max-local，先等着" % n
+        n, why = self.local_slots()
+        return None if n >= 1 else "本机资源不够，先等着：%s" % why
+
     # ---------- claiming ----------
-    def claim(self, v, channel, failed=None):
-        """Push claim-K.json on the newest state, or say why not. `failed` = (code, message) records a claim that cannot start."""
+    def claim(self, v, channel):
+        """Push claim-K.json on the newest state, or say why not."""
         sid, nonce = v["id"], "n%016x" % random.SystemRandom().getrandbits(64)
         job = {}
 
@@ -402,12 +435,11 @@ class Dispatcher:
             views = s.views()
             p, t = s.find(sid)
             now = next(x for x in views if x["id"] == sid)
-            again = sid in self.retry and now["state"] in ("failed", "dispatch_unknown") and not self.has_start(t, now)
-            if now["state"] != "published" and not again:
-                raise CoordError("taken", "%s 现在是“%s”，不认领" % (sid, hq.STATES[now["state"]]), 1)
+            if now["attempt"] != v["attempt"] or self.plan(now, t) != channel:
+                raise CoordError("taken", "%s 刚被改动过，现在是“%s”，不认领" % (sid, hq.STATES[now["state"]]), 1)
             if p["pack"]["repo"] != self.repo:
                 raise CoordError("repo_mismatch", "仓库不符", 1)
-            full = self.room([x for x in views if x["id"] != sid], now["platform"]) if not failed else None
+            full = self.room([x for x in views if x["id"] != sid], now["platform"])
             if full:
                 raise CoordError("full", full, 1)
             att = t["attempts"][now["attempt"]]["attempt"]
@@ -424,15 +456,10 @@ class Dispatcher:
             out = {d + "claim-%d.json" % k: dump(hq.record(
                 "claim", pack_id=p["id"], id=sid, attempt=now["attempt"], claim=k, dispatcher=self.me, nonce=nonce, channel=channel,
                 platform=att["platform"], model=att["model"], effort=att["effort"], claimed_at=now_utc()))}
-            if failed:
-                out[d + "dispatch-%d.json" % k] = dump(hq.record(
-                    "dispatch", id=sid, attempt=now["attempt"], claim=k, dispatcher=self.me, state="failed", code=failed[0], message=failed[1][:500],
-                    session_ref="", launched_at="", updated_at=now_utc()))
-            else:
-                self.journal(job["key"], phase="claiming", **{x: y for x, y in job.items() if x not in ("brief", "key")})
+            self.journal(job["key"], phase="claiming", **{x: y for x, y in job.items() if x not in ("brief", "key")})
             return out
         try:
-            job_commit = self.co.transact(build, "%s %s\n\nHQ-Actor: dispatcher:%s" % ("无法派发" if failed else "认领", sid, self.me))
+            job_commit = self.co.transact(build, "认领 %s\n\nHQ-Actor: dispatcher:%s" % (sid, self.me))
         except CoordError as e:
             if e.code == "push_unknown":                     # 说不清推上去没有：留着日志，下一轮核对
                 self.reconcile = True
@@ -443,8 +470,6 @@ class Dispatcher:
                 self.journal(job["key"])
             raise
         self.retry.discard(sid)
-        if failed:
-            return None
         job["commit"] = job_commit
         self.journal(job["key"], phase="claimed", commit=job_commit)
         return job
@@ -492,11 +517,22 @@ class Dispatcher:
             self.bad += 1
             self.fails += 1
             say("%s %s：%s（%s）" % ("启动失败" if state == "failed" else "启动不明", job["id"], message, code))
+            if state == "failed" and job["channel"] == "cloud":
+                self.offer_local(job["id"], True)
             self.put_dispatch(job, state, code, message, ref)
-            if code in PLATFORM_WIDE:
-                self.blocked[job["platform"]] = (time.monotonic() + BUSY_WAIT_S if code == "busy" else None, message)
-                say("这次运行先不再给 %s 派任务%s" % (job["platform"], "，10 分钟后再试" if code == "busy" else ""))
+            if code in PLATFORM_WIDE and job["channel"] == "cloud":
+                self.blocked[job["platform"]] = (time.monotonic() + BUSY_WAIT_S if code == "busy" else None, message, code)
+                say("这次运行先不再往 %s 的云端派任务%s" % (job["platform"], "，10 分钟后再试" if code == "busy" else ""))
         self.journal(job["key"])
+
+    def offer_local(self, sid, retry):
+        """Moving a task to this machine is the user's decision: name the command, never do it."""
+        say("不会自动改到本机。要在这台电脑上跑 %s，运行：\n%s" % (sid, self.command(
+            "--where local --allow-local --task %s%s" % (sid, " --retry " + sid if retry else ""))))
+
+    def command(self, args):
+        """This script with `args`, ready to paste into any terminal."""
+        return "python3 %s %s --repo %s" % (shlex.quote(os.path.join(HERE, "dispatch.py")), args, shlex.quote(self.ctx.top))
 
     def drop(self, key, why):
         job = self.held.pop(key)
@@ -562,7 +598,9 @@ class Dispatcher:
         if not alive and not done and waited * 60 > job.setdefault("grace", waited * 60 + 2 * self.interval):
             code = job["term"].proc.returncode               # 输出只留在本机日志：协同分支可能是公开的
             say("%s 的输出结尾：%s" % (job["id"], cx.SECRET_HINTS.sub("[已隐藏]", " ".join(text.split()))[-300:]))
-            return self.finish(job, "unknown" if ref or code == 0 else "failed", "cli_failed",
+            maybe = getattr(job["be"], "MAY_HAVE_STARTED", None)
+            maybe = ref or code == 0 or (maybe and re.search(maybe, re.sub(r"\s+", "", text), re.I))
+            return self.finish(job, "unknown" if maybe else "failed", "cli_failed",
                                "CLI 已退出（退出码 %s），没看到开工标记；输出在派发那台机器的本机日志里" % code, ref)
         if waited > limit:
             return self.finish(job, "unknown", "start_timeout", "启动 %d 分钟还没有开工标记" % waited, ref)
@@ -597,7 +635,7 @@ class Dispatcher:
             return None
         self.journal(job["key"], phase="launched")
         self.active[job["key"]] = job
-        say("已在本机启动 %s（%s · %s）" % (job["id"], job["platform"], job["model"]))
+        say("已在本机启动 %s（%s · %s · %s）" % (job["id"], job["platform"], job["model"], job["effort"]))
         ns, self.fails = self.exec_ns(job), 0
         try:
             cx.put_record(self.co, ns, cx.start_record(ns, job["id"], job["attempt"]))
@@ -696,7 +734,7 @@ class Dispatcher:
 
     def start_some(self, snap):
         """Claim and launch while there is room."""
-        for v, _p, _t in self.candidates(snap):
+        for v, _p, t in self.candidates(snap):
             if self.home.stopped():
                 return
             if self.launched >= self.a.limit:
@@ -705,30 +743,22 @@ class Dispatcher:
             if self.fails >= MAX_FAILS:
                 self.note_once("fails", "连续 %d 次启动失败，停止派发：先处理上面的原因" % self.fails)
                 return
-            plat, channel, failed = v["platform"], "cloud", None
-            if v["local"]:
-                channel = "local"
-                n, why = self.local_slots()
-                if n < 1:
-                    self.note_once("slot", "本机资源不够，先不跑 %s：%s" % (v["id"], why))
+            plat, channel = v["platform"], self.plan(v, t)
+            gap = self.cloud_gap(plat) if channel == "cloud" else None
+            if channel == "local":
+                why = self.local_gap(v)
+                if why:
+                    self.note_once("slot:" + v["id"], "%s %s" % (v["id"], why))
                     continue
-            else:
-                be, pr = self.ready(plat)
-                if not be:
-                    failed = ("no_cloud_channel", "%s 没有可用的云端通道：%s。不会改到本机跑；可以换平台返工，或用 coord.py show --prompt 手工启动"
-                              % (plat, NO_CHANNEL.get(plat, "没有适配")))
-                elif not pr["ok"]:
-                    self.note_once("probe:" + plat, "%s 在这台机器上用不了（%s）：%s。任务留着没有认领" % (plat, pr["code"], pr["message"]))
-                    self.bad += 1 if "probe:" + plat not in self.blocked else 0
-                    self.blocked["probe:" + plat] = (None, pr["message"])
-                    continue
-                elif plat in self.blocked:
-                    until, _why = self.blocked[plat]
-                    if until is None or time.monotonic() < until:
-                        continue
-                    del self.blocked[plat]
+            elif gap:
+                if plat not in self.blocked and v["id"] not in self.gaps:      # 探测就没过；启动后才发现的，当时已经报告过
+                    say("%s 没有认领：%s 的云端在这台机器上用不了（%s）：%s" % (v["id"], plat, gap[0], gap[1]))
+                    self.offer_local(v["id"], v["id"] in self.retry)
+                    self.bad += 1
+                    self.gaps.add(v["id"])
+                continue
             try:
-                job = self.claim(v, channel, failed)
+                job = self.claim(v, channel)
             except CoordError as e:
                 if e.code == "full":
                     self.note_once("full:" + plat, "%s：%s 先等着" % (e, v["id"]))
@@ -739,10 +769,6 @@ class Dispatcher:
                     say(str(e))
                     continue
                 raise
-            if failed:
-                self.bad += 1
-                say("%s：%s" % (v["id"], failed[1]))
-                continue
             self.launch(job)
 
     def banner(self):
@@ -751,7 +777,10 @@ class Dispatcher:
         say("在途上限 %d%s；这次最多启动 %d 个；%s；筛选：%s；本机执行：%s" % (
             self.max, "".join("，%s %d" % kv for kv in sorted(self.caps.items())), a.limit,
             "每 %g 秒看一次" % self.interval if a.watch else "只派一轮",
-            "，".join(x for x in (a.only, a.pack, a.task) if x) or "无", "允许（只限标明必须本地的）" if a.allow_local else "不允许"))
+            "，".join(x for x in (a.only, a.pack, a.task) if x) or "无",
+            "允许，同时最多 %d 个" % self.max_local if self.home.local_ok(a.allow_local) else "不允许"))
+        if a.where:
+            say("这次运行按 --where %s 派发，不看任务发布时写的方式；必须本地的任务仍在本机跑" % ("local" if a.where == "local" else "auto"))
 
     def run(self):
         try:
@@ -763,7 +792,7 @@ class Dispatcher:
     def loop(self):
         if self.home.stopped():
             raise CoordError("stopped", "这台机器上的派发已停止，先运行 dispatch.py --resume", 2)
-        self.authorize(first=True)
+        self.authorize()
         if not self.home.lock():
             raise CoordError("running", "这台机器上已有派发器在跑这个仓库（pid %s），不再起第二个" % self.home.running(), 2)
         self.banner()
@@ -845,18 +874,23 @@ class Dispatcher:
         return not again
 
     # ---------- one-shot commands ----------
-    def authorize(self, first=False):
-        if self.home.authorized():
+    def authorize(self, local=None):
+        """`local`: also decide whether this machine may run tasks itself; None leaves that as it is."""
+        if self.home.authorized() and (local is None or local == self.home.local_ok()):
             return
-        cmd = "python3 %s --authorize --repo %s" % (shlex.quote(os.path.join(HERE, "dispatch.py")), shlex.quote(self.ctx.top))
+        cmd = self.command("--authorize%s" % (" --allow-local" if local else ""))
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
-            raise CoordError("not_authorized", "第一次在 %s 派发，要你本人在终端里确认。运行：\n%s" % (self.repo, cmd), 2)
-        print("第一次在这个仓库派发，请确认：\n  仓库      %s\n  协同分支  %s\n  在途上限  %d\n"
+            raise CoordError("not_authorized", "在 %s 派发%s，要你本人在终端里确认。运行：\n%s" % (self.repo, "" if local is None else "和本机执行的权限", cmd), 2)
+        print("在这个仓库派发，请确认：\n  仓库      %s\n  协同分支  %s\n  在途上限  %d\n"
               "允许后，派发器会读取这个分支上的任务，用你已登录的账号启动云端会话。能往这个仓库推送的人都能让它启动任务，会消耗你的额度。\n"
-              "授权只存在本机：%s" % (self.repo, self.co.branch, self.max, self.home.path("auth.json")))
+              "%s\n授权只存在本机：%s" % (
+                  self.repo, self.co.branch, self.max,
+                  "本机执行  允许：标明必须本地的任务，和用 local 方式派的任务，会在这台电脑上用你的 CLI 直接跑。\n"
+                  "          能往这个仓库推送的人都能让你的电脑执行任务说明里的事；隔离靠各 CLI 自己的沙箱和单独的工作目录。" if local
+                  else "本机执行  不允许", self.home.path("auth.json")))
         if input("输入 yes 允许：").strip().lower() != "yes":
             raise CoordError("not_authorized", "没有授权，未派发", 2)
-        self.home.write("auth.json", {"repo": self.repo, "branch": self.co.branch, "at": now_utc()})
+        self.home.write("auth.json", {"repo": self.repo, "branch": self.co.branch, "local": bool(local), "at": now_utc()})
         print("已授权。")
 
     def dry_run(self):
@@ -869,19 +903,22 @@ class Dispatcher:
         if snap.paused():
             say("协同分支已暂停，实际运行时不会派发")
         views = snap.views()
-        for v, p, _t in self.candidates(snap):
-            head = "%s（%s · %s · %s）" % (v["id"], v["platform"], v["model"], v["effort"] or "默认深度")
-            be, pr = (None, None) if v["local"] else self.ready(v["platform"])
+        for v, p, t in self.candidates(snap):
+            head = "%s（%s · %s · %s）" % (v["id"], v["platform"], v["model"], v["effort"])
+            channel = self.plan(v, t)
+            gap = self.cloud_gap(v["platform"]) if channel == "cloud" else None
             full = self.room(views, v["platform"])
-            if v["local"]:
-                print("- %s：在本机用 cli-worker.sh 执行" % head)
-            elif not be:
-                print("- %s：no_cloud_channel，%s" % (head, NO_CHANNEL.get(v["platform"], "没有适配")))
-            elif not pr["ok"]:
-                print("- %s：%s，%s" % (head, pr["code"], pr["message"]))
+            if channel == "local":
+                why = self.local_gap(v)
+                print("- %s：%s在本机用 cli-worker.sh 执行%s" % (
+                    head, "必须本地（%s），" % v["must_local"] if v["must_local"] else "",
+                    "。现在不行：" + why if why else ""))
+            elif gap:
+                print("- %s：%s，%s" % (head, gap[0], gap[1]))
             elif full:
                 print("- %s：等待，%s" % (head, full))
             else:
+                be, pr = self.ready(v["platform"])
                 argv = be.argv({"slug": self.slug, "model": v["model"], "effort": v["effort"], "cli_log": "<日志>", "prompt": "<启动提示词>"})
                 print("- %s：在 %s 运行 %s" % (head, pr["cwd"], " ".join(map(shlex.quote, argv))))
                 v["in_flight"] = True
@@ -891,7 +928,7 @@ class Dispatcher:
     def status(self):
         h = self.home
         out = {"ok": True, "repo": self.repo, "branch": self.co.branch, "dispatcher": self.me, "running_pid": h.running(), "stopped": h.stopped(),
-               "authorized": h.authorized(), "journal": list((h.read("journal.json", {}) or {}).values()), "logs": h.path("logs"),
+               "authorized": h.authorized(), "local_allowed": h.local_ok(), "journal": list((h.read("journal.json", {}) or {}).values()), "logs": h.path("logs"),
                "max": self.max, "max_platform": self.caps}
         for j in out["journal"]:
             j.pop("owns", None)
@@ -904,7 +941,7 @@ class Dispatcher:
             print(json.dumps(out, ensure_ascii=False, indent=2))
         else:
             print("本机派发器：%s；%s；%s" % ("运行中（pid %s）" % out["running_pid"] if out["running_pid"] else "没有运行",
-                                       "已停止，--resume 解除" if out["stopped"] else "没有停止标记", "已授权" if out["authorized"] else "还没授权"))
+                                       "已停止，--resume 解除" if out["stopped"] else "没有停止标记", ("已授权，%s本机执行" % ("允许" if out["local_allowed"] else "不允许")) if out["authorized"] else "还没授权"))
             for j in out["journal"]:
                 print("- %s 第 %d 次尝试：%s" % (j["id"], j["attempt"], j["phase"]))
             if out["ok"]:
@@ -975,7 +1012,9 @@ def main(argv=None):
     ap.add_argument("--limit", type=int, default=20)
     ap.add_argument("--interval", type=float)
     ap.add_argument("--start-timeout", type=float)
+    ap.add_argument("--where", choices=hq.WHERE + ("cloud",))
     ap.add_argument("--allow-local", action="store_true")
+    ap.add_argument("--max-local", type=int)
     ap.add_argument("--detach", action="store_true")
     ap.add_argument("--reason")
     ap.add_argument("--json", action="store_true")
@@ -985,8 +1024,8 @@ def main(argv=None):
             stop_here(a)
         d = Dispatcher(hq.Ctx(a), a)
         if a.authorize:
-            d.authorize()
-            print("已授权在 %s 派发。" % d.repo)
+            d.authorize(local=a.allow_local)
+            print("已授权在 %s 派发，%s本机执行。" % (d.repo, "允许" if a.allow_local else "不允许"))
             return 0
         for name in ("dry_run", "status", "stop", "resume"):
             if getattr(a, name):

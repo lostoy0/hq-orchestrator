@@ -123,7 +123,7 @@ class Guards(RunBase):
         self.assertNotIn("abcdef0123", logs)
 
     def test_cancelled_local_task_does_not_take_the_dispatcher_down(self):
-        self.publish(self.batch(1, model="gpt-5.5", effort="medium", local=True), pack="p1")
+        self.publish(self.batch(1, model="gpt-5.5", effort="medium", must_local="只有这台电脑能跑"), pack="p1")
         self.write(self.tmp, "bin/codex", "#!/bin/sh\ncat >/dev/null\nsleep 60\n")
         os.chmod(os.path.join(self.tmp, "bin", "codex"), 0o755)
         os.environ.update(PATH=os.path.join(self.tmp, "bin") + os.pathsep + os.environ["PATH"], HQ_FAKE_MEM_AVAIL_MB="12000",

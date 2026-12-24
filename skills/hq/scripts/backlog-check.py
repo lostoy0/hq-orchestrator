@@ -381,6 +381,8 @@ def check(doc, prd_text=None):
                 E(w, "有 needs_human 时必须写 human_step（需要人做的那一步，一句话）")
         elif "human_step" in t:
             W(w, "写了 human_step 却没有 needs_human")
+        if "must_local" in t and not is_str(t["must_local"]):
+            E(w, "must_local 要写原因（为什么只能在用户的电脑上做，一句话）；不需要就去掉这个字段")
         if t.get("ready_after") is not None:
             ra = t["ready_after"]
             if not isinstance(ra, str) or ra not in miles:

@@ -595,6 +595,26 @@ def table_lock(path):
         os.close(fd)  # closing the descriptor releases the lock
 
 
+PLAN_KEYS = ("batches", "hq_exclusive_files", "convergent_files", "repo", "base_sha", "push", "pack_id", "where", "note")
+BATCH_KEYS = ("id", "title", "tasks", "writes", "convergent", "branch", "note", "tier", "kind", "risk", "hard_verify", "stuck", "est_min",
+              "model", "platform", "effort", "executor", "pack_id", "brief", "must_local")
+
+
+def unknown_fields(plan):
+    """Fields the plan format does not have. A misspelt `must_local` would otherwise send a local-only task to the cloud."""
+    out = []
+    batches = plan
+    if isinstance(plan, dict):
+        out += ["计划顶层有不认识的字段 %s" % k for k in plan if k not in PLAN_KEYS]
+        batches = plan.get("batches")
+    for b in batches if isinstance(batches, list) else []:
+        for k in b if isinstance(b, dict) else ():
+            if k not in BATCH_KEYS and not k.startswith("_"):
+                out.append("批次 %s 有不认识的字段 %s%s" % (b.get("id"), k, "：必须本地的任务写 must_local，值是原因"
+                                                 if "local" in k.lower() else ""))
+    return out
+
+
 def resolve_platforms(batches):
     """Plan `model` may be a platform name or a comma list (`codex,antigravity`): replace it with the pick for the
     batch's tier and keep the other candidates in `_alternates`. Batches with other problems are left to normalize_batch."""
@@ -743,6 +763,11 @@ def normalize_meta(b, bid):
     executor = str(b.get("executor") or "").strip()
     if executor:
         meta["executor"] = executor
+    local = b.get("must_local")
+    if local not in (None, ""):
+        if not isinstance(local, str) or not local.strip() or len(local) > 300:
+            die("批次 %s 的 must_local 要写原因（一句话，不超过 300 字），例如“要用这台电脑上的 iOS 模拟器”；不需要就去掉这个字段" % bid, 2)
+        meta["must_local"] = " ".join(local.split())
     pack_id = str(b.get("pack_id") or "").strip()
     if pack_id:
         meta["pack_id"] = pack_id
@@ -963,6 +988,11 @@ def cmd_check_plan(args):
     st = load_state(args.file)
     normed, conflicts = validate_batches(st, batches, ex, cv)
     out = {"ok": not conflicts, "conflicts": conflicts, "batches": normed}
+    if args.plan != "-":
+        with open(args.plan, encoding="utf-8") as fh:
+            unknown = unknown_fields(json.load(fh))
+        if unknown:
+            out["warnings"] = unknown
     _live, expired = split_pending(st)
     if expired:
         out["expired_pending"] = sorted(expired)
@@ -1885,6 +1915,8 @@ def _build_prompt(b, ctx):
     else:
         L.append("## 0. 开工前确认环境（任一项做不到：不要改任何文件，直接按第 6 节输出【HQ 释放锁报备】，原因写 blocked）")
     L.append("- 你能读写仓库 %s 的文件，并能运行 shell 和 git 命令。只能聊天、不能执行命令的环境做不了本任务。" % ctx["repo"])
+    if b.get("must_local"):
+        L.append("- 本任务只能在派发方指定的那台电脑上做（%s）。你运行在云端容器或别的机器上：属于上面说的“做不到”。" % b["must_local"])
     if d:
         L += _dispatch_start(b, d, target, base, br)
     else:
@@ -2103,6 +2135,8 @@ def cmd_render_prompt(args):
                     head += "（%s）" % rc["effort_hint"]
             if b.get("est_min"):
                 head += " ｜ 预计 %s 分钟" % b["est_min"]
+            if b.get("must_local"):
+                head += " ｜ 必须在本机执行：%s" % b["must_local"]
             block = [head, ""]
             alts = (r.get("recommend") or {}).get("alternates")
             if alts:

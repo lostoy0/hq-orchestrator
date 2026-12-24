@@ -251,6 +251,8 @@ class BacklogCheckTest(unittest.TestCase):
         self.assertIn("needs_human 必须是非空数组", e)
         e = self.errs(mutate(lambda d: d["tasks"][0].update(needs_human=[], human_step="x")))
         self.assertIn("needs_human 必须是非空数组", e)
+        self.assertIn("must_local 要写原因", self.errs(mutate(lambda d: d["tasks"][0].update(must_local=True))))
+        self.assertEqual(run(mutate(lambda d: d["tasks"][0].update(must_local="要用本机模拟器")))[0], 0)
         rc, out = run(mutate(lambda d: d["tasks"][0].update(human_step="x")))
         self.assertTrue(any("没有 needs_human" in w for w in out["warnings"]))
         rc, out = run(mutate(lambda d: d["tasks"][1].update(needs_human=["device", "test_account"], human_step="真机上用测试账号付一笔")))
