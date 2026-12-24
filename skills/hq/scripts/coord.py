@@ -1602,11 +1602,17 @@ def cmd_rework(ctx):
         res = t["attempts"][v["attempt"]].get("result") or t["attempts"][v["attempt"]].get("card") or {}
         head, cand = code_candidate(co, "hq/" + a.id)
         start, sbr = cand or att["base_sha"], "hq/" + a.id if cand else ""
+        prev, other = att.get("start_branch") or "", None            # 有的平台只能推自己的分支，上次的代码在那里
         if res.get("code_branch") and res["code_branch"] != "hq/" + a.id and res.get("candidate"):
-            other = code_candidate(co, res["code_branch"])[1]        # 有的平台只能推自己的分支，上次的代码在那里
-            if other:
-                start, sbr = other, res["code_branch"]
-        brief = "%s\n\n## 返工说明（第 %d 次尝试）\n\n上一次的提交已经在起点里，只改下面说的问题，不要重做。\n\n%s" % (first, n, note)
+            other = code_candidate(co, res["code_branch"])[1]
+        if other:
+            start, sbr = other, res["code_branch"]
+        elif prev not in ("", "hq/" + a.id) and not (cand and co.is_ancestor(att["start_from"], cand)):
+            tip_ = code_candidate(co, prev)[0]                       # 上次没交出东西：退回它自己的起点，不丢更早的提交
+            if tip_ and co.is_ancestor(att["start_from"], tip_):
+                start, sbr = att["start_from"], prev
+        brief = "%s\n\n## 返工说明（第 %d 次尝试）\n\n%s\n\n%s" % (
+            first, n, "上一次的提交已经在起点里，只改下面说的问题，不要重做。" if sbr else "以前的尝试没有留下可用的提交，从头做，并注意下面说的问题。", note)
         plat = a.platform or att["platform"]
         model, effort = split_model(plat, a.model or att["model"], a.effort or ("" if a.model else att["effort"]))
         if a.model and not effort and t["task"]["tier"]:

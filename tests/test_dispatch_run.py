@@ -6,6 +6,7 @@ import select
 import signal
 import subprocess
 import sys
+import threading
 import time
 import unittest
 
@@ -120,15 +121,49 @@ class Cloud(RunBase):
         self.assertIn("还没交付，断开本地进程", out)
         self.assertRaises(ProcessLookupError, os.kill, self.calls()[1]["pid"], 0)
 
+    def test_once_stops_claiming_even_when_start_and_result_arrive_together(self):
+        self.publish(self.batch(1), self.batch(2), pack="p1")
+        self.run_d("--once", "--max", "1", "--interval", "6", env={"FAKE_CLOUD_WORK": "1"})
+        self.assertEqual((len(self.calls()), self.states()["p1-s2"][0]), (1, "published"))
+
     def test_closing_the_terminal_ends_cleanly(self):
-        self.publish(self.batch(1), pack="p1")
-        d = subprocess.Popen(self.cmd("--watch", "--hold"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-        self.addCleanup(lambda: (d.poll() is None and d.kill(), d.wait()))
-        self.until(lambda: self.states()["p1-s1"][0] == "started", "开工")
-        d.send_signal(signal.SIGHUP)
-        self.assertEqual(d.wait(20), 0)
-        self.assertRaises(ProcessLookupError, os.kill, self.calls()[0]["pid"], 0)
+        """A real terminal that goes away: output fails with EIO, the bookkeeping must still be finished."""
+        self.publish(self.batch(1), self.batch(2), pack="p1")
+        self.mode("ok p1-s2=lost")
+        pid, fd = pty.fork()
+        if pid == 0:
+            cmd = self.cmd("--watch", "--hold")
+            os.execv(cmd[0], cmd)
+        threading.Thread(target=self.drain, args=(fd,), daemon=True).start()
+        self.until(lambda: [self.states()[x][0] for x in ("p1-s1", "p1-s2")] == ["started", "launched"], "一个开工，一个还在等")
+        time.sleep(1)
+        self.closing = True
+        time.sleep(0.5)
+        os.close(fd)
+        for _ in range(200):
+            got, status = os.waitpid(pid, os.WNOHANG)
+            if got:
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+            self.fail("没有退出")
+        self.assertEqual(os.waitstatus_to_exitcode(status), 1)                  # 有一个启动不明
+        self.assertEqual(self.states(), {"p1-s1": ("started", ""), "p1-s2": ("dispatch_unknown", "interrupted")})
+        for c in self.calls():
+            self.assertRaises(ProcessLookupError, os.kill, c["pid"], 0)
         self.assertFalse(os.path.exists(os.path.join(self.fake, "cancelled")))
+
+    closing = False
+
+    def drain(self, fd):
+        while not self.closing:
+            try:
+                if select.select([fd], [], [], 0.1)[0]:
+                    os.read(fd, 65536)
+            except (OSError, ValueError):
+                return
 
     def test_failures_are_told_apart_and_nothing_is_retried(self):
         for i, (mode, state, code) in enumerate((("trust", "failed", "untrusted_dir"), ("login", "failed", "not_logged_in"),

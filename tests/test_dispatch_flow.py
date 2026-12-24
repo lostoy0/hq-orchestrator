@@ -92,6 +92,17 @@ class Flow(DispatchBase):
         for c in cmds:
             subprocess.run(["bash", "-c", c], cwd=fresh, check=True, capture_output=True)
         self.assertTrue(any("cat-file" in c for c in cmds))
+        self.assertIn("已经在起点里", text)
+        repo = self.executor("p1-s1")                                   # 第 2 次没交出东西：第 3 次仍从第 1 次的提交接着做
+        self.tool(repo, "p1-s1", "start", attempt=2)
+        self.tool(repo, "p1-s1", "fail", "--reason", "blocked", "--note", "x", attempt=2)
+        note = self.write(self.hq, ".hq/in/note.md", "再来")
+        self.assertEqual(self.coord("rework", "--id", "p1-s1", "--note-file", note)["start_from"], cand)
+        self.assertEqual(json.loads(self.show("packs/p1/p1-s1/a3/attempt.json"))["start_branch"], "claude/x-1")
+        self.git("push", "-q", "origin", ":claude/x-1", cwd=repo)       # 那个分支被删了：如实从头做
+        self.tool(self.executor("p1-s1"), "p1-s1", "start", attempt=3)
+        self.assertEqual(self.coord("rework", "--id", "p1-s1", "--note-file", note)["start_from"], self.base)
+        self.assertIn("从头做", self.show("packs/p1/p1-s1/a4/prompt.md"))
 
     def test_gate_blocks_out_of_scope_and_changed_candidate(self):
         self.publish(self.batch(1), self.batch(2), pack="p1")

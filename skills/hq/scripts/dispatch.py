@@ -65,7 +65,10 @@ ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[\[(][0-9;?>=]*[ -/]*[
 
 
 def say(msg):
-    print("%s  %s" % (time.strftime("%H:%M:%S"), scrub(msg)), flush=True)
+    try:
+        print("%s  %s" % (time.strftime("%H:%M:%S"), scrub(msg)), flush=True)
+    except OSError:                                          # 终端已经关了：收尾还要做完
+        sys.stdout = open(os.devnull, "w")
 
 
 def backend(platform):
@@ -480,7 +483,7 @@ class Dispatcher:
             self.save_log(job)
         self.active.pop(job["key"], None)
         if state == "started":
-            self.fails = 0
+            self.fails, self.round_over = 0, True
             self.unsent.pop(job["key"], None)
             if hold:
                 self.held[job["key"]] = dict(job, held=time.monotonic())
@@ -499,7 +502,6 @@ class Dispatcher:
         job = self.held.pop(key)
         job["term"].kill()
         self.save_log(job)
-        self.round_over = True
         say("%s %s，断开本地进程" % (job["id"], why))
 
     def expire(self):
@@ -828,8 +830,6 @@ class Dispatcher:
         elif not self.home.stopped() and (self.a.watch or not self.round_over):
             self.notes.pop("pause", None)
             self.start_some(snap)
-            if self.held and not self.active:
-                self.round_over = True
         return self.co.basis["commit"] != snap.commit
 
     def done(self, again):
