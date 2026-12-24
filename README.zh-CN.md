@@ -59,7 +59,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.28.0/ins
 | `/hq --fed` | 联邦多会话模式（F 通道）：开启全局写锁、成对启动包与收口自动接力；可和 `--stay`、`--backlog` 组合 | `/hq --stay --fed`<br>`/hq --fed --backlog R1` |
 | `/hq --lock` | 登记外部会话的写锁；直接粘贴 `【HQ 开工报备】` 也会自动触发 | `/hq --lock` 后粘贴开工报备 |
 | `/hq --pack [N] --publish` | 和 `--pack` 一样选任务，但推到协同分支 `hq/dispatch`，不用手工贴。详见[自动派发和回收](#自动派发和回收) | `/hq --pack 3 --model antigravity --publish` |
-| `/hq --dispatch [--once\|--watch\|--dry-run\|--status\|--stop\|--resume]` | 在你本机运行：认领已发布的任务包，启动云端会话（目前支持 Antigravity） | `/hq --dispatch --watch --only antigravity` |
+| `/hq --dispatch [--once\|--watch\|--dry-run\|--status\|--stop\|--resume]` | 在你本机运行：认领已发布的任务包，启动云端会话（目前支持 Antigravity 和 Claude Code） | `/hq --dispatch --watch --only antigravity` |
 | `/hq --sync [--status\|--watch]`（不带卡片） | 从协同分支收结果；`--status` 只看全部任务状态；`--watch` 等到有变化再收 | `/hq --sync --status` |
 | `/hq --sync` | 拉取外部会话的提交、零越界审计、审核合入并释锁，自动给出下一批包；直接粘贴 `【HQ 同步汇报卡片】` 也会自动触发 | `/hq --sync` 后粘贴同步卡片 |
 | `/hq --unlock <会话ID>` | 释放中止的外部会话的写锁，或撤销没开工的预留包；未完成任务回到就绪队列 | `/hq --unlock S2` |
@@ -657,8 +657,9 @@ python3 "$D/federated-locks.py" render-prompt --file .hq/federated-locks.json --
    ```
 3. 回到主会话：`/hq --sync` 收结果，检查越界、审核、合入，和贴卡片时一样。随时用 `/hq --sync --status` 看全部任务；终端里是 `python3 "$D/coord.py" status`。
 
-- 任务在平台的云端跑，默认整个仓库同时最多 3 个（`--max`、`--max-platform`）。目前只有 Antigravity 有云端通道；其他平台的任务标 `no_cloud_channel`，不会改到你本机跑。
+- 任务在平台的云端跑，默认整个仓库同时最多 3 个（`--max`、`--max-platform`）。目前 Antigravity 和 Claude Code 有云端通道；其他平台的任务标 `no_cloud_channel`，不会改到你本机跑。
 - 上一批没跑完也能再发一批，写界重叠的会被拒绝。
+- Antigravity 的任务，派发器会让本机的小进程一直连到交付，因为断开后云端偶尔会停住；加 `--detach` 则开工就断开。
 - 启动失败或说不清有没有启动的，都不自动重派：先到平台上看，再 `--retry <会话ID>`。
 - `python3 "$D/dispatch.py" --stop` 停止所有机器继续派发；已在云端跑的任务会继续跑。
 - 公开仓库里，任务说明和结果也是公开的。能往仓库推送的人，都能让派发器用你的账号启动会话。

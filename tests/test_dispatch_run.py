@@ -35,7 +35,7 @@ class RunBase(DispatchBase):
         return h
 
     def cmd(self, *args, repo=None):
-        return [sys.executable, DISPATCH, "--repo", repo or self.hq, "--interval", "0.1"] + list(args)
+        return [sys.executable, DISPATCH, "--repo", repo or self.hq, "--interval", "0.1"] + ([] if "--hold" in args else ["--detach"]) + [x for x in args if x != "--hold"]
 
     def run_d(self, *args, repo=None, rc=0, env=None, timeout=60):
         r = subprocess.run(self.cmd(*args, repo=repo), capture_output=True, text=True, env=dict(os.environ, **(env or {})), timeout=timeout,
@@ -83,6 +83,23 @@ class Cloud(RunBase):
         self.assertEqual(sorted(r["result"]["done"] for r in s["review"]), [["T-1"], ["T-2"]])
         self.run_d("--once")
         self.assertEqual(len(self.calls()), 2)
+
+    def test_local_process_stays_connected_until_delivery(self):
+        self.publish(self.batch(1), pack="p1")
+        out = self.run_d("--once", "--hold", env={"FAKE_CLOUD_WORK": "1"})
+        self.assertLess(out.index("已开工 p1-s1"), out.index("p1-s1 已交付，断开本地进程"))
+        self.assertRaises(ProcessLookupError, os.kill, self.calls()[0]["pid"], 0)
+        self.publish(self.batch(2), pack="p2")                                 # 没人交付：连着，--stop 后放手，云端不受影响
+        d = subprocess.Popen(self.cmd("--watch", "--hold"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        self.addCleanup(lambda: (d.poll() is None and d.kill(), d.wait()))
+        self.until(lambda: self.states()["p2-s2"] == ("started", ""), "开工")
+        time.sleep(0.5)
+        os.kill(self.calls()[1]["pid"], 0)
+        self.run_d("--stop")
+        self.assertEqual(d.wait(20), 0)
+        self.assertRaises(ProcessLookupError, os.kill, self.calls()[1]["pid"], 0)
+        self.assertFalse(os.path.exists(os.path.join(self.fake, "cancelled")))
+        self.assertEqual(self.states()["p2-s2"], ("started", ""))
 
     def test_failures_are_told_apart_and_nothing_is_retried(self):
         for i, (mode, state, code) in enumerate((("trust", "failed", "untrusted_dir"), ("login", "failed", "not_logged_in"),

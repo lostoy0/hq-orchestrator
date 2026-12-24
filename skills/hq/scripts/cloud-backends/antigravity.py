@@ -7,6 +7,8 @@
 - `--project` 写错时 agy 不报错，改用本机默认的云端项目，所以要从输出里认出来并停下；
 - 启动画面和 CLI 日志里，正常登录过程中也会短暂出现“没有登录”（agy 1.6.4 实测），所以只认界面上的明确提示；
 - 日志里 `Created conversation <id>` 的 ID 接不回会话，只记录，不使用。
+实机端到端（agy 1.6.4，2026-12-23，4 个小任务，开工前后断开本地进程）：都真实推回了代码和结果；其中 2 个断开后停在“编辑文件”约
+20 分钟，用 /resume 打开那个会话就立刻接着跑完。原因没查明：单独做的 2 个断开试验没有复现，2 个一直连着的正常。所以默认连到交付。
 没有实测过的：下面 FAILURES 里除信任确认框以外的提示文字，取自 agy 1.6.4 程序里的字符串。
 """
 import json
@@ -16,6 +18,7 @@ import subprocess
 
 NAME = "antigravity"
 START_TIMEOUT_MIN = 15
+HOLD = True                        # 开工后继续连着，直到交付
 # (代码, 去掉空白后的正则, 说明, 确定没有启动成)；终端界面会用光标移动代替空格，所以按去空白的文本找
 FAILURES = (
     ("untrusted_dir", r"Doyoutrustthecontentsofthisproject|Yes,Itrustthisfolder", "停在目录信任确认框：先在这个目录手工运行一次 agy 并自己决定是否信任"),

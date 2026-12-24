@@ -59,7 +59,7 @@ Other ways to install (in-project copies, cloud sessions, manual copying and mor
 | `/hq --fed` | Federated multi-session mode (Channel F): global write-locks, paired startup packs and automatic relay on sync; combines with `--stay` and `--backlog` | `/hq --stay --fed`<br>`/hq --fed --backlog R1` |
 | `/hq --lock` | Register an external session's write lock; pasting an `【HQ 开工报备】` check-in card also triggers it | `/hq --lock`, then paste the check-in card |
 | `/hq --pack [N] --publish` | Same as `--pack`, but the batch goes to the coordination branch `hq/dispatch` instead of being pasted by hand. See [Automatic dispatch](#automatic-dispatch) | `/hq --pack 3 --model antigravity --publish` |
-| `/hq --dispatch [--once\|--watch\|--dry-run\|--status\|--stop\|--resume]` | On your own machine: claim published packs and start their cloud sessions (Antigravity for now) | `/hq --dispatch --watch --only antigravity` |
+| `/hq --dispatch [--once\|--watch\|--dry-run\|--status\|--stop\|--resume]` | On your own machine: claim published packs and start their cloud sessions (Antigravity and Claude Code) | `/hq --dispatch --watch --only antigravity` |
 | `/hq --sync [--status\|--watch]` without a card | Collect results from the coordination branch; `--status` only shows the state of every pack; `--watch` waits for the next change | `/hq --sync --status` |
 | `/hq --sync` | Fetch an external session's commits, audit scope, review, merge and release the lock, then issue the next packs; pasting an `【HQ 同步汇报卡片】` sync card also triggers it | `/hq --sync`, then paste the sync card |
 | `/hq --unlock <session-id>` | Release the lock of an aborted external session, or cancel a reserved pack that never started; unfinished tasks go back to the ready queue | `/hq --unlock S2` |
@@ -657,8 +657,9 @@ Pasting prompts and cards by hand can be replaced by a coordination branch in th
    ```
 3. Back in HQ: `/hq --sync` collects results, checks scope, reviews and merges, exactly as with cards. `/hq --sync --status` shows every pack at any time; in a terminal it is `python3 "$D/coord.py" status`.
 
-- Tasks run in the platform's cloud, at most 3 at once per repository by default (`--max`, `--max-platform`). Only Antigravity has a cloud backend so far; tasks for other platforms are marked `no_cloud_channel` and never moved to your machine.
+- Tasks run in the platform's cloud, at most 3 at once per repository by default (`--max`, `--max-platform`). Antigravity and Claude Code have cloud backends; tasks for other platforms are marked `no_cloud_channel` and never moved to your machine.
 - You can publish more batches while others run. Overlapping write scopes are refused.
+- For Antigravity the dispatcher keeps its small local process connected until the task delivers, because a disconnected session sometimes pauses. `--detach` lets go as soon as the task has started.
 - A launch that failed, or may have happened, is never retried by itself: check the platform, then `--retry <session-id>`.
 - `python3 "$D/dispatch.py" --stop` stops further launches everywhere. Tasks already running in the cloud keep running.
 - In a public repository the task descriptions and results are public too. Anyone who can push to the repository can make the dispatcher start sessions on your account.

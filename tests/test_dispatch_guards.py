@@ -69,7 +69,7 @@ class Guards(RunBase):
 
     def dispatcher(self, *args):
         os.environ["HQ_COORD_PAUSE"] = "0"
-        return self.call(dispatch, ["--repo", self.hq, "--interval", "0.05"] + list(args))
+        return self.call(dispatch, ["--repo", self.hq, "--interval", "0.05", "--detach"] + list(args))
 
     def test_errors_during_the_first_look_lose_nothing(self):
         self.publish(self.batch(1), self.batch(2), pack="p1")
@@ -151,7 +151,7 @@ class Guards(RunBase):
                 raise dispatch.cx.CoordError("push_unknown", "不知道推上去没有", 3)
             return sha
         with mock.patch.object(dispatch.cx.Coord, "transact", transact):
-            self.call(dispatch, ["--repo", self.hq, "--interval", "0.05", "--once", "--retry", "p1-s1", "--start-timeout", "0.05"], 1)
+            self.call(dispatch, ["--repo", self.hq, "--interval", "0.05", "--detach", "--once", "--retry", "p1-s1", "--start-timeout", "0.05"], 1)
         self.assertEqual((n, len(self.calls()), self.states()["p1-s1"]), ([1], 2, ("dispatch_unknown", "start_timeout")))
 
     def test_leftovers_of_a_crash_do_not_count_as_failures_now(self):
@@ -171,20 +171,18 @@ class Guards(RunBase):
         settings = self.write(self.tmp, "claude.json", json.dumps({"projects": {self.hq: {"hasTrustDialogAccepted": True}}}))
         os.environ.update(HQ_CLAUDE_BIN=os.path.join(FAKE_BIN, "claude"), HQ_CLAUDE_SETTINGS=settings, CLAUDECODE="1", FAKE_CLOUD_WORK="1")
         self.publish(self.batch(1, model="sonnet", effort="low"), pack="p1")
-        args = ["--repo", self.hq, "--interval", "0.05", "--once"]
-        gone = {k: v for k, v in dispatch.NO_CHANNEL.items() if k != "claude"}
-        with mock.patch.dict(dispatch.NO_CHANNEL, gone, clear=True):
-            self.assertIn("已开工 p1-s1", self.call(dispatch, args))
-            c = self.calls()[0]
-            self.assertEqual((c["argv"][0], c["argv"][2:], c["nested"]), ("--cloud", ["--model", "sonnet", "--effort", "low"], False))
-            self.until(lambda: self.states()["p1-s1"][0] == "delivered", "云端交付")
-            self.publish(self.batch(2, model="sonnet", effort="low"), pack="p2")
-            self.mode("login")
-            self.call(dispatch, args, 1)
-            self.assertEqual(self.states()["p2-s2"], ("failed", "not_logged_in"))
-            self.write(self.tmp, "claude.json", '{"projects": {}}')
-            self.publish(self.batch(3, model="sonnet", effort="low"), pack="p3")
-            self.assertIn("untrusted_dir", self.call(dispatch, args, 1))
+        args = ["--repo", self.hq, "--interval", "0.05", "--detach", "--once"]
+        self.assertIn("已开工 p1-s1", self.call(dispatch, args))
+        c = self.calls()[0]
+        self.assertEqual((c["argv"][0], c["argv"][2:], c["nested"]), ("--cloud", ["--model", "sonnet", "--effort", "low"], False))
+        self.until(lambda: self.states()["p1-s1"][0] == "delivered", "云端交付")
+        self.publish(self.batch(2, model="sonnet", effort="low"), pack="p2")
+        self.mode("login")
+        self.call(dispatch, args, 1)
+        self.assertEqual(self.states()["p2-s2"], ("failed", "not_logged_in"))
+        self.write(self.tmp, "claude.json", '{"projects": {}}')
+        self.publish(self.batch(3, model="sonnet", effort="low"), pack="p3")
+        self.assertIn("untrusted_dir", self.call(dispatch, args, 1))
         self.assertEqual((len(self.calls()), self.states()["p3-s3"]), (2, ("published", "")))
 
     # ---------- 写界 ----------

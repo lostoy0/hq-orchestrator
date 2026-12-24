@@ -149,11 +149,10 @@
 
 ## 从本机派到 Claude 云端（`dispatch.py`，`../dispatch.md`）
 
-命令是 `claude --cloud "<启动提示词>" --model <模型> --effort <深度>`，在伪终端里运行。实测（claude 2.1.355，macOS，2026-12-23，一个 sonnet/low 小任务）：
+命令是 `claude --cloud "<启动提示词>" --model <模型> --effort <深度>`，在伪终端里运行。实测（claude 2.1.355，macOS，2026-12-23，2 个 sonnet/low 会话，由测试脚本按同样的参数在伪终端里启动；经 `dispatch.py` 派发只用假 CLI 测过，**未实机运行**）：
 
 - 没有终端时直接拒绝；在伪终端里约 12 秒建好会话，打印网址后 CLI 以 0 退出，云端继续跑，约 1 分钟交付。
-- 模型生效。仓库取自当前目录的 GitHub 远程。
+- 模型和思考深度都生效（云端会话里 `CLAUDE_EFFORT=low`）。仓库取自当前目录的 GitHub 远程。
 - 云端推得动协同分支；代码只能推到平台指定的 `claude/…` 分支，结果里写明实际分支，`/hq --sync` 能识别。
-- **思考深度是否生效没有确认**，所以 `dispatch.py` 先不启用这个后端：Claude 的任务标 `no_cloud_channel`。确认后从 `NO_CHANNEL` 去掉 `claude` 即可。
 - 官方文档说明：仓库没装 Claude GitHub App 时，CLI 可能改为上传本地仓库，包括已跟踪文件里没提交的改动。
 - 未登录、额度不足等提示文字取自官方文档，**未实机触发过**。

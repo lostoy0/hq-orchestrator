@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """任务包派发器：在用户本机运行，从协同分支认领任务，调用各平台的 CLI 启动云端会话。不依赖大模型，只用标准库。
 
-  dispatch.py                 派发一轮：并发上限内能派的都派出去，等到都开工（或失败、超时）后退出（同 --once）
+  dispatch.py                 派发一轮：并发上限内能派的都派出去，等到都交付（或启动失败、超时）后退出（同 --once）；加 --detach 则开工就退出
   dispatch.py --watch         常驻：轮询协同分支，有新任务就派；Ctrl-C 或 --stop 结束
   dispatch.py --dry-run       只看会派什么、用什么命令，不认领、不启动
   dispatch.py --status        本机派发器和协同分支的情况
@@ -16,6 +16,7 @@
   --limit N                   这次运行最多启动几个（默认 20）；连续 3 次启动失败也会停
   --interval 秒               轮询间隔（默认 PLAYBOOK federated.dispatch_interval_s，再默认 20）；取不到远端时逐步拉长，最长 5 分钟
   --start-timeout 分钟        启动后多久没有开工标记算“启动不明”
+  --detach                    看到开工标记就断开本地进程。默认会一直连到交付，因为有的平台断开后偶尔会停住（见 cloud-backends/）
   --retry <会话ID>[,…]        重新派“启动失败”或“启动不明”的任务。先到平台上确认没有会话在跑
   --allow-local               允许在本机执行标明必须本地的任务（走 cli-worker.sh，受 resources.sh 限制）；其他任务从不在本机跑
 
@@ -48,7 +49,6 @@ import coord_exec as cx                                     # noqa: E402
 from coord_exec import CoordError, dump, now_utc, scrub     # noqa: E402
 
 NO_CHANNEL = {
-    "claude": "`claude --cloud` 实机启动、模型、写回结果都通过，思考深度是否生效还没确认，先不接入",
     "codex": "codex-cli 0.177.4 没有云端任务子命令（--remote 是连远程 app server）",
     "kimi": "Kimi CLI 的帮助里没有云端任务入口",
     "opencode": "OpenCode 的帮助里没有云端任务入口",
@@ -60,6 +60,7 @@ LOCAL_CLI = {"claude": "claude", "codex": "codex", "antigravity": "antigravity",
 PLATFORM_WIDE = ("cli_missing", "untrusted_dir", "not_logged_in", "quota", "project_not_found", "busy")
 BUSY_WAIT_S = 600
 MAX_FAILS = 3
+HOLD_MAX_MIN = 120           # 开工后最多连这么久，之后断开，云端自己跑
 ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[\[(][0-9;?>=]*[ -/]*[@-~]|\x1b[=>78cDEHM]|[\x00-\x08\x0b-\x1f\x7f]")
 
 
@@ -278,6 +279,7 @@ class Dispatcher:
         self.tasks = {x.strip() for x in a.task.split(",")} if a.task else None
         self.retry = {x.strip() for x in a.retry.split(",")} if a.retry else set()
         self.active, self.blocked, self.probes, self.notes = {}, {}, {}, {}
+        self.held = {}                                       # 已开工、还连着本地进程的任务
         self.reconcile = True                                # journal.json has to be compared with the branch
         self.launched = self.fails = self.bad = 0
         self.unsent = {}                                     # dispatch records the network has not taken yet
@@ -471,14 +473,17 @@ class Dispatcher:
 
     def finish(self, job, state, code="", message="", ref=""):
         """End this machine's part of a claim: 'started' or a dispatch record that says failed / unknown."""
-        if job.get("term"):
+        hold = state == "started" and not self.a.detach and getattr(job["be"], "HOLD", False) and job["term"].alive()
+        if job.get("term") and not hold:
             job["term"].kill()
             self.save_log(job)
         self.active.pop(job["key"], None)
         if state == "started":
             self.fails = 0
             self.unsent.pop(job["key"], None)
-            say("已开工 %s；本地进程已断开，云端继续跑" % job["id"])
+            if hold:
+                self.held[job["key"]] = dict(job, held=time.monotonic())
+            say("已开工 %s；%s" % (job["id"], "本地进程连到交付为止，提前退出不影响云端" if hold else "本地进程已断开，云端继续跑"))
         else:
             self.bad += 1
             self.fails += 1
@@ -488,6 +493,18 @@ class Dispatcher:
                 self.blocked[job["platform"]] = (time.monotonic() + BUSY_WAIT_S if code == "busy" else None, message)
                 say("这次运行先不再给 %s 派任务%s" % (job["platform"], "，10 分钟后再试" if code == "busy" else ""))
         self.journal(job["key"])
+
+    def release(self, views=None):
+        """Let go of local processes whose task is no longer running; of all of them when called without views."""
+        for key, job in list(self.held.items()):
+            v = views.get((job["id"], job["attempt"])) if views is not None else None
+            if views is not None and v and v["state"] == "started" and job["term"].alive() \
+                    and time.monotonic() - job["held"] < HOLD_MAX_MIN * 60:
+                continue
+            job["term"].kill()
+            self.save_log(job)
+            del self.held[key]
+            say("%s %s，断开本地进程" % (job["id"], hq.STATES[v["state"]] if v else "不再跟踪"))
 
     @staticmethod
     def save_log(job):
@@ -724,6 +741,12 @@ class Dispatcher:
             "，".join(x for x in (a.only, a.pack, a.task) if x) or "无", "允许（只限标明必须本地的）" if a.allow_local else "不允许"))
 
     def run(self):
+        try:
+            return self.loop()
+        finally:
+            self.release()
+
+    def loop(self):
         if self.home.stopped():
             raise CoordError("stopped", "这台机器上的派发已停止，先运行 dispatch.py --resume", 2)
         self.authorize(first=True)
@@ -746,14 +769,14 @@ class Dispatcher:
             try:
                 self.flush()
                 heads = self.co.ls_remote(self.co.ref, "refs/heads/hq/*")
-                if heads != last or again or self.active:
+                if heads != last or again or self.active or self.held:
                     last, again = heads, self.look()
                 if delay != self.interval:
                     say("远端恢复")
                 delay = self.interval
             except CoordError as e:
                 if e.exit_code != 3 or e.code == "history_rewritten" or not (
-                        self.a.watch or self.active or self.unsent or e.code == "push_unknown"):
+                        self.a.watch or self.active or self.held or self.unsent or e.code == "push_unknown"):
                     raise
                 delay, again = min(300, max(delay, 0.01) * 2), True
                 say("取不到或写不上远端，%g 秒后再试，期间不派发：%s" % (delay, e))
@@ -772,6 +795,7 @@ class Dispatcher:
             self.recover(snap)
             self.reconcile = False
         views = self.views(snap)
+        self.release(views)
         for job in list(self.active.values()):
             view = views.get((job["id"], job["attempt"]))
             if job["channel"] == "cloud":
@@ -799,6 +823,8 @@ class Dispatcher:
         if self.home.stopped():
             say("收到停止，派发器退出；已在云端跑的任务不受影响")
             return True
+        if self.held:
+            return False
         if self.a.watch:
             return self.fails >= MAX_FAILS or self.launched >= self.a.limit
         return not again
@@ -935,6 +961,7 @@ def main(argv=None):
     ap.add_argument("--interval", type=float)
     ap.add_argument("--start-timeout", type=float)
     ap.add_argument("--allow-local", action="store_true")
+    ap.add_argument("--detach", action="store_true")
     ap.add_argument("--reason")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)

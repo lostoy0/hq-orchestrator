@@ -5,7 +5,7 @@
 - 约 12 秒建好会话，打印 `Created cloud session: …` 和网址，CLI 自己以 0 退出，云端继续跑；从启动到写回结果约 1 分钟；
 - `--model sonnet` 生效（执行端登记的是 claude-sonnet-5-6）；
 - 仓库取自当前目录的 GitHub 远程；云端推得动协同分支，但代码只能推到平台指定的 `claude/…` 分支，结果里的 code_branch 会写明。
-`--effort` 被接受，是否在云端生效见 references/hosts/claude-code.md。
+- `--effort low` 生效（云端会话里 CLAUDE_EFFORT=low）；
 没有实测过的：下面 FAILURES 的提示文字，取自官方文档的错误说明。
 官方文档：仓库没装 Claude GitHub App 时，CLI 可能改为上传本地仓库（含已跟踪文件的未提交改动）。
 """
