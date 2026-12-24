@@ -1959,6 +1959,8 @@ def _build_prompt(b, ctx):
             L.append("- 变基：`git fetch origin && git rebase origin/%s`。" % target)
         L += check
         L.append("- 推送：`git push origin HEAD:%s`。**不要推送到 %s**，禁止强推，不开 PR。" % (br, target))
+        if d and d.get("exists"):
+            L.append("- 推送因为远端 %s 有你没有的提交被拒（多半是上次留下的空的登记提交）：`git fetch origin %s && git merge --no-edit FETCH_HEAD`，重做写界终检再推。" % (br, br))
     L.append("- 平台只允许推送到它自己指定的分支：推到那个分支，在卡片里写实际的分支名。仓库没有远程：只在本地分支 %s 上提交，不用推送。" % br)
     L.append("- 用了 A 方式且已推送成功时才清理：`git worktree remove %s`，再 `git worktree prune`；没推送成功就保留，不加 --force。" % wt)
     L.append("")

@@ -1601,6 +1601,9 @@ def cmd_rework(ctx):
         first = co.blobs([snap.tree[d + "a1/brief.md"][1]])[snap.tree[d + "a1/brief.md"][1]].decode("utf-8").strip()
         res = t["attempts"][v["attempt"]].get("result") or t["attempts"][v["attempt"]].get("card") or {}
         head, cand = code_candidate(co, "hq/" + a.id)
+        fetch_target(ctx, att["target"])
+        if cand and co.is_ancestor(cand, "refs/remotes/%s/%s" % (co.remote, att["target"])):
+            cand = None                                              # 只有登记记录，没有这个任务自己的提交
         start, sbr = cand or att["base_sha"], "hq/" + a.id if cand else ""
         prev, other = att.get("start_branch") or "", None            # 有的平台只能推自己的分支，上次的代码在那里
         if res.get("code_branch") and res["code_branch"] != "hq/" + a.id and res.get("candidate"):

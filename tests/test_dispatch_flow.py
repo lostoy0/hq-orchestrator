@@ -104,6 +104,24 @@ class Flow(DispatchBase):
         self.assertEqual(self.coord("rework", "--id", "p1-s1", "--note-file", note)["start_from"], self.base)
         self.assertIn("从头做", self.show("packs/p1/p1-s1/a4/prompt.md"))
 
+    def test_rework_when_the_code_branch_holds_only_records(self):
+        """Records that could not reach the coordination branch sit on hq/<id> as empty commits; they are not work."""
+        self.publish(self.batch(1), pack="p1")
+        repo = self.executor("p1-s1")
+        self.tool(repo, "p1-s1", "start")
+        cand = self.work(repo, "p1-s1", "src/m1/b.py", push="claude/x-1")
+        self.tool(repo, "p1-s1", "result", "--status", "DONE", "--done", "T-1", "--base", self.base, "--candidate", cand, "--code-branch", "claude/x-1")
+        note = self.write(self.hq, ".hq/in/note.md", "再改")
+        self.coord("rework", "--id", "p1-s1", "--note-file", note)
+        self.write(self.seed, "docs/other.md", "x\n")
+        self.git("add", "-A", cwd=self.seed)
+        self.git("commit", "-qm", "main moves", cwd=self.seed)
+        self.git("push", "-q", "origin", "HEAD:main", "HEAD:hq/p1-s1", cwd=self.seed)
+        self.tool(repo, "p1-s1", "start", attempt=2)
+        self.tool(repo, "p1-s1", "fail", "--reason", "blocked", "--note", "x", attempt=2)
+        self.assertEqual(self.coord("rework", "--id", "p1-s1", "--note-file", note)["start_from"], cand)
+        self.assertIn("git fetch origin hq/p1-s1 && git merge --no-edit FETCH_HEAD", self.show("packs/p1/p1-s1/a3/prompt.md"))
+
     def test_rework_keeps_a_rebased_later_attempt(self):
         """Attempt 1 is on the platform's branch, attempt 2 rebased it onto hq/<id>: attempt 2 is the newer work."""
         self.publish(self.batch(1), pack="p1")
