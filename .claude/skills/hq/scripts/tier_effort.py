@@ -4,7 +4,7 @@
 同名思考深度在不同模型上能力差很多（代码评测里 low：Opus 5.6 为 57 分，GPT-6.3 Astra 为 34 分），所以凡是要给任务
 指定或推荐模型和思考深度的地方（/hq --pack、--fed、--assist、派发、审核、交接）都查这张表，不直接套用抽象档位的深度。
 
-  tier_effort.py --tier T2 --model gpt-6.2-sol [--kind code|docs|research|review|config] [--risk 0|1|2] [--hard-verify]
+  tier_effort.py --tier T2 --model gpt-6.2-sol [--kind code|docs|research|review|config] [--stuck]
   tier_effort.py --tier T2 --model codex,antigravity     平台名或逗号列表：选出该档的首选，其余放进 alternates
   tier_effort.py --table            打印整张表（Markdown）
 
@@ -30,7 +30,7 @@ FAMILIES = (
     ("claude-sonnet-5.5", r"sonnet[- ]?5[-.]5", ("medium", "xhigh", "xhigh", "xhigh", "xhigh"), None, "T1"),
     ("claude-fable", r"^fable$|fable[- ]?5[-.]2", ("low", "low", "medium", "high", "high"), "T4", "T4"),
     ("haiku", r"haiku", ("low", "low", "medium", "high", "high"), None, "T0"),
-    ("opus", r"^(claude[- ])?opus$|opus[- ]?5[-.]6", ("low", "low", "low", "medium", "high"), "T4", "T4"),
+    ("opus", r"^(claude[- ])?opus$|opus[- ]?5[-.]6", ("low", "low", "low", "medium", "medium"), "T4", "T4"),
     ("sonnet", r"^(claude[- ])?sonnet$|sonnet[- ]?5[-.]6", ("low", "low", "medium", "xhigh", "xhigh"), "T3", "T3"),
     ("gpt-astra", r"gpt-6\.[23]-astra", ("low", "medium", "medium", "high", "high"), "T4", "T4"),
     ("gpt-sol", r"gpt-6\.[12]-sol", ("low", "medium", "xhigh", "xhigh", "xhigh"), "T2", "T2"),
@@ -49,14 +49,15 @@ FAMILIES = (
     ("grok-4.7", r"grok-4\.7", ("high", "xhigh", "xhigh", "xhigh", "xhigh"), "T0", UNKNOWN),
     ("qwen3.8-max", r"qwen3\.8-max", ("high", "high", "high", "high", "high"), None, UNKNOWN),
 )
-# 平台名 → T0–T4 的模型，和 hosts/*.md 第 3 节一致；T0 写成 (代码任务, 其他任务)。kimi 的 T0 用有数据的 K3.1 Pro。
+# 平台名 → T0–T4 的模型，和 hosts/*.md 第 3 节一致；T0 写成 (代码任务, 其他任务)；claude 的 T0 查找汇总也用代码那个（T0_LOOKUP）。kimi 的 T0 用有数据的 K3.1 Pro。
 PLATFORMS = {
-    "claude": (("sonnet", "haiku"), "sonnet", "sonnet", "opus", "opus"),
+    "claude": (("sonnet", "haiku"), "sonnet", "opus", "opus", "opus"),
     "codex": (("gpt-6.2-sol", "gpt-6-luna"), "gpt-6.2-sol", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.3-astra"),
     "antigravity": (("gemini-helium", "gemini-helium"), "gemini-helium", "gemini-helium", "gemini-4-neon", "gemini-4-neon"),
     "deepseek": (("deepseek-flash", "deepseek-flash"),) + ("deepseek-flash",) * 4,
     "kimi": (("kimi-code/k3.1-pro", "kimi-code/k3.1-pro"),) + ("kimi-code/k3.1-pro",) * 4,
 }
+T0_LOOKUP = {"claude": ("research", "review")}      # calibration.md 规则 12：haiku/low 综合分 17，sonnet/low 46，用时相当
 PLATFORM_ALIASES = {"claude-code": "claude", "agy": "antigravity", "dsh": "deepseek"}
 NO_MAPPING = ("cursor", "opencode")       # 能用哪些模型取决于用户的账号，没有固定映射
 # 多个候选都胜任时谁优先：先比得分（差 1–2 分算持平），再比用时、花费。T3 的 astra 排在 neon 前面是用户的决定
@@ -64,7 +65,7 @@ NO_MAPPING = ("cursor", "opencode")       # 能用哪些模型取决于用户的
 PREFER = {
     "T0": ("claude", "codex", "antigravity", "deepseek", "kimi"),
     "T1": ("claude", "codex", "antigravity", "deepseek", "kimi"),
-    "T2": ("codex", "claude", "antigravity", "deepseek", "kimi"),
+    "T2": ("claude", "codex", "antigravity", "deepseek", "kimi"),
     "T3": ("claude", "codex", "antigravity", "deepseek", "kimi"),
     "T4": ("claude", "antigravity", "codex", "deepseek", "kimi"),
 }
@@ -83,7 +84,7 @@ def family_of(model):
     return next((f for f in FAMILIES if re.search(f[1], m)), None)
 
 
-def recommend(tier, model, kind="code", risk=0, hard_verify=False):
+def recommend(tier, model, kind="code", stuck=False):
     i = TIERS.index(tier)
     fam = family_of(model)
     if not fam:
@@ -94,8 +95,8 @@ def recommend(tier, model, kind="code", risk=0, hard_verify=False):
     effort = efforts[i]
     if code and tier == "T0":
         effort = CODE_T0.get(name, effort)
-    if name == "opus" and tier == "T3" and (risk == 2 or hard_verify):
-        effort = "high"                    # T3 只有高风险或难以自动验证时才加深（calibration.md 规则 9）
+    if name == "opus" and i >= 3 and stuck:
+        effort = "high"                    # 只有反复解决不了才加深（calibration.md 规则 5，用户决定 2026-12-24）
     top = code_top if code else other_top
     if top == UNKNOWN:
         return {"tier": tier, "model": model, "family": name, "effort": effort, "fit": None,
@@ -118,7 +119,7 @@ def is_choice(spec):
         any(PLATFORM_ALIASES.get(n, n) in PLATFORMS or n in NO_MAPPING for n in low)
 
 
-def pick(tier, spec, kind="code", risk=0, hard_verify=False):
+def pick(tier, spec, kind="code", stuck=False):
     """recommend() for the best candidate of a platform name / comma list, the others in `alternates`.
     ValueError when the list is empty, uses `auto`, or names a platform without a fixed mapping."""
     i, cands = TIERS.index(tier), []
@@ -131,12 +132,12 @@ def pick(tier, spec, kind="code", risk=0, hard_verify=False):
         if plat in PLATFORMS:
             model = PLATFORMS[plat][i]
             if i == 0:
-                model = model[0 if kind == "code" else 1]
+                model = model[0 if kind == "code" or kind in T0_LOOKUP.get(plat, ()) else 1]
         else:
             model = name
             plat = next((v for v, rx in VENDOR if re.search(rx, name.lower())), None)
         if model not in [c["model"] for c in cands]:
-            cands.append(dict(recommend(tier, model, kind, risk, hard_verify), platform=plat))
+            cands.append(dict(recommend(tier, model, kind, stuck), platform=plat))
     if not cands:
         raise ValueError("没有写任何模型或平台名")
     order = PREFER_T0_OTHER if tier == "T0" and kind != "code" else PREFER[tier]
@@ -156,7 +157,8 @@ def table():
         if name in CODE_T0:
             cells[0] += "（代码 %s）" % CODE_T0[name]
         if name == "opus":
-            cells[3] += "（风险 2 或难以自动验证 high）"
+            cells[3] += "（反复解决不了 high）"
+            cells[4] += "（同左）"
         rows.append("| %s | %s | %s | %s |" % (name, " | ".join(cells), cap(code_top), cap(other_top)))
     rows.append("| 其他（没有数据） | %s | - | - |" % " | ".join(ABSTRACT))
     return "\n".join(rows)
@@ -167,8 +169,9 @@ def main(argv=None):
     ap.add_argument("--tier", choices=TIERS)
     ap.add_argument("--model")
     ap.add_argument("--kind", choices=KINDS, default="code")
-    ap.add_argument("--risk", type=int, choices=(0, 1, 2), default=0, help="5 维打分里的风险分")
-    ap.add_argument("--hard-verify", action="store_true", help="验证难度 2 分：难以自动验证")
+    ap.add_argument("--risk", type=int, choices=(0, 1, 2), default=0, help=argparse.SUPPRESS)   # 旧参数：仍接受，不再影响深度
+    ap.add_argument("--hard-verify", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--stuck", action="store_true", help="同一问题已失败 2 次且有根因或拆小的结论（规则 5）：opus 的 T3、T4 用 high")
     ap.add_argument("--table", action="store_true")
     a = ap.parse_args(argv)
     if a.table:
@@ -177,7 +180,7 @@ def main(argv=None):
     if not a.tier or not (a.model or "").strip():
         ap.error("需要 --tier 和 --model，或 --table")
     try:
-        out = (pick if is_choice(a.model) else recommend)(a.tier, a.model, a.kind, a.risk, a.hard_verify)
+        out = (pick if is_choice(a.model) else recommend)(a.tier, a.model, a.kind, a.stuck)
     except ValueError as e:
         ap.error(str(e))
     print(json.dumps(out, ensure_ascii=False))

@@ -1294,7 +1294,7 @@ NOTE_FLAG_RE = re.compile(r"(?<![A-Za-z0-9_:])(bias:\+1\((?:tier|effort|cost_low
 FLAG_RE = re.compile(r"^[A-Za-z0-9_.:()+-]{1,48}$")
 # --export-anon keeps only these flags; a prefixed marker whose suffix is not listed becomes "<prefix>:other"
 EXPORT_FLAGS = {"bias:+1(tier)", "bias:+1(effort)", "rate_limited", "assist_auto_models", "tier:not-applied",
-                "escalation:noop", "model:inherit", "model:assumed"}
+                "escalation:noop", "escalation:high", "model:inherit", "model:assumed"}
 EXPORT_FLAG_SUFFIXES = {
     "billing": {"deepseek", "kimi", "moonshot", "codex", "openai", "anthropic", "claude", "gemini", "other"},
     "effort_env": {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"},
@@ -1330,7 +1330,7 @@ def task_flags(t):
 # Rule-adjustment or anomaly markers excluded from the "(无标记)" baseline row.
 # Pure environment meta-tags (billing:*, model:inherit, effort_env:*, pack_model:*, etc.) stay in the baseline.
 RULE_FLAG_PREFIXES = ("bias:", "downgrade:", "assist_unavailable:")
-RULE_FLAGS = frozenset({"rate_limited", "escalation:noop"})
+RULE_FLAGS = frozenset({"rate_limited", "escalation:noop", "escalation:high"})
 
 
 def is_rule_flag(x):

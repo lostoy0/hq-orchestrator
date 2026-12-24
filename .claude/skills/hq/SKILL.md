@@ -98,10 +98,10 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 按 `calibration.md` 的 5 维打分表和 T0–T4 抽象档位选档，再按宿主映射（宿主文档第 3 节；PLAYBOOK“选档偏好”里有本宿主的映射时优先）换成具体模型和思考深度，并应用修正规则。首次在新宿主上运行时，把实际用的映射写进 PLAYBOOK“选档偏好”。跨厂商 worker 只在 `worker_clis` 开启时使用。要点：
 - 选档算上失败重来的成本：需求明确的选最低能胜任的档位；模糊或高风险的直接用够强的档位，争取一次做对。
-- **拿不准就往上选**（所有宿主，`calibration.md` 规则 9）：低成本宿主上调一整档；Claude Code 这类高成本宿主默认只把思考深度上调一级（T2 改用 opus/low，见规则 9），模糊度 ≥1 或风险 2 时上调一整档。T3 不因拿不准上调，只有风险 2 或验证难度 2 时把深度加到 high。上调的在 task 的 `flags` 记 `bias:+1(tier|effort)`。
+- **拿不准就往上选**（所有宿主，`calibration.md` 规则 9）：低成本宿主上调一整档；Claude Code 只上调一步（T1 用 sonnet/medium，T2 用 opus/medium，见规则 9）。T3、T4 不因拿不准、风险或验证难度加深，反复解决不了才升 high（规则 5）。上调的在 task 的 `flags` 记 `bias:+1(tier|effort)`。
 - **并发要求不改档位**（`calibration.md` 规则 11）：“尽量多开”、任务多、槽位或预算紧张、限流，都只调并发和排队，不降模型或思考深度；用户明确授权“为多开可以用低档”时才按规则 11 降，`flags` 记 `downgrade:user_allowed(-N)`。
 - 难度看不准（模糊度 2 分）时，先派短小的调研子会话消除不确定性，再按实际难度派实现任务。
-- **指定或推荐模型时都查表**：不管是派发、`/hq --pack`（含 `--model <平台名或模型名>`）、辅助、审核、交接还是建议用户切换模型，思考深度按 `<scripts>/tier_effort.py --tier <档位> --model <模型> --kind <kind> [--risk N] [--hard-verify]`（`calibration.md`“指定模型时的思考深度”），不直接套抽象档位的 low/medium/high；`fit: false` 就标 `⚠` 说明。T0 的代码任务用 T1 映射（规则 12）。
+- **指定或推荐模型时都查表**：不管是派发、`/hq --pack`（含 `--model <平台名或模型名>`）、辅助、审核、交接还是建议用户切换模型，思考深度按 `<scripts>/tier_effort.py --tier <档位> --model <模型> --kind <kind> [--stuck]`（`calibration.md`“指定模型时的思考深度”），不直接套抽象档位的 low/medium/high；`fit: false` 就标 `⚠` 说明。T0 的代码任务用 T1 映射，Claude Code 上查找汇总也是（规则 12）。
 - 选档理由在台账备注里写一句，方便用户纠正。
 - **辅助执行者开启时**：打完分、选好档后，按 `calibration.md` 规则 10 决定这个任务给主宿主还是给辅助；给辅助的，模型取该 profile 对应档位的模型，台账“模型/深度”列写 `<profile>:<模型>`。T3、T4 只在 `max_tier` 达到该档时才可能给辅助；辅助的 T3、T4 任务失败或卡住时由主宿主按自己的映射接手（T3 用 T3/T4，T4 用 T4），不在辅助里重试同一档。
 - 档位表和修正规则只在 `calibration.md` 里维护，复盘只调那个文件，本文件不重复。
@@ -159,7 +159,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 - **分诊**：
   - 范围内的小衍生任务：子会话直接做，不用汇报。
   - 超出范围或分量大的：子会话不做（防漂移）；主会话评估难度后另行派发，能并行就立即派。
-  - **卡住**（同一问题失败 ≥2 次，或用时超过预计 2 倍）：子会话先写交接说明（做到哪、试过什么、分支），主会话用高一档的模型新开子会话，从这个分支接着做（T3 先派只读调研找根因或拆小，再带着结论用 T4 映射接手；高一档与当前档配置相同或已是 T4 时，按 `calibration.md` 规则 5“升档无效”处理）。**连续 2 轮冷审 FAIL 且新问题同类或落在上一轮新增规则的边界上**：不升档、不在原会话续修，按规则 5“发散型返工”换新会话做根因设计复审，用户签字后再实现；同模块连续 2 包只剩 Low 时不再开新包，Low 进模块待办、每波至多处理一次。分片任务只是因为工作量大而慢的不算卡住：按 `references/scale-out.md` 第 4 节的 `straggler` 结果再拆（交 PARTIAL 后剩余区间拆给新会话），不升档；`stalled_zero_progress` 不算“只是慢”。
+  - **卡住**（同一问题失败 ≥2 次，或用时超过预计 2 倍）：子会话先写交接说明（做到哪、试过什么、分支），主会话用高一档的模型新开子会话，从这个分支接着做（T3、T4 先派只读调研找根因或拆小，带着结论再接手；Claude Code 何时升 opus/high 按 `calibration.md` 规则 5，审核到轮数上限的先停下、经用户批准才继续；其他宿主高一档与当前档配置相同或已是 T4 时，按规则 5“升档无效”处理）。**连续 2 轮冷审 FAIL 且新问题同类或落在上一轮新增规则的边界上**：不升档、不在原会话续修，按规则 5“发散型返工”换新会话做根因设计复审，用户签字后再实现；同模块连续 2 包只剩 Low 时不再开新包，Low 进模块待办、每波至多处理一次。分片任务只是因为工作量大而慢的不算卡住：按 `references/scale-out.md` 第 4 节的 `straggler` 结果再拆（交 PARTIAL 后剩余区间拆给新会话），不升档；`stalled_zero_progress` 不算“只是慢”。
   - **不做降档交接**：交接丢上下文，重新熟悉项目的开销大于降档省下的钱。
   - **建议用户手动调档**：只在换会话代价太高、子会话又确实卡住时用。一次给出明确建议（打开哪个会话，切到什么模型），并注明运行中的会话能不能改思考深度取决于界面是否提供这个选项。话术见宿主文档。
 - 每次升档、交接、衍生任务、检查点都记进台账，并计入第 9 步的 task 记录。
@@ -183,7 +183,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 步骤：
 1. **看报告**：必须按模板交付，缺验证证据的视为没完成。`STATUS: PARTIAL`/`NEEDS_INPUT`、有 `BLOCKERS`，或 `VERIFY` 显示依据不足（如事实只来自搜索摘要）的产物，不得作为下游任务的依据：先按 `references/blockers.md` 第 4 节补救后重做，或经用户明确同意降级并标注。完成判定看 `## 交付` 小节标题、其中的 `STATUS: DONE` 和有结果的 `VERIFY:`（或约定的完成文件），用 `scale.py delivered`；正文里出现“交付”两个字（如“交付段待补记”）不算。`delivered` 为真只表示收到了完整的完成声明，能不能归并由第 2、3 步核对证据后决定。**交付状态分开记**：进程退出、已提交、声明交付、已验收、提交已集成是五件事（`record.py mark --exited / --claimed DONE|PARTIAL / --commit <sha> | --no-changes / --accepted | --rejected`），部分交付逐项记（`--items`、`--remaining`）；只有自身验收通过、且提交已集成的任务（或子项）才算 `DONE`、才解锁后继（`record.py ready`）。W 的 `status` 是 `commit_failed` / `commit_blocked` 时没有交付（改动没提交上，原因在 `commit.detail`）：处理后用 `cli-worker.sh commit --id <id>` 重试。派发时传了 `--verify-cmd` 的，看 `status` 的 `verify.result`（`passed` 才算验证通过）。
 2. **查漂移**（A、B、W、F 共用一个入口）：在主仓库里运行 `python3 <scripts>/merge-gate.py check --repo . --base <派发基线> --candidate <候选> --target <合并目标> --owns <归属,…>`（B 先 `git fetch origin hq/<id>`，候选写 `origin/hq/<id>`；A 加 `--worktree <任务的 worktree>`；W 用 `--worker-dir .hq/workers/<id>` 代替 `--base`，脚本读代提交结果、`unowned_tracked`、主工作区快照，不进 worker 的 worktree 跑裸 `git`；F 用 `--lock-file <锁表> --id <id>` 代替 `--owns`）。它按派发基线和实际候选提交比较（候选变基过时按与目标的共同基点），另列未提交和未跟踪项，枚举增删和改名两端，查写界和受保护文件（`--protected`）；退出码 1 就不归并。删测试、新增跳过标记只在 `review_flags` 里提示复核；确认是只读或无需改动的任务才加 `--allow-empty`。输出的 `candidate` 留着，存成 `.hq/gates/<id>.json` 供第 9 步用。只有 high 级任务才由主会话逐个复跑验收命令。
-3. **独立审核**（high 级，或 T3 及以上，或改动超过约 300 行；辅助执行者的产出超过约 150 行；**辅助执行者的 T3、T4 产出必审**，不论行数，`trigger` 记 `tier`）：另派只读审核子代理（模型按 `calibration.md` 规则 4，T3 产出至少 opus/low 或同级），只给门禁审过的候选改动和验收标准，不给实现者的结论。轮次、分诊、停下的条件按 `references/review-protocol.md`（默认 2 轮、高风险 3 轮，到上限仍有阻断就停下走根因复核或问用户，不自动通过；审核记录落盘 `.hq/reviews/<id>.json`）。审核发现的每个问题记进审核任务的 `found_issues`（标严重度、来源任务和 `stage`：合入前记 `"review"`、合入后记 `"integration"`），合入后发现的汇总计入来源任务 `integration`（不再重复记）；被审/实现任务只做部分验证（如缺环境未实机运行）的，`verify_pass` 记 `"partial"`，不记 `true`，而只读审核任务（`kind: "review"`）只要完整审阅了规定范围的 diff/代码与契约并输出结构化发现清单，其自身 `verify_pass` 记 `true`（仅未审完规定范围时才记 `"partial"`）。
+3. **独立审核**（high 级，或 T3 及以上，或改动超过约 300 行；辅助执行者的产出超过约 150 行；**辅助执行者的 T3、T4 产出必审**，不论行数，`trigger` 记 `tier`）：另派只读审核子代理（模型按 `calibration.md` 规则 4，T3 产出至少 opus/low 或同级，不弱于产出模型），只给门禁审过的候选改动和验收标准，不给实现者的结论。轮次、分诊、停下的条件按 `references/review-protocol.md`（默认 2 轮、高风险 3 轮，到上限仍有阻断就停下走根因复核或问用户，不自动通过；审核记录落盘 `.hq/reviews/<id>.json`）。审核发现的每个问题记进审核任务的 `found_issues`（标严重度、来源任务和 `stage`：合入前记 `"review"`、合入后记 `"integration"`），合入后发现的汇总计入来源任务 `integration`（不再重复记）；被审/实现任务只做部分验证（如缺环境未实机运行）的，`verify_pass` 记 `"partial"`，不记 `true`，而只读审核任务（`kind: "review"`）只要完整审阅了规定范围的 diff/代码与契约并输出结构化发现清单，其自身 `verify_pass` 记 `true`（仅未审完规定范围时才记 `"partial"`）。
 4. **归并**：普通任务也按组，按 DAG 拓扑顺序合进 `hq/integration`（分片任务用 `scale.py merge-group` 取这一组，`merged` 传已合入的片 id；`unknown_dependency`、`covers_owned_file`、`files_unknown` 按 `references/scale-out.md` 第 6 节处理）：
    - doc 级与配置/数字类小改动（改枚举、改超时数字）：看 diff + 机械检查即合，不跑测试。
    - 普通代码：每次巡检把已交付的攒成一组合入，合完统一跑一次受影响部分的校验（分片任务：类型检查 + 各片改动并集的关联测试）。

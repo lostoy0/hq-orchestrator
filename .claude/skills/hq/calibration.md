@@ -1,6 +1,6 @@
 # HQ 选档校准表
 
-版本: 0.6.0 | 最后校准: 2026-12-22（规则 4、5、9、12、Codex 映射和“指定模型时的思考深度”按公开代码评测调整，尚无本插件运行数据；2026-12-21 规则 9 的 Claude Code 上调路径按 Opus 5.6 / Sonnet 5.6 公开评测调整，尚无本插件运行数据；规则 5“发散型返工”为 2026-12-14 x-argus 复盘；初始值，来自 v0.1 经验默认值，尚未经复盘数据调整；规则 9、10 为 2026-11-25 用户偏好；规则 9 同日扩展到所有宿主；规则 11 为 2026-11-25 用户偏好；规则 10 的 T3 选项为 2026-12-07 用户偏好，同日扩展到 T4）
+版本: 0.7.0 | 最后校准: 2026-12-24（Claude Code 映射和规则 4、5、9、12 按用户 2026-12-24 的决定和公开评测调整，尚无本插件运行数据；规则 4、5、9、12、Codex 映射和“指定模型时的思考深度”按公开代码评测调整，尚无本插件运行数据；2026-12-21 规则 9 的 Claude Code 上调路径按 Opus 5.6 / Sonnet 5.6 公开评测调整，尚无本插件运行数据；规则 5“发散型返工”为 2026-12-14 x-argus 复盘；初始值，来自 v0.1 经验默认值，尚未经复盘数据调整；规则 9、10 为 2026-11-25 用户偏好；规则 9 同日扩展到所有宿主；规则 11 为 2026-11-25 用户偏好；规则 10 的 T3 选项为 2026-12-07 用户偏好，同日扩展到 T4）
 
 `SKILL.md` 第 3 步按本文件选档。复盘（`/hq-retro`）只改这个文件：调整分数线、抽象档位的定义、各宿主映射、修正规则，并更新上面的版本号、校准日期和下方的变更记录。
 
@@ -34,7 +34,7 @@
 
 | 宿主 | T0 | T1 | T2 | T3 | T4 |
 |---|---|---|---|---|---|
-| Claude Code | haiku / low | sonnet / low | sonnet / medium | opus / medium | opus / high（必要时 xhigh） |
+| Claude Code | haiku / low（查找汇总和代码用 sonnet / low，规则 12） | sonnet / low | opus / low | opus / medium | opus / medium（T3、T4 反复解决不了才升 high，规则 5） |
 | Codex | 见 `references/hosts/codex.md` 第 3 节 | | | | |
 | dsh（DeepSeek Harness，DeepSeek 推荐路径） | 见 `references/hosts/dsh.md` 第 3 节（flash/pro 两档，思考深度只有 off/low/high/max） | | | | |
 | OpenCode | 见 `references/hosts/opencode.md` 第 3 节（`hq-t0…t4` 子代理，`provider/model#variant`） | | | | |
@@ -47,10 +47,11 @@
 凡是要指定或推荐模型和思考深度的地方都按这一节：派发（第 3 步）、`/hq --pack`（含 `--model <平台名或模型名>`、`auto` 和默认的当前会话模型）、`--fed` 自动接力、`--assist` 的模型和深度、`--backlog` 重新选档、阶段技能、审核、升档交接、建议用户手动调档。运行：
 
 ```
-python3 <scripts>/tier_effort.py --tier <T0–T4> --model <模型> --kind <code|docs|research|review|config> [--risk <0–2>] [--hard-verify]
+python3 <scripts>/tier_effort.py --tier <T0–T4> --model <模型> --kind <code|docs|research|review|config> [--stuck]
 ```
 
 - `effort` 是这个模型做这一档该用的思考深度；`fit: false` 表示模型弱于这一档，推荐时标 `⚠` 写明 `note`，**不因此降档**；`fit: null` 表示没有可比的数据、无法判断；不认识的模型同时用抽象档位的默认深度。`--table` 打印整张表（表只在脚本里维护，这里不重复；每个模型的得分、花费、用时、来源和查不到的项见 `references/model-data.md`）。
+- `--stuck`：任务满足规则 5“升 high 的条件”时才带，opus 的 T3、T4 由 medium 变成 high；其他模型不受影响。风险和验证难度不再影响深度（旧参数 `--risk`、`--hard-verify` 仍接受，不起作用）。
 - `--model` 也接受平台名和逗号列表（如 `codex,antigravity`）：输出该档首选，其余在 `alternates`。平台到模型的映射（`PLATFORMS`）要和宿主文档第 3 节一致，改一处同时改另一处。
 - 宿主文档第 3 节的映射、PLAYBOOK“选档偏好”和用户明说的深度优先；都没写时才用脚本的结果。模型只支持部分深度时就近取。
 - 依据：Artificial Analysis Coding Agent Index v2.1（2026-12-22 查询）和 Intelligence Index v5.1。做法是让每个模型在同一档达到相近的得分：T1 约 45 分以上、T2 约 50 分、T3 约 54 分以上；代码分不到约 34 分的不建议做代码任务。只在 `max` 才够分的模型不算胜任，因为 `max` 要用户明确要求。评测不是本插件的任务，1–2 分的差距可能是波动；复盘看 metrics 报告 3j 再调。
@@ -81,10 +82,15 @@ python3 <scripts>/tier_effort.py --tier <T0–T4> --model <模型> --kind <code|
    - 需求模糊（模糊度 ≥1）或高风险（风险 2）的任务：直接用够强的档位，争取一次做对；失败一次的重来成本通常超过省下的差价。
 2. **看不准就先调研**：模糊度得 2 分、难度判断不了时，先派一个短小的只读调研子会话（T1–T2，目标是给出根因或方案和实际难度），再按调研结论给实现任务打分派发。
 3. 只读调研任务默认最高到 T2。例外以阶段技能的任务表为准：已有大型代码库或多份上游要汇总的侦察（`/hq-arch` 的 a1、`/hq-plan` 的 p1）可到 T3。
-4. 审核任务比被审任务低一档，但不低于 T1 对应的模型（Claude Code 为 sonnet）。安全和数据相关的审核不降档。**T3 任务的独立审核至少用最强模型的低一级深度**（Claude Code 为 opus/low，Codex 为最强模型/medium），档位仍记 T2：代码评测里 sonnet/medium 50 分、opus/low 57 分，用明显更弱的模型审 T3 产出容易漏。
+4. 审核任务比被审任务低一档，但不低于 T1 对应的模型（Claude Code 为 sonnet）。安全和数据相关的审核不降档。**T3 任务的独立审核至少用最强模型的低一级深度**（Claude Code 为 opus/low，Codex 为最强模型/medium），档位仍记 T2：用明显更弱的模型审 T3 产出容易漏（代码评测里 sonnet/low 48 分、opus/low 57 分）。**审核模型不弱于产出模型**：Claude Code 上 opus 做的产出（含 T2）至少用 opus/low 审；T4 的产出用 opus/medium 审。
 5. **失败与升档**：失败先看是不是任务说明的问题，是就改说明、保持原档位重试一次；还是失败，或子会话报告卡住，就升一档新开子会话从它的分支接着做（交接见 `SKILL.md` 第 7 步“动态调档”）。累计 2 次失败后不再原样重试：换方案（拆小、先调研）或在汇报里列为卡住项，同时继续推进其他任务。
-   - **T3 失败先换方法**：最强模型只加思考深度收益很小（opus 代码分 low 57、medium 58、high 59、xhigh 60）。T3 失败或卡住时，先派只读调研找根因或把任务拆小，带着结论再用 T4 映射新开会话；`xhigh` 只留给最后一次尝试。
-   - **升档无效时**：宿主映射里高一档与当前档的模型和思考深度完全相同（如 dsh、Codex 的 T3、T4），或已经是 T4，不新开同配置的会话重试（只是重复同一次尝试）。改为：先派只读调研找根因或拆小，带着结论用原档位新开会话；PLAYBOOK `worker_clis` 或 `assist` 已授权更强的其他厂商模型时，可以交给它；都不行就在汇报里列为卡住项。台账记 `flags` `escalation:noop`。
+   - **T3、T4 失败先换方法，反复解决不了才升 high（用户决定，2026-12-24）**：最强模型只加思考深度收益很小（opus 代码分 low 57、medium 58、high 59、xhigh 60），所以 Claude Code 的 T3、T4 都从 opus/medium 起步，风险高、难以自动验证都不预先加深（靠规则 4 的独立审核和 high 级的回归用例兜底）。顺序：
+     1. **第 1 次失败**：说明有问题就改说明；否则先派只读调研找根因或把任务拆小，带着结论仍用 opus/medium 新开会话。
+     2. **升 high 的条件**（两条都满足）：同一问题已失败 2 次（验收命令不过、审核结论为 `rework` 或 `failed`、子会话报告卡住，各算一次；说明写错、环境、权限、限流造成的不算）；并且已经有根因调研或拆小的结论。满足后带着结论新开 opus/high 会话，从原分支接着做，**只试一次**，档位不变，`flags` 记 `escalation:high`。
+     3. **high 仍失败**：停下，在汇报里列为卡住项并问用户；`xhigh` 只在用户同意后用。
+     - **不放宽审核轮数**：升 high 不重置轮数。审核已到上限（`references/review-protocol.md` 第 4 节，返回 `review_rounds` 告警）时照旧停下，可以先做只读的根因复核，但要用户批准后才能用 high 继续修。属于下面“发散型返工”的按那一条走，不靠加深解决。
+   - **T3 和 T4 配置相同，靠流程区分**（Claude Code）：T4 实现前必须先有定稿的方案或根因结论（上游没有就先派只读的方案或调研子会话），能拆的先拆成 T3 及以下；T4 产出用 opus/medium 审（T3 为 opus/low）。档位照常按打分记 T3 或 T4，供复盘和辅助的 `max_tier` 使用。
+   - **升档无效时**：宿主映射里高一档与当前档的模型和思考深度完全相同（如 dsh、Codex 的 T3、T4），或已经是 T4（Claude Code 的 T3、T4 按上面“升 high”的顺序走，不用本条），不新开同配置的会话重试（只是重复同一次尝试）。改为：先派只读调研找根因或拆小，带着结论用原档位新开会话；PLAYBOOK `worker_clis` 或 `assist` 已授权更强的其他厂商模型时，可以交给它；都不行就在汇报里列为卡住项。台账记 `flags` `escalation:noop`。
    - **发散型返工（2026-12-14 复盘）**：连续 2 轮冷审 FAIL，且新问题与上一轮同类、或落在上一轮新增规则的边界上 → **不升档、不在原会话续修**。换新会话做根因设计复审：形式化问题空间（输入语言、要拒绝/放行的集合）、给出可收敛的架构（白名单、结构性校验，而不是逐例补规则）、改成生成器式验收（在生成的语料上测召回率和误杀率并给阈值），写明不支持的范围；复审结论经用户签字后再实现。之后的修复轮只跑受影响面的校验。`metrics.py` 对连续 ≥3 轮有 Medium 及以上（`severity_by_round`）的任务报“严重度不降”，同样按本条处理。
      - 依据：x-argus 全仓返工审计，23 个模块 ≥3 轮冷审；单计划 15 轮全 FAIL，R5–R15 每轮 1–3 个 Medium 不降（约 49 小时 / $602），升档和同会话续做都没有收敛；5 个同类复发（PG 权限加固约 14 轮、search_path 劫持出现 3 次，URL 判定 9 轮）。
      - **只剩 Low 时收口**：同一模块连续 2 包冷审只剩 Low，不再为它开新包；Low 记进该模块的待办，每波至多处理一次。
@@ -96,9 +102,12 @@ python3 <scripts>/tier_effort.py --tier <T0–T4> --model <模型> --kind <code|
    - **成本系数**（默认值；项目 PLAYBOOK 的 `cost_weight` 可以覆盖）：Claude Code 为 `high`；Codex、dsh、Antigravity、DeepSeek 后端（经 Claude Code 或 Codex 接入、按 DeepSeek 计费）为 `low`。按**实际计费方**判断：即使宿主接的是 DeepSeek，派到 claude.ai 云端子会话（B 通道）的任务仍按 Claude 额度计，算 `high`。
    - **上调多少**：
      - `low`：**上调一整档**（T0→T1、T1→T2、T2→T3，模型和思考深度都按新档位；T3 见下）。
-     - `high`：**默认只把思考深度上调一级、模型不变**（如 haiku/low→haiku/medium、sonnet/low→sonnet/medium；T3 除外，见下条）；**例外：T2 上调一步用 opus/low，不用 sonnet/high**（得分更高、更快、token 更少；综合任务花费相当，代码任务贵约 56%，按“质量、用时、token”的优先顺序仍选它，用户明确要省钱优先时改用 sonnet/high；只在 `opus` 指向 Opus 5.6 时成立，否则仍用 sonnet/high，判断方法和数据见 `references/hosts/claude-code.md` 第 3 节），档位仍记 T2，标记仍写 `bias:+1(effort)`；模糊度 ≥1 或风险 2 时，按规则 1 本就该“直接用够强的档位”，此时**上调一整档**（连模型一起），T3 除外。
-     - **T3 不因拿不准上调（所有宿主，2026-12-22）**：T3 已经是最强模型，模糊度 ≥1 或离分数线差 1 分都留在 T3 映射（Claude Code 为 opus/medium）。只有**风险 2 或验证难度 2** 时把思考深度加到 high，档位仍记 T3，Claude Code 上 `flags` 记 `bias:+1(effort)`；T3 映射本来就是 high 及以上的宿主不再加、不记标记。依据：opus 从 medium 到 high，代码分 58→59，花费 +26%、用时 +22%、token +47%；而旧规则下 T3 的打分组合约 87% 会变成 opus/high。
-   - **上限**：最多上调一步；不因此动用“必要时更高一级”（如 `xhigh`）或 `max` 思考深度；已在 T4 的不再上调。
+     - `high`（Claude Code）：按下面的路径上调一步，模糊度 ≥1 或风险 2 的也只走这一步：
+       - T0：haiku/low → sonnet/low，sonnet/low → sonnet/medium，档位仍记 T0，标记 `bias:+1(effort)`；
+       - T1：sonnet/low → **sonnet/medium**，档位仍记 T1，标记 `bias:+1(effort)`；不升到 T2 的 opus/low，免得简单任务的花费翻倍；
+       - T2：opus/low → **opus/medium**。模糊度 ≥1 或风险 2 时按整档上调：档位记 T3，标记 `bias:+1(tier)`；只是离分数线差 1 分或犹豫时，档位仍记 T2，标记 `bias:+1(effort)`。
+     - **T3 不因拿不准上调（所有宿主，2026-12-22）**：T3 已经是最强模型，模糊度 ≥1 或离分数线差 1 分都留在 T3 映射。**风险 2 或验证难度 2 也不再加深（用户决定，2026-12-24）**：opus 从 medium 到 high，代码分 58→59，花费 +26%、用时 +22%、token +47%；而旧规则下 T3 的 75 种打分组合里有 57 种（76%）会变成 opus/high。只有反复解决不了才升 high（规则 5）。
+   - **上限**：最多上调一步；不因此动用 `high`（Claude Code）、`xhigh` 或 `max` 思考深度；已在 T4 的不再上调。
    - **不上调的情况**：只有一种——任务在关键路径上、而且高档明显更慢（例如用户在等一个小改动），且风险 ≤1。
    - **遇到限流（429）不撤销上调**：先降并发、排队等槽位（规则 11），在 task 的 `flags` 记 `rate_limited`；不为躲限流把任务换到低档。
    - **记录**：上调的任务在 task 记录的 `flags` 写 `bias:+1(tier)`（整档）或 `bias:+1(effort)`（只上调思考深度）；旧记录里的 `bias:+1(cost_low)` 等同 `bias:+1(tier)`。复盘时看 metrics 报告 3h 节，按这两种标记分别对比上调和未上调（“无标记”行）的一次通过率、实际用时、cost_usd；如果上调没有提高一次通过率、只拉长了用时或抬高了花费，就提出收回或缩小适用范围（例如只对 `low` 宿主生效）。
@@ -137,9 +146,10 @@ python3 <scripts>/tier_effort.py --tier <T0–T4> --model <模型> --kind <code|
      - 降档任务失败照常按规则 5 升档接手，升回按难度选的档位，不再沿用降档。
    - **记录**：因资源或额度没开到用户希望的并发时，run 的 `throttle_events` 照常计数。复盘对比 `downgrade:user_allowed` 与同档未降的一次通过率和返工率；降档组一次通过率低 15 个百分点以上（每组至少 5 个任务）时，在汇报里提醒用户这种授权的代价。
 
-12. **T0 的代码任务不用最小的模型（2026-12-22）**：`kind: code` 的 T0 任务改用 T1 映射的模型和深度（Claude Code 为 sonnet/low，Codex 派 `hq-t1`），档位仍记 T0；查找、汇总、改文案、格式化这类非代码任务照用 T0 映射。T0 和 T1 是同一个模型、只差深度的宿主，用 `tier_effort.py` 给的深度。派给辅助执行者时同样处理。依据：Haiku 5.5 开到 max 代码分也只有 30、每任务 $2.25，sonnet/low 为 48 分、$0.51；GPT-6 Luna max 为 26 分。没有 haiku/low 的数据，低深度更差是推断。
+12. **T0 的代码和查找汇总任务不用最小的模型（2026-12-22；查找汇总 2026-12-24）**：`kind: code` 的 T0 任务改用 T1 映射的模型和深度（Claude Code 为 sonnet/low，Codex 派 `hq-t1`），档位仍记 T0。Claude Code 上查找、汇总、审阅（`kind: research`、`review`）也用 sonnet/low：综合分 46 对 haiku/low 的 17，用时相当（2.7 对 2.9 分钟），官方文档也提醒 haiku 在 low 下更容易漏搜索、提前停。改文案、改名、格式化、改配置值（`docs`、`config`）照用 T0 映射；其他宿主的非代码任务也照用 T0 映射。T0 和 T1 是同一个模型、只差深度的宿主，用 `tier_effort.py` 给的深度。派给辅助执行者时同样处理。依据：Haiku 5.5 开到 max 代码分也只有 30、每任务 $2.25，sonnet/low 为 48 分、$0.51；GPT-6 Luna max 为 26 分。没有 haiku/low 的数据，低深度更差是推断。
 
 ## 变更记录
+- 0.7.0（2026-12-24）：Claude Code 映射：T2 由 sonnet/medium 改为 opus/low，T4 由 opus/high 改为 opus/medium（T3、T4 默认都用 medium 是用户决定）。规则 5：T3、T4 失败 2 次且有根因或拆小结论才升 opus/high，只试一次，不放宽审核轮数；写明 T3、T4 靠流程区分。规则 9：风险 2、验证难度 2 不再加深；T1 上调固定为 sonnet/medium，T2 上调为 opus/medium。规则 4：opus 的产出至少用 opus/low 审。规则 12：查找汇总用 sonnet/low。新增标记 `escalation:high`、参数 `--stuck`。其他宿主的映射不变。依据为公开评测，待复盘验证。
 - 0.6.0（2026-12-22）：按公开代码评测调整。规则 9：T3 不因拿不准上调，只有风险 2 或验证难度 2 才加到 high；规则 5：T3 失败先调研或拆小；规则 4：T3 的独立审核至少 opus/low；新增规则 12（T0 代码任务用 T1 映射）；新增“指定模型时的思考深度”和 `scripts/tier_effort.py`；Codex 映射 T0 medium、T1 medium、T2 xhigh、T3 high；补全 Kimi、DeepSeek、hydrogen、carbon、argon、GLM、Grok、Qwen、terra 和 Claude 5.5 的分档；DeepSeek 的 T3/T4 由 pro 换成 flash；Kimi 的 T1/T2 由 K3 换成 K3.1 Pro。Claude Code 的 T0–T4 映射表不变。待复盘验证（metrics 报告 3j）。
 - 0.5.8（2026-12-21）：规则 9 的 Claude Code 上调路径 T2 由 sonnet/high 改为 opus/low（限 Opus 5.6）；T0–T4 映射不变。Antigravity 默认模型由 `gemini-4-hydrogen` 换成 `gemini-helium`，T1–T4 的思考深度上调（见 `references/hosts/antigravity.md` 第 3.2 节）。依据为公开评测，待复盘验证。
 - 未发布（2026-12-15，第 3 波 E5，档位数值不变，版本号未改）：“各宿主映射”加核实状态表，核实日期和待核实项分列，与各宿主文档第 3 节末尾一致；Claude Code 的 T3/T4 按裁决 7 不换，只把“是否改用更强型号”列为待核实项。

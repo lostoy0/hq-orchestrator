@@ -19,7 +19,7 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 
 ### 0.2 选档：难度 → 推荐模型和思考深度
 
-每包照常按 `calibration.md` 五维打分得 T0–T4，规则 9（拿不准就往上选；T3 只在风险 2 或验证难度 2 时加深）和规则 12（T0 代码任务）照常生效。**铁律 8 不变：N 是多少、额度紧不紧，都不降档。**
+每包照常按 `calibration.md` 五维打分得 T0–T4，规则 9（拿不准就往上选；T3 不上调）和规则 12（T0 代码和查找汇总任务）照常生效。**铁律 8 不变：N 是多少、额度紧不紧，都不降档。**
 
 | 模型来源 | 写法 | 每包的模型 | 思考深度 |
 |---|---|---|---|
@@ -28,7 +28,7 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 | 具体模型 | `--model <模型名>`，也可以和平台名混在一个列表里 | 只写一个时全部用这个模型，包括它弱于的档位（标 ⚠） | 同上，按指定的这个模型查 |
 | 自动推荐 | `--model auto` | 按 `calibration.md` 宿主映射 + PLAYBOOK「选档偏好」+ `assist.profiles` 给每包推荐具体模型（可以跨厂商）；候选里去掉 `fit: false` 的，剩下的按宿主映射优先，用户要快或关键路径上的 T2 可推荐 `gpt-6.3-astra`；没有任何偏好可依据时，`model` 写成用户能用的平台列表，交给脚本选 | 按所选映射，映射没写深度的查 `tier_effort.py` |
 
-- **同名思考深度在不同模型上不是同一水平**（代码评测里 low：Opus 5.6 为 57 分，GPT-6.3 Astra 为 34 分），所以每包都按“档位 + 实际推荐的模型”定深度：计划 JSON 里写 `tier`、`model`、`kind`（`code`/`docs`/`research`/`review`/`config`，不写按 `code`）、`risk`（0–2）、`hard_verify`（验证难度 2 分时为 `true`），**不写 `effort`**，由脚本按 `calibration.md`“指定模型时的思考深度”补上，包头和开工报备用同一个值。用户明说了深度才写 `effort`；和建议不同时包头会标 `⚠`。例：`--model gpt-6.3-astra` 的 T1 是 medium、T3 是 high；`--model opus` 的 T2 是 low、T3 是 medium；`--model gemini-helium` 的 T1 是 high。
+- **同名思考深度在不同模型上不是同一水平**（代码评测里 low：Opus 5.6 为 57 分，GPT-6.3 Astra 为 34 分），所以每包都按“档位 + 实际推荐的模型”定深度：计划 JSON 里写 `tier`、`model`、`kind`（`code`/`docs`/`research`/`review`/`config`，不写按 `code`），反复解决不了、满足规则 5“升 high 的条件”的包加 `"stuck": true`，**不写 `effort`**，由脚本按 `calibration.md`“指定模型时的思考深度”补上，包头和开工报备用同一个值。用户明说了深度才写 `effort`；和建议不同时包头会标 `⚠`。例：`--model gpt-6.3-astra` 的 T1 是 medium、T3 是 high；`--model opus` 的 T2 是 low、T3 和 T4 是 medium（`stuck` 时 high）；旧计划里的 `risk`、`hard_verify` 仍接受，不再影响深度；`--model gemini-helium` 的 T1 是 high。
 - **平台名怎么换成模型**：映射和优先顺序在 `tier_effort.py` 的 `PLATFORMS`、`PREFER`（用 `tier_effort.py --tier <档位> --model codex,antigravity` 可单独查）。首选只在胜任的候选里比：得分差 1–2 分算持平，再看用时和花费。PLAYBOOK“选档偏好”给某个平台写过具体型号，或用户说明账号里没有某个模型时，把计划里的平台名换成那个具体型号。`cursor`、`opencode` 没有固定映射，要用户写具体模型名（脚本退出码 2）。
 - 用户只用自然语言点了平台（“打包给 codex 和 antigravity 做”），等同于写平台名。
 - task 记录的 `flags` 加 `pack_model:current|param|auto`（平台名算 `param`）。

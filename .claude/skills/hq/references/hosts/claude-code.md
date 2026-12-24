@@ -29,17 +29,19 @@
 |---|---|---|
 | T0 | haiku | low |
 | T1 | sonnet | low |
-| T2 | sonnet | medium |
+| T2 | opus | low |
 | T3 | opus | medium |
-| T4 | opus | high（必要时 xhigh） |
+| T4 | opus | medium |
 
-**表外两条**：T0 的代码任务用 sonnet/low（`calibration.md` 规则 12）；T3 在风险 2 或验证难度 2 时用 opus/high（规则 9）。
+**T0 例外**：代码任务和查找、汇总、审阅用 sonnet/low（`calibration.md` 规则 12）；haiku 只做改名、格式化、改文案、改配置值。
 
-**拿不准时的上调路径**（`calibration.md` 规则 9，只上调一步时）：haiku/low → haiku/medium；sonnet/low → sonnet/medium；sonnet/medium → **opus/low**。T3 不因拿不准上调，只有风险 2 或验证难度 2 时 opus/medium → opus/high。
+**T3、T4 默认都是 medium（用户决定，2026-12-24）**：反复解决不了（失败 2 次且有根因或拆小的结论）才用 opus/high 试一次，仍失败就停下问用户，条件见规则 5。两档靠流程区分：T4 先有定稿方案或根因结论再实现，产出用 opus/medium 审。
 
-**独立审核**：T3 产出至少用 opus/low（规则 4）；安全、数据类不降档。
+**拿不准时的上调路径**（`calibration.md` 规则 9，只上调一步时）：haiku/low → sonnet/low；sonnet/low → sonnet/medium；opus/low → opus/medium。T3、T4 不因拿不准、风险或验证难度上调。
 
-**先确认别名指向**：`opus` / `sonnet` 指向 5.6 要求 Claude Code ≥ 2.1.354（`claude --version`；A 通道看当前会话的版本，W 通道看 PATH 上的 `claude`，两者可能不同）。低于该版本，或设了 `ANTHROPIC_DEFAULT_OPUS_MODEL` / `ANTHROPIC_DEFAULT_SONNET_MODEL`、走 Bedrock 等第三方平台时，别名可能指向旧型号：上表照用，但 opus/low 一步改回 sonnet/high，并建议用户 `claude update`。
+**独立审核**：opus 的产出（T2、T3）至少用 opus/low，T4 产出用 opus/medium（规则 4）；安全、数据类不降档。
+
+**先确认别名指向**：`opus` / `sonnet` 指向 5.6 要求 Claude Code ≥ 2.1.354（`claude --version`；A 通道看当前会话的版本，W 通道看 PATH 上的 `claude`，两者可能不同）。低于该版本，或设了 `ANTHROPIC_DEFAULT_OPUS_MODEL` / `ANTHROPIC_DEFAULT_SONNET_MODEL`、走 Bedrock 等第三方平台时，别名可能指向旧型号：T0、T1 照用；T2 改回 sonnet/medium（上调一步用 sonnet/high）；T3、T4 和审核用到 opus 的地方，按实际指向的型号查 `tier_effort.py`（Opus 5.5 在低思考深度下明显更弱：medium 47 分，low 没有数据），并建议用户 `claude update`。
 
 **代码任务的依据**（Artificial Analysis Coding Agent Index v2.1，Claude Code 里实测，2026-12-22 查询，来源 https://artificialanalysis.ai/agents/coding-agents/comparisons/claude-code-vs-codex ；token 含缓存读取）：
 
@@ -70,12 +72,13 @@
 | opus 5.6 / xhigh | 62.0 | 68.2k | $3.48 |
 | opus 5.6 / max | 64.8 | 199.4k | $11.56 |
 
-- **不用 sonnet/high、sonnet/xhigh**：opus/low 得分不低、更快、token 更少。综合任务花费和 sonnet/high 相当；**代码任务比 sonnet/high 贵约 56%**（$1.56 对 $1.00），高 3 分、快约 4 分钟。用户明确要省钱优先时，T2 上调改用 sonnet/high。
-- **T1、T2 留在 sonnet**：花费约为 opus/low 的四成到一半，需求明确、有命令能验证的任务够用。
-- **T3 用 opus/medium，不默认加到 high**：high 的代码分只多 1 分，花费多 26%、用时多 22%。也不降到 low：medium 综合任务花费只多约 13%、代码任务只多约 5%；官方建议从 medium 起步，T3 风险高，不值得省这一点。
-- **T4 的 xhigh 收益小**：综合任务比 high 多花约 58%、只高 0.8 分，代码任务多花约 51%、只高 1 分；先按规则 5 拆小或调研，仍不行再用。
+- **T2 用 opus/low，不用 sonnet/medium**：代码分 57 对 50、用时 13.4 对 15.4 分钟，符合“质量、用时、token”的优先顺序；代价是每任务 $1.56 对 $0.66、token 多约 19%。**用户明确要省钱优先时，T2 用 sonnet/medium，上调一步用 sonnet/high**（写进 PLAYBOOK“选档偏好”）。
+- **不用 sonnet/high、sonnet/xhigh**：opus/low 得分不低、更快、token 更少；代码任务比 sonnet/high 贵约 56%（$1.56 对 $1.00），高 3 分、快约 4 分钟。
+- **T1 留在 sonnet**：花费约为 opus/low 的三分之一，用时相当，需求明确、有命令能验证的任务够用。
+- **T3、T4 都用 opus/medium**：high 的代码分只多 1 分（综合分多约 2 分），花费多 26%、用时多 22%。也不降到 low：medium 综合任务花费只多约 13%、代码任务只多约 5%，官方建议从 medium 起步。
+- **xhigh 收益更小**：代码任务比 high 多花约 51%、只高 1 分，综合任务多花约 58%、只高 0.8 分；只在 high 也失败、用户同意后用。
 - **不换 Fable 5.2**：单价是 Opus 的 2 倍（$8/$40 对 $4/$20），同一评测约 62 分，和 opus/xhigh 相当；代码任务 high、xhigh 都是 58 分、$7.51 和 $15.47，不如 opus/medium。
-- **haiku 只做非代码的 T0**：代码评测只有 max 档的数据（30 分、$2.25），低深度更差是推断；非代码任务没有同口径的可靠逐档数据，维持原映射。
+- **haiku 只做机械的 T0**：代码评测只有 max 档的数据（30 分、$2.25），低深度更差是推断；综合分 low 只有 17（sonnet/low 为 46），用时 2.9 分钟也不比 sonnet/low 的 2.7 分钟快。
 
 `max` 只在用户明确要求时使用。W 通道跑 `claude -p` 时用同样映射（sandbox 默认 workspace-write → `--permission-mode acceptEdits`；`danger-full-access` 必须另加 `--allow-dangerous`）；跑 `codex exec` 时见 `codex.md`，model 记为 `codex:<模型名>`。
 

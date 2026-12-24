@@ -25,7 +25,7 @@
 
 ---
 
-## 未发布
+## v0.28.0（2026-12-24）
 
 ### Claude Code 选档：T2 改用 opus/low，T3、T4 默认都用 opus/medium，反复解决不了才升 high
 - **改动**（`skills/hq/calibration.md` 规则 4、5、9、12 和映射表；`skills/hq/references/hosts/claude-code.md` 第 3 节；`skills/hq/SKILL.md` 第 3、7、8 步；`skills/hq/references/` 的 `review-protocol.md`、`federated-sessions.md`、`metrics-schema.md`、`model-data.md`、`stages/common.md`；`skills/hq-plan/SKILL.md`；`skills/hq/scripts/` 的 `tier_effort.py`、`federated-locks.py`、`metrics.py`；`PROMPT.md`、两份 README）：
