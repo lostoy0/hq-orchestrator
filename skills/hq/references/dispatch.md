@@ -56,7 +56,7 @@ python3 <scripts>/dispatch.py --watch --only antigravity
 2. 逐个**待审核**：`result` 只是执行端的声明，按第 8 步审核；`independent_review` 不为空就另派只读独立审核。门禁不过不能验收。
    - 通过：`coord.py accept --id <ID> --review "<审核结论>"`（没有另派审核写 `none`，该派没派会被拒绝）。
    - 不通过：把问题写成文件，`coord.py rework --id <ID> --note-file <文件>`，会产生新的尝试并重新等派发；可换平台、模型、深度。不要了用 `abandon`。
-3. 逐个**待合入**：`coord.py premerge --id <ID>` 通过后，按 `merge_default` 合入它输出的那个提交并推送，再 `coord.py integrated --id <ID> --commit <合入后的提交>`（压缩合并加 `--squash`）。这一步释放写界，整批结束自动归档。
+3. 逐个**待合入**：`coord.py premerge --id <ID>` 通过后，按 `merge_default` 合入它输出的那个提交并推送，再 `coord.py integrated --id <ID> --commit <合入后的提交>`（压缩合并加 `--squash`；它发现合入的内容和候选对不上会拒绝，合并时确实解过冲突就用 `--note` 写明）。这一步释放写界，整批结束自动归档。
 4. 照常 `record.py mark`、`finish`（`channel: "F"`），再 `record.py ready`。已登记过集成的任务不会再次出现在清单里，重复 `--sync` 不会重复合入、记账或释锁。
 5. `auto_relay: true` 时用 `coord.py publish --auto` 发下一批。`--auto` 有刹车：暂停中不发；每轮最多 `relay_max_round` 个；从用户上次手动发布算起累计最多 `relay_max_total` 个；最近连续 `relay_max_failures` 个失败或返工就停。被刹住就停下告诉用户原因，不要去掉 `--auto` 绕过。
 
@@ -84,7 +84,7 @@ python3 <scripts>/coord.py status
 
 要处理的排最前，默认只显示没结束的和 3 天内结束的。`--all` 看全部，`--pack`、`--platform`、`--state` 筛选，`--json` 给程序用。断网时显示上次的缓存并标“已过期”，其他命令断网一律停下。
 
-状态：已发布 `published`、已认领 `claimed`、已启动 `launched`、已开工 `started`、已交付 `delivered`、已验收 `accepted`、已集成 `integrated`；另有失败 `failed`、待返工 `rework`、取消 `cancelled`、放弃 `abandoned`、启动不明 `dispatch_unknown`、异常 `anomaly`（记录互相矛盾或被改过，`coord.py show --id <ID>` 看原始记录，交给用户判断）。
+状态：已发布 `published`、已认领 `claimed`、已启动 `launched`、已开工 `started`、已交付 `delivered`、已验收 `accepted`、已集成 `integrated`；另有失败 `failed`、待返工 `rework`、取消 `cancelled`、放弃 `abandoned`、启动不明 `dispatch_unknown`、异常 `anomaly`（记录互相矛盾或被改过，`coord.py show --id <ID>` 看原始记录，交给用户判断；异常任务一直占着写界，用户决定不要了用 `coord.py discard --id <ID> --reason "<原因>"`）。
 
 ## 7. 停
 
@@ -95,5 +95,7 @@ python3 <scripts>/coord.py status
 ## 8. 要知道的限制
 
 - 能往仓库推送的人都能发布任务、伪造记录。归属和验收记录是协作约定，不是身份认证，所以门禁和独立审核一步不能少。
-- 协同分支的历史被改写时，所有命令都停下并报告，不自动接受。
+- 平台 CLI 的输出只留在派发那台机器的 `~/.hq/dispatch/` 日志里，协同分支上只写结论。
+- 协同分支的历史被改写或分支被删掉时，所有命令都停下并报告，不自动接受。
+- 取协同分支只更新它自己的远程跟踪引用。收结果时还会取目标分支和 `hq/<会话ID>` 的远程跟踪引用，浅克隆会补齐历史；不动当前分支、暂存区和未提交改动。
 - 执行端在云端没有逐条确认命令，任务边界靠提示词、只推任务分支和合入前审计。

@@ -10,11 +10,12 @@
   coord.py integrated --id ID --commit <合入后的提交> [--into <分支>] [--squash]          登记已集成，释放写界
   coord.py rework   --id ID --note-file <返工说明.md> [--platform X --model M --effort E]  新开一次尝试
   coord.py abandon | cancel --id ID --reason "<原因>"      cancel 也可用 --pack P 取消整批
+  coord.py discard --id ID --reason "<原因>"               放弃一个“异常”任务并释放它的写界（先看过 show）
   coord.py takeover --pack P --reason "<原因>"             接管别的主会话的批次（留记录）
   coord.py pause | resume [--reason …]                     暂停或恢复所有派发器和自动接力
   coord.py hold --id ID --writes a/**,b.py [--convergent …] [--title …]   登记主会话自己占用的写界
   coord.py release-hold --id ID [--owner O --force --reason …]
-  coord.py import-card --id ID --file <卡片.txt|->          执行端没法写分支时，把用户贴回的卡片登记成结果
+  coord.py import-card --id ID --card <卡片.txt|->          执行端没法写分支时，把用户贴回的卡片登记成结果
   coord.py show     --id ID [--prompt]                     看一个任务的全部记录，或手工启动用的提示词
   coord.py archive  [--pack P]     coord.py validate      coord.py whoami
 
@@ -164,12 +165,14 @@ SCHEMAS = {   # kind → {字段: (检查, 可选?)}；字段清单是固定的�
                   platform=(_one(*MODELS),), model=(_s(100, MODEL_RE, False),), effort=(_s(20),), claimed_at=(_ts,)),
     "dispatch": dict(_ATT, claim=(_int(1, 99),), dispatcher=(ID,), state=(_one("launched", "failed", "unknown"),),
                      code=(_one("", *ERROR_CODES),), message=(_s(500),), session_ref=(_s(200),), launched_at=(_s(20),), updated_at=(_ts,)),
-    "start": dict(_ATT, claim=(_int(0, 99),), started_at=(_ts,), executor=(_s(100),), model=(_s(100),), effort=(_s(40),), code_branch=(BR,)),
+    "start": dict(_ATT, claim=(_int(0, 99),), started_at=(_ts,), executor=(_s(100),), model=(_s(100),), effort=(_s(40),), code_branch=(BR,),
+                  session=(ID, OPT)),
     "result": _RES, "card": _RES,
     "verdict": dict(_ATT, decision=(_one("accept", "rework", "abandon"),), by=(ID,), at=(_ts,), candidate=(SHA, OPT),
                     gate=(_obj, OPT), review=(_s(4000), OPT), note=(_s(4000),)),
-    "integrated": dict(_ATT, by=(ID,), at=(_ts,), commit=(SHA,), into=(BR,), candidate=(SHA,)),
+    "integrated": dict(_ATT, by=(ID,), at=(_ts,), commit=(SHA,), into=(BR,), candidate=(SHA,), note=(_s(1000), OPT)),
     "cancel": {"id": (ID,), "by": (ID,), "at": (_ts,), "reason": (_s(1000, None, False),)},
+    "discard": {"id": (ID,), "by": (ID,), "at": (_ts,), "reason": (_s(1000, None, False),)},
     "hold": {"id": (ID,), "owner": (ID,), "title": (_s(300),), "writes": (_paths,), "convergent": (_paths,), "created_at": (_ts,),
              "source": (_one("manual", "lock_table"),)},
     "pause": {"paused": (_bool,), "by": (ID,), "at": (_ts,), "reason": (_s(1000),)},
@@ -231,6 +234,7 @@ FILES = (   # (路径模式, kind, 写入方, 写一次)
     (_pat(r"owners/(?P<seq>\d{4})\.json"), "owner", "hq", True),
     (_pat(r"(?P<sid>[^/]+)/task\.json"), "task", "hq", True),
     (_pat(r"(?P<sid>[^/]+)/cancel\.json"), "cancel", "hq", True),
+    (_pat(r"(?P<sid>[^/]+)/discard\.json"), "discard", "hq", True),
     (_pat(r"(?P<sid>[^/]+)/a(?P<n>\d+)/attempt\.json"), "attempt", "hq", True),
     (_pat(r"(?P<sid>[^/]+)/a(?P<n>\d+)/(?:brief|prompt)\.md"), None, "hq", True),
     (_pat(r"(?P<sid>[^/]+)/a(?P<n>\d+)/(?P<name>verdict|integrated|card)\.json"), "*", "hq", True),
@@ -313,7 +317,7 @@ class Snap:
         p = self.packs.setdefault(g["pack"], {"id": g["pack"], "pack": None, "owners": [], "archived": False, "tasks": {}, "bad": []})
         if "sid" not in g:
             return p, None, None
-        t = p["tasks"].setdefault(g["sid"], {"id": g["sid"], "task": None, "cancel": None, "attempts": {}, "bad": []})
+        t = p["tasks"].setdefault(g["sid"], {"id": g["sid"], "task": None, "cancel": None, "discard": None, "attempts": {}, "bad": []})
         if "n" not in g:
             return p, t, None
         return p, t, t["attempts"].setdefault(int(g["n"]), {"n": int(g["n"]), "claims": {}, "dispatch": {}})
@@ -356,6 +360,24 @@ class Snap:
                 (t or p)["bad"].append(msg)
             else:
                 self.problems.append(msg)
+        for p, t in self.tasks():
+            t["scope"] = self._scope(p, t)
+
+    def _scope(self, p, t):
+        """(writes, convergent) this task holds. When task.json was changed or cannot be read, what it first said counts too;
+        when nothing readable is left, everything, so that nobody publishes over an unknown scope."""
+        recs = [t["task"]] if t["task"] else []
+        if not recs or any("/task.json" in x for x in t["bad"]):
+            path = "packs/%s/%s/task.json" % (p["id"], t["id"])
+            rc, out, _ = self.co.git("log", "--first-parent", "--reverse", "--diff-filter=A", "--format=%H", self.commit, "--", path)
+            for sha in out.decode().split()[:1] if rc == 0 else []:
+                old = self.co.read_json(sha, path)
+                if old and not check_record("task", old):
+                    recs.append(old)
+        if not recs:
+            return ["**"], []
+        return fl.union(*[r["writes"] for r in recs]) if len(recs) > 1 else recs[0]["writes"], \
+            fl.union(*[r["convergent"] for r in recs]) if len(recs) > 1 else recs[0]["convergent"]
 
     @staticmethod
     def _path_mismatch(kind, rec, g):
@@ -394,7 +416,7 @@ class Snap:
             p["pack"] = rec
         elif kind == "owner":
             p["owners"].append(rec)
-        elif kind in ("task", "cancel"):
+        elif kind in ("task", "cancel", "discard"):
             t[kind] = rec
         elif kind in ("claim", "dispatch"):
             a[{"claim": "claims", "dispatch": "dispatch"}[kind]][rec["claim"]] = rec
@@ -532,10 +554,14 @@ def derive_task(p, t, now=None):
     else:
         state = "published"
     maybe = state
-    if bad:
+    gone = t["discard"] and (not ever or t["discard"]["by"] in ever) and not any("/discard.json" in x for x in t["bad"])
+    if bad and gone:                       # 归属主会话看过之后明确丢弃的异常任务
+        state = maybe = "cancelled"
+        notes.append("异常任务，已由归属主会话丢弃：" + t["discard"]["reason"])
+    elif bad:
         state = "anomaly"
     begin = (start or {}).get("started_at") or (claim or {}).get("claimed_at")
-    end = (res or {}).get("finished_at") or (a.get("integrated") or ver or t["cancel"] or {}).get("at")
+    end = (res or {}).get("finished_at") or (a.get("integrated") or ver or t["cancel"] or t["discard"] or {}).get("at")
     elapsed = None
     if begin:
         stop = parse_ts(end) if end else now
@@ -553,14 +579,14 @@ def derive_task(p, t, now=None):
         attention, why = "human", "必须在本机执行：派发器要带 --allow-local"
     elif state in ("delivered", "accepted", "rework"):
         attention, why = "hq", {"delivered": "等归属主会话审核", "accepted": "已验收，等合入", "rework": "等主会话发布下一次尝试"}[state]
-    times = [x for x in (task.get("created_at"), begin, end, (a.get("integrated") or {}).get("at"), (t["cancel"] or {}).get("at")) if x]
+    times = [x for x in (task.get("created_at"), begin, end, (a.get("integrated") or {}).get("at"), (t["cancel"] or t["discard"] or {}).get("at")) if x]
     return {
         "id": t["id"], "pack_id": p["id"], "title": task.get("title", ""), "tasks": task.get("tasks", []), "tier": task.get("tier", ""),
         "platform": att.get("platform", ""), "model": att.get("model", ""), "effort": att.get("effort", ""), "owner": owner,
         "state": state, "would_be": maybe if state != maybe else None, "attempt": a["n"], "claim": k, "code": code,
         "elapsed_min": elapsed, "est_min": task.get("est_min"), "code_branch": (res or start or {}).get("code_branch") or task.get("code_branch", ""),
         "attention": attention, "why": why, "anomalies": bad, "notes": notes, "archived": p["archived"], "local": bool(task.get("local")),
-        "holds_scope": maybe not in TERMINAL or (state == "anomaly" and maybe not in TERMINAL),
+        "holds_scope": state not in TERMINAL,
         "in_flight": maybe in IN_FLIGHT, "updated_at": max(times) if times else "", "via": a.get("via"),
         "created_at": task.get("created_at", ""), "channel": (claim or {}).get("channel"),
     }
@@ -687,20 +713,21 @@ def scope_state(ctx, snap, base=None, skip=()):
     mine = ctx.owner
     for p, t in snap.tasks():
         v = derive_task(p, t)
-        if v["holds_scope"] and t["task"] and t["id"] not in skip:
+        if v["holds_scope"] and t["id"] not in skip:
             st["locks"][t["id"]] = lock_record(p, t, v)
     for (own, hid), h in snap.holds.items():
-        if own == mine and (h["source"] == "lock_table" or hid in st["locks"]):
+        if own == mine and (hid in st["locks"] or hid in st["pending"] or (h["source"] == "lock_table" and base is not None)):
             continue
         st["locks"]["hold.%s.%s" % (own, hid)] = {"id": hid, "writes": h["writes"], "convergent": h["convergent"], "tasks": [], "owner": own}
     return st
 
 
 def lock_record(p, t, v):
-    task, pack = t["task"], p["pack"] or {}
+    task = t["task"] or {"tasks": [], "title": "", "tier": "", "created_at": now_utc()}
+    pack, (writes, conv) = p["pack"] or {}, t["scope"]
     a = t["attempts"].get(v["attempt"], {"claims": {}})
     c = a["claims"].get(v["claim"])
-    rec = {"id": t["id"], "writes": task["writes"], "convergent": task["convergent"], "tasks": task["tasks"],
+    rec = {"id": t["id"], "writes": writes, "convergent": conv, "tasks": task["tasks"],
            "branch": pack.get("target") or "main", "note": "协同分支登记", "title": task["title"], "tier": task["tier"],
            "model": v["model"], "effort": v["effort"], "pack_id": p["id"], "source": "dispatch", "owner": v["owner"]}
     for key in ("hq_exclusive_files", "convergent_files"):
@@ -735,7 +762,15 @@ def rebuild_locks(ctx, snap):
         views = {v["id"]: v for v in snap.views()}
         new_locks = {k: v for k, v in locks.items() if k not in known and not k.startswith("hold.")}
         new_pend = {k: v for k, v in pend.items() if k not in known}
+        if out["created"]:              # 锁表丢了：手工登记过的锁在 holds/ 里有一份，一并恢复
+            for (own, hid), h in snap.holds.items():
+                if own == ctx.owner and h["source"] == "lock_table":
+                    new_locks[hid] = {"id": hid, "writes": h["writes"], "convergent": h["convergent"], "tasks": [], "branch": "main",
+                                      "note": "从协同分支恢复", "title": h["title"], "locked_at": h["created_at"]}
+                    out["locked"].append(hid)
         for k, rec in want["locks"].items():
+            if k.startswith("hold.%s." % ctx.owner) and k.split(".", 2)[2] in new_locks:
+                continue
             if k in new_locks:
                 continue
             if k in known and "locked_at" not in rec:
@@ -777,7 +812,7 @@ def hold_changes(ctx, snap):
                 "hold", id=k, owner=me, title=(r.get("title") or "")[:300], writes=r.get("writes") or [], convergent=r.get("convergent") or [],
                 created_at=now_utc(), source="lock_table"))
     for (own, hid), h in snap.holds.items():
-        if own == me and h["source"] == "lock_table" and hid not in cur:
+        if st and own == me and h["source"] == "lock_table" and hid not in cur:       # 锁表丢了不等于锁释放了
             out["holds/%s/%s.json" % (own, hid)] = None
     return out
 
@@ -1378,7 +1413,7 @@ def cmd_accept(ctx):
     if not gate["ok"]:
         raise CoordError("gate", "归并门禁不通过，不能验收", 1, gate=gate)
     why, review = needs_review(t["task"], gate), a.review.strip()
-    if review.lower() in ("none", "无"):
+    if review.lower() in ("", "none", "无"):
         if why:
             raise CoordError("review_required", "要先另派独立审核（%s）" % "、".join(why), 1)
         review = "未另派独立审核（%s，%s 行）" % (t["task"]["tier"] or "无档位", gate.get("lines"))
@@ -1412,8 +1447,30 @@ def cmd_premerge(ctx):
     gate = run_gate(ctx, p, t, cand, a.allow_empty)
     if not gate["ok"]:
         raise CoordError("gate", "归并门禁不通过，不要合入", 1, gate=gate)
+    with open(ctx.hq_path("gates", a.id + ".json"), "w", encoding="utf-8") as fh:
+        json.dump(dict(gate, premerge=cand), fh, ensure_ascii=False, indent=2)
     return {"ok": True, "id": a.id, "merge": cand, "target": at["attempt"]["target"], "basis": snap.basis,
             "next": "按 merge_default 合入 %s 并推送，再 coord.py integrated --id %s --commit <合入后的提交>" % (cand[:12], a.id)}
+
+
+def merge_doubts(ctx, sid, base, cand, commit, squash):
+    """Reasons to doubt that `commit` really is the merge of the accepted candidate."""
+    co, out = ctx.co, []
+    try:
+        with open(ctx.hq_path("gates", sid + ".json"), encoding="utf-8") as fh:
+            checked = json.load(fh).get("premerge")
+    except (OSError, ValueError):
+        checked = None
+    if checked != cand:
+        out.append("没有合入前核对（coord.py premerge）这个候选的记录")
+    if squash:
+        if co.is_ancestor(commit, base):
+            raise CoordError("not_integrated", "%s 在派发基线里就有了，不是这次合入的提交" % commit[:12], 1)
+        start = co.out("merge-base", commit + "^", cand)
+        files = [x for x in co.git("diff", "--no-renames", "--name-only", "-z", start, cand)[1].decode("utf-8", "replace").split("\0") if x]
+        if files and co.git("--literal-pathspecs", "diff", "--quiet", cand, commit, "--", *files)[0] != 0:
+            out.append("%s 里这个任务改过的文件和候选 %s 不一样" % (commit[:12], cand[:12]))
+    return out
 
 
 def cmd_integrated(ctx):
@@ -1431,7 +1488,11 @@ def cmd_integrated(ctx):
             raise CoordError("not_integrated", "%s 不在远端 %s 上：先合入并推送" % (a.commit, into), 1)
         if not co.is_ancestor(cand, commit) and not a.squash:
             raise CoordError("not_integrated", "%s 里没有验收过的候选 %s；是压缩合并就加 --squash" % (commit[:12], cand[:12]), 1)
-        rec = record("integrated", id=a.id, attempt=v["attempt"], by=ctx.owner, at=now_utc(), commit=commit, into=into, candidate=cand)
+        doubt = merge_doubts(ctx, a.id, at["attempt"]["base_sha"], cand, commit, a.squash)
+        if doubt and not (a.note or "").strip():
+            raise CoordError("not_integrated", "%s。确认没问题就加 --note 写明原因" % "；".join(doubt), 1)
+        rec = record("integrated", id=a.id, attempt=v["attempt"], by=ctx.owner, at=now_utc(), commit=commit, into=into, candidate=cand,
+                     note=(a.note or "").strip()[:1000])
 
         def build(tip):
             s = Snap(co, tip, co.heads)
@@ -1489,6 +1550,28 @@ def cmd_close(ctx):
     if info["running"]:
         out["warning"] = "这些任务的云端会话可能还在跑，这里只是不再采用它们的结果，不会替你停掉：%s" % "、".join(info["running"])
     return out
+
+
+def cmd_discard(ctx):
+    """The only way out of `anomaly`: the owner looked at it and gives the task up."""
+    a, co = ctx.a, ctx.co
+
+    def build(tip):
+        s = Snap(co, tip, co.heads)
+        p, t = s.find(a.id)
+        v, ever = derive_task(p, t), owner_of(p)[1]
+        if ever and v["owner"] != ctx.owner:
+            mine(ctx, s, a.id)
+        if t["discard"]:
+            return {}
+        if v["state"] != "anomaly":
+            raise CoordError("bad_state", "%s 不是异常状态，用 cancel" % a.id, 1)
+        return {"%s/%s/%s/discard.json" % ("archive" if p["archived"] else "packs", p["id"], a.id): dump(
+            record("discard", id=a.id, by=ctx.owner, at=now_utc(), reason=a.reason))}
+    co.transact(build, "丢弃异常任务 %s\n\nHQ-Actor: hq:%s" % (a.id, ctx.owner))
+    snap = ctx.need()
+    return {"ok": True, "id": a.id, "locks": rebuild_locks(ctx, snap), "basis": snap.basis,
+            "warning": "写界已释放。云端会话如果还在跑，要到平台上停"}
 
 
 def cmd_rework(ctx):
@@ -1693,7 +1776,7 @@ def cmd_show(ctx):
     snap = ctx.need()
     p, t = snap.find(a.id)
     v = derive_task(p, t)
-    out = {"ok": True, "basis": snap.basis, "view": v, "pack": p["pack"], "task": t["task"], "cancel": t["cancel"],
+    out = {"ok": True, "basis": snap.basis, "view": v, "pack": p["pack"], "task": t["task"], "cancel": t["cancel"], "discard": t["discard"],
            "attempts": {str(n): {k: x for k, x in at.items() if k != "n"} for n, at in t["attempts"].items()}}
     if a.prompt:
         out["bootstrap"] = bootstrap(co.branch, snap.commit, p["id"], a.id, v["attempt"], 0)
@@ -1769,10 +1852,11 @@ def parser():
     cmd("wait", cmd_wait, ("--timeout", {"type": float, "default": 30}), ("--interval", {"type": float, "default": 20}), ("--all", flag))
     cmd("accept", cmd_accept, ("--id", req), ("--review", req), ("--candidate",), ("--note",), ("--allow-empty", flag))
     cmd("premerge", cmd_premerge, ("--id", req), ("--allow-empty", flag))
-    cmd("integrated", cmd_integrated, ("--id", req), ("--commit", req), ("--into",), ("--squash", flag))
+    cmd("integrated", cmd_integrated, ("--id", req), ("--commit", req), ("--into",), ("--squash", flag), ("--note",))
     cmd("rework", cmd_rework, ("--id", req), ("--note-file", req), ("--platform", {"choices": sorted(MODELS)}), ("--model",), ("--effort",))
     cmd("abandon", cmd_close, ("--id", req), ("--reason", req))
     cmd("cancel", cmd_close, ("--id",), ("--pack",), ("--reason", req))
+    cmd("discard", cmd_discard, ("--id", req), ("--reason", req))
     cmd("takeover", cmd_takeover, ("--pack", req), ("--reason", req))
     cmd("pause", cmd_pause, ("--reason",))
     cmd("resume", cmd_pause, ("--reason",))

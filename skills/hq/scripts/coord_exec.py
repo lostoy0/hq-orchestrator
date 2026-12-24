@@ -52,7 +52,7 @@ SECRET_RULES = (
 )
 # 可能是密钥，也可能只是说明文字：只提醒
 SECRET_HINTS = re.compile(
-    r"(?i)\b(?:password|passwd|secret|token|api[_-]?key|authorization)\b\s*[:=]\s*[\"']?(?!<|\$|\{|xxx|\*)[^\s\"']{8,}")
+    r"(?i)\b(?:password|passwd|secret|token|api[_-]?key|authorization)\b\s*[:=]\s*[\"']?(?:bearer\s+)?(?!<|\$|\{|xxx|\*)[^\s\"']{8,}")
 DENIED_RE = re.compile(r"(?i)denied|forbidden|\b403\b|protected|not allowed|read[- ]only|declined|not permitted|"
                        r"unauthori[sz]ed|authentication failed|unexpected disconnect|repository rule")
 
@@ -174,10 +174,13 @@ class Coord:
         """Fetch only the coordination branch; the tip, or None when it does not exist yet. Also remembers hq/* heads."""
         self.heads = self.ls_remote(self.ref, "refs/heads/hq/*")
         tip = self.heads.get(self.branch)
+        old = self.rev(self.track)
         if tip is None:
+            if old:
+                raise CoordError("history_rewritten", "协同分支 %s 以前有（%s），现在远端没有了：先查清是谁删的；确认是有意删掉的，"
+                                 "运行 git update-ref -d %s 后再试" % (self.branch, old[:12], self.track), 3)
             self._note_fetch(None)
             return None
-        old = self.rev(self.track)
         if tip != old:
             self.fetch_refs("+%s:%s" % (self.ref, self.track))
             new = self.rev(self.track)
@@ -414,6 +417,8 @@ def put_record(co, a, rec, extra=None):
         if old:
             same = {k: v for k, v in old.items() if not k.endswith("_at") and k != "minutes"} == \
                    {k: v for k, v in rec.items() if not k.endswith("_at") and k != "minutes"}
+            if rec["kind"] == "start" and a.claim == 0 and old.get("session") != rec["session"]:
+                raise CoordError("other_session", "另一个会话已经在做这个任务：停下，不要改文件、不要推送", 1)
             if rec["kind"] == "start" or same:
                 return {}
             raise CoordError("exists", "这次尝试已经交过结果，不能覆盖；要改请等 HQ 返工", 1)
@@ -466,9 +471,29 @@ def start_record(a, sid, n):
             "code_branch": a.code_branch or "hq/" + sid}
 
 
+def session_id(co, sid, n):
+    """Random id of this executor, kept in the clone's git directory, so that running `start` again is not taken for a second session."""
+    path = os.path.join(co.common_dir, "hq-dispatch", "session-%s-a%d" % (sid, n))
+    try:
+        with open(path, encoding="utf-8") as fh:
+            v = fh.read().strip()
+        if ID_RE.match(v):
+            return v
+    except OSError:
+        pass
+    v = "x%016x" % random.SystemRandom().getrandbits(64)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(v)
+    except OSError:
+        pass
+    return v
+
+
 def cmd_start(co, a):
     _p, sid, n, _d = attempt_dir(a.task)
-    return put_record(co, a, start_record(a, sid, n))
+    return put_record(co, a, dict(start_record(a, sid, n), session=session_id(co, sid, n)))
 
 
 def cmd_result(co, a):

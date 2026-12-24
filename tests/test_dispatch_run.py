@@ -226,7 +226,7 @@ class Lifecycle(RunBase):
         self.until(lambda: self.states().get("p1-s1") == ("launched", "") and self.calls(), "已启动")
         d.kill()
         d.wait()
-        self.run_d("--once")
+        self.run_d("--once", rc=1)                         # 有要人看的，退出码不是 0
         self.assertEqual((self.states(), len(self.calls())), ({"p1-s1": ("dispatch_unknown", "interrupted")}, 1))
         os.kill(self.calls()[0]["pid"], signal.SIGKILL) if self.alive(self.calls()[0]["pid"]) else None
 

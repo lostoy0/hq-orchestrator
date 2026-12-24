@@ -36,7 +36,7 @@
 - **原因/假设**：云端主会话调不了其他厂商的 CLI，每个包要手工贴两次、贴回两次。改后每批只剩发布和收取，手工贴的次数应为 0，且不因抢占或中断重复启动。
 - **验收指标**：之后 3 批用 `--publish` 的任务，手工贴提示词或卡片 0 次、同一尝试重复启动 0 次、写界冲突后合入 0 次；F 通道非审核任务一次通过率不低于改动前。
 - **验收判定**：不适用：要按批次人工核对协同分支上的记录，指标报告里没有这些字段。
-- **验证方式**：观察，到期 2027-03-31（协议和派发逻辑已由 `tests/test_dispatch_flow.py`、`tests/test_dispatch_sync.py`、`tests/test_dispatch_run.py` 覆盖）
+- **验证方式**：观察，到期 2027-03-31（协议和派发逻辑已由 `tests/test_dispatch_flow.py`、`tests/test_dispatch_sync.py`、`tests/test_dispatch_run.py`、`tests/test_dispatch_guards.py` 覆盖）
 - **状态**：待验证
 - **复盘报告**：无（人工改动）
 
