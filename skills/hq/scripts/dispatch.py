@@ -295,6 +295,7 @@ class Dispatcher:
         self.retry = {x.strip() for x in a.retry.split(",")} if a.retry else set()
         self.active, self.blocked, self.probes, self.notes = {}, {}, {}, {}
         self.round_over = False                              # 只派一轮时：这一轮派完了，不再认领
+        self.leftover = set()                                # 上次留在本机、还没停掉的任务
         self.gaps = set()                                    # 云端探测没过、已经报告过的任务
         self.held = {}                                       # 已开工、还连着本地进程的任务
         self.reconcile = True                                # journal.json has to be compared with the branch
@@ -355,6 +356,9 @@ class Dispatcher:
             if not self.wanted(v):
                 continue
             if not self.plan(v, t):
+                continue
+            if v["id"] in self.leftover:
+                self.note_once("left:" + v["id"], "先不派 %s：它上次在本机的任务还停不掉" % v["id"])
                 continue
             if p["pack"]["repo"] != self.repo:
                 self.note_once("repo:" + v["id"], "跳过 %s：任务写的仓库是 %s，本机 origin 是 %s" % (v["id"], p["pack"]["repo"], self.repo))
@@ -619,6 +623,22 @@ class Dispatcher:
                            stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, env=cli_env())
         return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
 
+    def stop_worker(self, j):
+        """Stop the worker an earlier run left behind for a claim that is over. False when it still runs."""
+        wid = j.get("worker") or j["id"]
+
+        def running():
+            rc, out, _ = self.worker("status", "--id", wid)
+            try:
+                return rc == 0 and json.loads(out).get("state") == "running"
+            except ValueError:
+                return True
+        if j["phase"] not in ("launching", "launched") or not running():
+            return True
+        say("%s 已经返工、取消或结束，停掉上次留下的本机任务 %s；改动留在 .hq/worktrees/%s" % (j["id"], wid, wid))
+        self.worker("stop", "--id", wid)
+        return not running()
+
     def exec_ns(self, job):
         return argparse.Namespace(task="%s/%s/a%d" % (job["pack_id"], job["id"], job["attempt"]), claim=job["claim"], executor="cli-worker（本机）",
                                   model=job["model"], depth=job["effort"], code_branch=None)
@@ -630,10 +650,15 @@ class Dispatcher:
         head, cand = hq.code_candidate(co, "hq/" + job["id"])
         if not co.rev(start):
             co.fetch_refs("+refs/heads/%s:refs/remotes/%s/%s" % (job["start_branch"], co.remote, job["start_branch"]))
-        if head and cand != start and co.is_ancestor(start, cand):
-            hq.fetch_target(self.ctx, job["target"])         # 登记记录下面只有目标分支自己的提交，也可以接着用
-            cand = start if co.is_ancestor(cand, "refs/remotes/%s/%s" % (co.remote, job["target"])) else cand
-        return head if head and cand == start else start
+        if not head or co.is_ancestor(head, start):
+            return start
+        if co.is_ancestor(cand, start):                      # 起点里已有它的代码，只差空的登记提交：并进来，文件不变
+            return head if cand == start else co.out("commit-tree", start + "^{tree}", "-p", start, "-p", head, env=co.identity(),
+                                                     input="chore: 并入登记记录".encode("utf-8"))
+        hq.fetch_target(self.ctx, job["target"])             # 登记记录下面只有目标分支自己的提交，也可以接着用
+        if co.is_ancestor(start, cand) and co.is_ancestor(cand, "refs/remotes/%s/%s" % (co.remote, job["target"])):
+            return head
+        raise CoordError("diverged", "远端 hq/%s 上有起点里没有的提交，做完也推不上去" % job["id"], 1)
 
     def launch_local(self, job):
         brief = self.home.path(os.path.join("logs", job["key"].replace("/", "-") + ".brief.md"))
@@ -644,8 +669,11 @@ class Dispatcher:
         try:
             start = self.local_start(job)
         except CoordError as e:
-            say("取不到 %s 的起点：%s" % (job["id"], e))
-            self.finish(job, "failed", "interrupted", "取不到代码的起点，没有启动")
+            say("%s 没有启动：%s" % (job["id"], e))
+            if e.code == "diverged":
+                self.finish(job, "failed", "local_refused", str(e))
+            else:
+                self.finish(job, "failed", "interrupted", "取不到代码的起点，没有启动")
             return None
         args = ["start", "--id", job["worker"], "--cli", LOCAL_CLI[job["platform"]], "--model", job["model"], "--brief", brief, "--base", start]
         if job["effort"]:
@@ -743,6 +771,11 @@ class Dispatcher:
             open_ = c and c["nonce"] == j["nonce"] and not (t["cancel"] or a.get("verdict") or a.get("result") or a.get("card"))
             job = dict(j, key=key)
             if not open_ or (a.get("start") and j["channel"] == "cloud"):
+                if j["channel"] == "local" and not self.stop_worker(j):
+                    self.leftover.add(j["id"])               # 日志留着，下一轮再停；停掉之前不派它的新尝试
+                    self.reconcile = True
+                    continue
+                self.leftover.discard(j["id"])
                 self.journal(key)
             elif j["channel"] == "local" and j["phase"] in ("launching", "launched"):
                 rc, _o, _e = self.worker("status", "--id", j.get("worker") or j["id"])
@@ -877,8 +910,8 @@ class Dispatcher:
             self.note_once("none", "还没有发布过任务（远端没有 %s）" % self.co.branch)
             return False
         if self.reconcile:
-            self.recover(snap)
             self.reconcile = False
+            self.recover(snap)
         views = self.views(snap)
         self.release(views)
         for job in list(self.active.values()):

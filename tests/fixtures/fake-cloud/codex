@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """假的 codex：认 `exec --cloud`（像真的一样建好会话先输出 thread.started，再一直输出到结束）和本机的 `exec`。
-mode 文件：old 没有 --effort；noeffort 云端不支持这个深度；maybe 报“可能已经建了”；maybe429 同时带服务忙；flood 开工前输出很多；norecord 只能把记录写进代码分支；其余正常。"""
+mode 文件：old 没有 --effort；noeffort 云端不支持这个深度；maybe 报“可能已经建了”；maybe429 同时带服务忙；flood 开工前输出很多；slow 本机执行很慢；其余正常。"""
 import json
 import os
 import re
@@ -27,6 +27,8 @@ def note(**kw):
 if "--cloud" not in args:                                # 本机执行：由 cli-worker.sh 从标准输入给任务说明
     text = sys.stdin.read()
     note(sid="local")
+    if mode == "slow":
+        time.sleep(60)
     m = re.search(r"入口 (src/m\d)/", text)
     with open(os.path.join(m.group(1), "local.py"), "a") as fh:
         fh.write("n = 1\n")

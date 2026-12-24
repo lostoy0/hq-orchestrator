@@ -149,7 +149,57 @@ class Where(RunBase):
         self.git("reset", "-q", "--hard", self.base)
         out = self.run_d("--once", "--allow-local", "--max-local", "1", rc=1)
         self.assertIn("推不上", out)
+        self.assertEqual(self.states(), {"p1-s1": ("failed", "local_refused"), "p1-s2": ("delivered", "")})
+        self.assertEqual(len(self.calls()), 1)               # 开工前就知道推不上去，不白跑
+
+    def test_push_refused_by_the_remote(self):
+        self.publish(self.codex(1), self.codex(2), pack="p1", where="local")
+        hook = self.write(self.origin, "hooks/update", "#!/bin/sh\n[ \"$1\" != refs/heads/hq/p1-s1 ]\n")
+        os.chmod(hook, 0o755)
+        out = self.run_d("--once", "--allow-local", rc=1)
+        self.assertEqual(out.count("推不上 hq/p1-s1"), 5)
         self.assertEqual({k: v[0] for k, v in self.states().items()}, {"p1-s1": "failed", "p1-s2": "delivered"})
+
+    def test_records_on_the_task_branch_while_the_code_is_elsewhere(self):
+        """第 1 次只在 hq/<id> 留下登记记录，第 2 次把代码交在平台自己的分支，第 3 次改到本机：起点要两边都有。"""
+        self.publish(self.codex(1), pack="p1", where="local")
+        self.run_d("--once", "--allow-local")
+        self.git("fetch", "-q", "origin", "hq/p1-s1")
+        work, rec = self.git("rev-parse", "FETCH_HEAD"), self.record_only("p1-s1x", self.base)
+        d = dispatch.Dispatcher.__new__(dispatch.Dispatcher)
+        d.ctx = coord.Ctx(coord.parser().parse_args(["status", "--repo", self.hq]))
+        d.co = d.ctx.co
+        got = d.local_start({"id": "p1-s1x", "start_from": work, "start_branch": "hq/p1-s1", "target": "main"})
+        self.git("merge-base", "--is-ancestor", rec, got)
+        self.git("merge-base", "--is-ancestor", work, got)
+        self.assertEqual(self.git("diff", work, got), "")
+
+    def test_restart_stops_the_worker_of_a_closed_attempt(self):
+        """派发器退出时任务还在本机跑；返工或取消后再启动，先停掉旧的，再派新的。"""
+        self.publish(self.codex(1), self.codex(2), pack="p1", where="local")
+        self.mode("slow")
+        p = subprocess.Popen(self.cmd("--watch", "--allow-local"), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.until(lambda: len(self.calls()) == 2, "两个本机任务开跑", 40)
+        self.until(lambda: {v[0] for v in self.states().values()} == {"started"}, "开工标记")
+        p.terminate()
+        p.wait(20)
+        old = [c["pid"] for c in self.calls()]
+        self.assertTrue(all(map(self.alive, old)))
+        self.mode("ok")
+        self.rework("p1-s1")
+        self.coord("cancel", "--id", "p1-s2", "--reason", "不做了")
+        out = self.run_d("--once", "--allow-local")
+        self.assertEqual(out.count("停掉上次留下的本机任务"), 2)
+        self.assertFalse(any(map(self.alive, old)))
+        self.assertEqual({k: v[0] for k, v in self.states().items()}, {"p1-s1": "delivered", "p1-s2": "cancelled"})
+
+    @staticmethod
+    def alive(pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
 
     def test_effort_variable_does_not_override_the_task(self):
         self.publish(self.codex(1), self.codex(2, must_local="x"), pack="p1")
