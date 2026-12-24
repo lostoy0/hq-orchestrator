@@ -1,6 +1,6 @@
 # 设计：任务包经协同分支自动派发和回收
 
-状态：已实现（未发布）。用法见 `skills/hq/references/dispatch.md`；本文只写为什么这样做。
+状态：已实现（v0.29.0）。用法见 `skills/hq/references/dispatch.md`；本文只写为什么这样做。
 
 ## 1. 目标和边界
 

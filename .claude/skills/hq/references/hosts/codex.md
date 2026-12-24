@@ -6,7 +6,7 @@
 - 2026-12-12 更新：原生子代理 `hq-t0…t4` 已用 codex-cli 0.177.3 实机核实（第 8 节）；Codex 作主宿主的放行规则见第 7 节。
 - 核实状态（2026-11-25，本环境装不了 codex，没有实机运行）：
   - **已按官方文档核对**（限定官方域名的搜索摘要）：自定义 agent 放在 `~/.codex/agents/`（个人）或 `<项目>/.codex/agents/`（项目），每个文件一个 agent，必填 `name`、`description`、`developer_instructions`，可选 `model`、`model_reasoning_effort`、`model_reasoning_summary`、`model_verbosity`；文件里的值优先，只设 model 时沿用之前解析出的 effort；`sandbox_mode`、`approval_policy`、`model_provider`、`mcp_servers` 写在 agent 文件里不覆盖父会话；缺 `developer_instructions` 的文件据报被忽略，`instructions`、`reasoning_effort` 键不生效。技能目录：个人 `~/.agents/skills/`，仓库 `.agents/skills/`。`codex exec` 不传提示词或传 `-` 时从 stdin 读到 EOF 再执行；`--json` 逐行输出 JSON 事件，`turn.completed` 带 usage（input_tokens 含 cached_input_tokens，output_tokens 含 reasoning_output_tokens，值为线程累计）。
-  - **仍待核实**：`-m`、`-c key=value`、`-s` 的确切写法；并发上限 `agents.max_concurrent_threads_per_session`（旧名 `agents.max_threads`）；`codex cloud exec` 不支持指定 model 和 effort 的 issue。
+  - **仍待核实**：`-m`、`-c key=value`、`-s` 的确切写法；并发上限 `agents.max_concurrent_threads_per_session`（旧名 `agents.max_threads`）。
 - 本文件涉及的 claude 参数（W 通道用）已用 `claude --help`（2.1.331）核实：`-p/--print`、`--model`、`--output-format stream-json`、`--effort`、`--verbose`、`--permission-mode`。
 
 ## 2. 能力表
@@ -19,7 +19,7 @@
 | stop_worker | 原生：`interrupt_agent`（返回 `previous_status`，之后 `list_agents` 显示 `interrupted`，正在跑的命令被中止；实测 `sleep 120` 约 30 秒处被停下）。W 通道：`cli-worker.sh stop --id <id>`（对 worker 的整个进程组和带本次尝试标记的残留进程 TERM，10 秒后 KILL；worktree 和分支保留，确认不要了用 `clean --id <id>` 删）| 等它自然结束，不合并其结果 |
 | worker_usage | 原生子代理：`codex exec --json` 里宿主 `turn.completed` 的 usage **只含宿主自己**，不含子代理；子代理的线程 id 在 `collab_tool_call`（`tool: spawn_agent`）事件的 `receiver_thread_ids` 里，用量读 `~/.codex/sessions/**/rollout-*-<线程id>.jsonl` 最后一条 `token_count` 事件的 `info.total_token_usage`（字段与 `turn.completed.usage` 相同，口径同下）。交互会话没有 `--json` 时，从宿主 rollout 的 `spawn_agent` 调用找线程。W 通道：`cli-worker.sh usage --id <id>`，解析 `out.jsonl` 里 `turn.completed` 的 usage；tokens = input + output + cache_write，不含 cache_read（codex 的 `input_tokens` 含 cached，脚本已扣除；output 已含 reasoning，不重复加；usage 是线程累计值，单次 exec 取最后一条）；cost_usd 一般拿不到。| 拿不到填 null，不估算 |
 | schedule_checkin | Codex 很可能没有定时唤醒能力（待核实）| 主会话在等待期间运行 `cli-worker.sh wait --timeout <巡检间隔分钟>`：有 worker 结束就处理，超时就核对进度与资源后接着等；也可定期 `list` |
-| remote_workers | `codex cloud`（待核实）。已有 issue 报告 `codex cloud exec` 不支持指定 model 和 effort，档位可能不生效 | 用 W 通道在本机跑，或主会话串行 |
+| remote_workers | `codex exec --cloud --json -m <模型> --effort <深度>`，要 codex 0.180.0 或更新，见第 9 节。通常经 `dispatch.py` 用（`../dispatch.md`） | 用 W 通道在本机跑，或主会话串行 |
 | local_machine | 不适用：Codex CLI 本来就在本地运行 | — |
 | concurrency_limit | `agents.max_concurrent_threads_per_session`（旧名 `agents.max_threads`）；不设置时实测最多同时 3 个子代理（不含宿主），第 4 个 `spawn_agent` 返回 `agent thread limit reached`，等一个结束再派。并发数取它与 `resources.sh` 算出的槽位的较小值 | 无法读取配置时按 resources.sh 槽位 |
 
@@ -78,7 +78,7 @@
 3. usage 字段已实机核实：`turn.completed.usage` 含 `input_tokens`、`cached_input_tokens`、`cache_write_input_tokens`、`output_tokens`、`reasoning_output_tokens`，`be_usage` 的口径（input − cached + output）不变；恢复会话（`exec resume`）时 usage 是累计值，cli-worker.sh 不处理 resume，用到时需自行做差。
 4. 原生子代理的监控、补充信息、中止、用量取法已实机核实，见第 2 节和第 8 节。
 5. 是否有定时唤醒能力待核实，暂按没有处理。
-6. `codex cloud` 的 model/effort 可能不生效。思考深度按模型而定：`codex debug models` 每个模型带 `supported_reasoning_levels`，`assist-config.py check` 会校验配置的深度是否被支持。
+6. 0.180.0 之前的 codex 在云端不能指定思考深度（第 9 节）。思考深度按模型而定：`codex debug models` 每个模型带 `supported_reasoning_levels`，`assist-config.py check` 会校验配置的深度是否被支持。
    **已实机核实**（codex-cli 0.177.3，2026-12-12；查了程序里的枚举、模型目录，并用 `codex exec` 逐个级别实测）：
    - `model_reasoning_effort` 一共 9 个合法值，由低到高：`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`ultra`、`persistent`。写别的值会被服务端拒绝。
    - **`none`–`max` 是服务端的推理档位**。服务端报错列出的全部合法值只有这 7 个，每个模型只接受其中一部分：gpt-6.3-astra、gpt-6.2-sol 接受 `low`–`max`，拒绝 `none` 和 `minimal`；gpt-6-luna 接受 `none`、`low`–`max`，拒绝 `minimal`。
@@ -160,3 +160,15 @@
 - **监控、补充、中止**：分别用 `list_agents`、`send_message`、`interrupt_agent`、`wait_agent`。中止后状态为 `interrupted`，正在跑的命令被停下。实测这次没有用到单独的关闭工具；`codex` 二进制里还有 `close_agent`、`resume_agent`、`followup_task` 等名字，没有实测。
 - **用量**：见第 2 节 `worker_usage`。宿主 `turn.completed` 不含子代理，要逐个读子代理的 rollout。
 
+## 9. 从本机派到 Codex 云端（`dispatch.py`，`../dispatch.md`）
+
+命令是 `codex exec --cloud --json -m <模型> --effort <深度> "<启动提示词>"`，从仓库目录运行。实测（2026-12-24，macOS，codex-cli 0.177.4 和 0.180.0）：
+
+- **思考深度要 0.180.0**：`codex exec` 从这一版起有 `--effort`。更早的版本在云端没有办法指定深度（`-c model_reasoning_effort=` 会被拒绝），派发器探测不到 `--effort` 就不派，提示运行 `codex update`。
+- 指定的模型和深度都生效：sol·low、sol·high、astra·xhigh、luna·medium 建的会话，用 `codex resume --cloud <线程 ID>` 打开看到的和指定的一致。写不支持的深度直接报错，不建会话。
+- 仓库取自当前目录的 GitHub 远程；不在仓库里启动会得到空工作区。
+- 建好会话先输出带 `thread_id` 的 `thread.started`，之后一直输出到这一轮结束。中途杀掉本地进程，云端照常跑完，所以开工后派发器就断开。
+- **云端默认只读**，连 `.git` 也写不了；写文件、联网要在会话里申请权限，由平台自动审批。派发器在启动提示词最前面写明这一点，并让它先克隆到临时目录，在克隆里做、提交、推送。
+- 经派发器真实推送：sol·high 约 1.5 分钟开工，正常交付。**luna·medium 3 次都没开工**（两次遇到只读没申请权限就结束，一次说云端环境不可用），按“启动不明”登记；云端代码任务不要用 luna。
+- 报 `request outcome may be unknown` 时会话可能已经建了，按“启动不明”处理，不自动重派。
+- 额度不足、没登录、账号不能用云端的提示文字取自源码或同类提示，没有实际遇到过。

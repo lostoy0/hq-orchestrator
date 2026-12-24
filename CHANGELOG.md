@@ -25,7 +25,7 @@
 
 ---
 
-## 未发布
+## v0.29.0（2026-12-24）
 
 ### 任务包经协同分支自动派发和回收，不用再手工贴提示词和卡片
 - **改动**（新增 `skills/hq/scripts/` 的 `coord.py`、`coord_exec.py`、`dispatch.py`、`cloud-backends/`，`skills/hq/references/dispatch.md`，`docs/design-dispatch.md`；`federated-locks.py` 的提示词模板多一种交付方式；`skills/hq/SKILL.md` 第 0 步、`references/modes/federated.md`、`references/modes/report-stop.md`、`references/playbook-template.md`、`references/hosts/antigravity.md`、`references/hosts/claude-code.md`、`references/hosts/codex.md`、`references/backlog-schema.md`、`references/federated-sessions.md` 第 5 节、两份 README）：

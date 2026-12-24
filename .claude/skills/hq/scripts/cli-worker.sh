@@ -1180,7 +1180,26 @@ do_start() {
     mkdir -p "$(dirname "$ex")"; echo ".hq/" >> "$ex"
   fi
   # --no-track：--base 是远程跟踪分支（origin/main）时不给新分支写上游。写上游要锁 .git/config，同时启动的几个 start 会互相撞锁失败
-  git -C "$ROOT" worktree add -q --no-track -b "$br" "$wt" "$BASE" || die "创建 worktree 失败"
+  # 排队建：git 建 worktree 时会读别的 worktree 的登记文件，读到另一个 start 刚建出、还没写完的就报 failed to read …/commondir。
+  # 锁随进程退出由系统释放，不会留下死锁；等 60 秒还拿不到就不等了，照常建
+  mkdir -p "$ROOT/.hq"
+  python3 -I -c 'import subprocess,sys,time
+try:
+    import fcntl
+    fh = open(sys.argv[1], "a")
+    end = time.monotonic() + 60
+    while True:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() > end:
+                break
+            time.sleep(0.05)
+except (ImportError, OSError):
+    pass
+sys.exit(subprocess.call(sys.argv[2:]))' "$ROOT/.hq/worktree-add.lock" \
+    git -C "$ROOT" worktree add -q --no-track -b "$br" "$wt" "$BASE" || die "创建 worktree 失败"
   # 分支建成就占住了这个任务号（并发的同号 start 会在上一步失败），这时再把上一次尝试的状态文件移进 attempts/<n>/
   [ -n "$prev" ] && archive_attempt "$d" "$prev"
   mkdir -p "$d"

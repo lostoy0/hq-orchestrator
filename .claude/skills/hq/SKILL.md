@@ -33,6 +33,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
    |---|---|
    | `/hq --report [final]`、`/hq --stop [--push\|--no-push\|--now]`；“出汇报”“出同步卡片”“安全停下”“收口并推送” | `references/modes/report-stop.md` |
    | `/hq --update`、“升级 hq”（`/hq update …` 不带 `--` 是普通目标） | `references/update.md` |
+   | `/hq --dispatch …`、`/hq --sync --status`、`/hq --sync --watch`、不带卡片的 `/hq --sync` | `references/dispatch.md` |
    | `/hq --lock`、`/hq --sync`、`/hq --unlock <id>`、`/hq --handoff`；粘贴的【HQ 开工报备】【HQ 同步汇报卡片】【HQ 释放锁报备】 | `references/modes/federated.md` |
    | `/hq --assist-show`；不带目标的 `/hq --assist … --save` 或 `--save-project` | `references/modes/assist.md` |
 
@@ -44,7 +45,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
    |---|---|
    | `--stay`、“常驻司令部”“常驻 HQ”；台账头部是 `mode: standing` 的恢复 | `references/modes/standing.md` |
    | `--backlog [清单] [版本或任务]`、“执行 R1” | `references/modes/backlog.md` |
-   | `--fed`、`--pack [N]`、“联邦模式”“拉一批并行任务” | `references/modes/federated.md` |
+   | `--fed`、`--pack [N]`、“联邦模式”“拉一批并行任务” | `references/modes/federated.md`（带 `--publish` 再读 `references/dispatch.md`） |
    | `--assist …`，或用户级 / PLAYBOOK 开启了 `assist` | `references/modes/assist.md` |
 
    **按变更类型追加验收**：目标属于下面几类时另读对应的一份，可以组合（如换框架又换视觉就读两份）；第 2 条直接做的小修不读。视觉改动（换肤、改版、换设计变量或公共组件）`references/recipes/visual.md`；重构（对外行为不变的结构改动）`references/recipes/refactor.md`；要编排的修 bug（含难复现的线上问题）`references/recipes/bugfix.md`；需求升级（给已有产品加一块较大的能力）`references/recipes/upgrade.md`。

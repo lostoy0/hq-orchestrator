@@ -25,6 +25,33 @@
 
 ---
 
+## v0.29.0（2026-12-24）
+
+### 任务包经协同分支自动派发和回收，不用再手工贴提示词和卡片
+- **改动**（新增 `skills/hq/scripts/` 的 `coord.py`、`coord_exec.py`、`dispatch.py`、`cloud-backends/`，`skills/hq/references/dispatch.md`，`docs/design-dispatch.md`；`federated-locks.py` 的提示词模板多一种交付方式；`skills/hq/SKILL.md` 第 0 步、`references/modes/federated.md`、`references/modes/report-stop.md`、`references/playbook-template.md`、`references/hosts/antigravity.md`、`references/hosts/claude-code.md`、`references/hosts/codex.md`、`references/backlog-schema.md`、`references/federated-sessions.md` 第 5 节、两份 README）：
+  - `/hq --pack [N] --publish` 把整批任务推到固定的协同分支 `hq/dispatch`（独立历史，只存任务和状态）。写界、公共收敛文件、归属主会话都存在上面，本地锁表成为可重建的副本，任务在跑时预留不再因 24 小时到期。
+  - `/hq --dispatch` 在用户本机认领任务并启动云端会话，不依赖大模型。接了 Antigravity（`agy --remote-agent`）、Claude（`claude --cloud`）和 Codex（`codex exec --cloud`，要 0.180.0 或更新）。首次在一个仓库使用要用户在终端里确认。
+  - 在哪跑用 `--where` 选：`auto`（默认）走云端，`local` 整批在本机跑；和任务难度无关。计划里标了 `must_local`（写明原因）的任务总在本机跑。云端用不了就停下写明原因，不自动改到本机。在本机跑要用户在本机单独允许。
+  - 模型和思考深度不能准确指定的一律拒绝：Kimi、Cursor、OpenCode、没有对应档位的模型、太旧的 Codex。
+  - 计划 JSON 和 `backlog.json` 加 `must_local` 字段；`check-plan` 报出不认识的字段，发布时直接拒绝。
+  - `/hq --sync` 不贴卡片时从协同分支收结果，验收、合入前核对、登记集成都要归属主会话；`--status` 看全部任务，`--watch` 等到有变化再收；自动接力加了每轮、累计、连续失败三道刹车。
+  - 不带 `--publish` 的 `--pack` 和三张卡片不变。
+- **原因/假设**：云端主会话调不了其他厂商的 CLI，每个包要手工贴两次、贴回两次。改后每批只剩发布和收取，手工贴的次数应为 0，且不因抢占或中断重复启动。
+- **验收指标**：之后 3 批用 `--publish` 的任务，手工贴提示词或卡片 0 次、同一尝试重复启动 0 次、写界冲突后合入 0 次；F 通道非审核任务一次通过率不低于改动前。
+- **验收判定**：不适用：要按批次人工核对协同分支上的记录，指标报告里没有这些字段。
+- **验证方式**：观察，到期 2027-03-31（协议和派发逻辑已由 `tests/test_dispatch_flow.py`、`tests/test_dispatch_sync.py`、`tests/test_dispatch_run.py`、`tests/test_dispatch_guards.py`、`tests/test_dispatch_where.py` 覆盖；2026-12-23 在公开仓库上用 Antigravity 端到端跑过 5 个小任务、Claude 云端 1 个；2026-12-24 又经派发器跑通 Codex 云端 2 个、Claude 云端 1 个、必须本地的任务 1 个）
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+### 几个本机任务同时启动时，不再偶尔有一个建不出 worktree
+- **改动**（`skills/hq/scripts/cli-worker.sh` 的 `start`）：`git worktree add` 改成排队执行，用 `.hq/worktree-add.lock` 上的文件锁；锁随进程退出由系统释放，等 60 秒还拿不到就照常建。
+- **原因/假设**：git 建 worktree 时会读其他 worktree 的登记文件，读到另一个 `start` 刚建出、还没写完的就报 `failed to read .git/worktrees/<ID>/commondir`，那个任务启动失败。2026-12-24 在 GitHub 的 macOS 自动测试里出现 1 次（12 个里 1 个）。
+- **验收指标**：同时 `start` 的几个任务，建 worktree 的步骤不重叠，全部启动成功。
+- **验收判定**：不适用：由回归测试覆盖，指标报告里没有这个字段。
+- **验证方式**：回归：`tests/test_cli_worker_lifecycle.sh` 的“4 个同时 start：建 worktree 排队，不重叠”（改前重叠 3 次，改后 0 次）。
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ## v0.28.0（2026-12-24）
 
 ### Claude Code 选档：T2 改用 opus/low，T3、T4 默认都用 opus/medium，反复解决不了才升 high

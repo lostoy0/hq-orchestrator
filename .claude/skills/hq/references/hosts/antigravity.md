@@ -67,7 +67,7 @@ nproc; free -g 2>/dev/null || true
 | stop_worker | A：`manage_subagents(Action="kill", ConversationIds=[...])`。形态 B 中 **kill 会同时删掉 branch/share 工作区和自动生成的 `subagent-*` 分支**（保留已挂出的 `hq/<id>` 和 `transcript.jsonl`），务必先 `git branch -f hq/<id> <子代理分支>` 再 kill；形态 A 中 kill 后由主会话手动 `git worktree remove`。W：`cli-worker.sh stop --id <id>`（worktree 和分支保留，确认不要了用 `clean --id <id>` 删）。F：用户粘贴 `【HQ 释放锁报备】` 或 `/hq --unlock <id>`。 | 等自然结束不合入 |
 | worker_usage | A（按形态区分）：`flags` 记 `billing:gemini`（默认未切档另记 `model:inherit`）。<br>• **形态 B（本地）**：从 `invoke_subagent` 返回的 `logAbsoluteUri`（或 `manage_subagents(Action="list")` 返回的 `transcript`）读 `transcript.jsonl`（`kill` 后仍保留），累加 `type == "PLANNER_RESPONSE"` 行的 `input_tokens + output_tokens`（`input_tokens` 已不含 `cache_read_tokens`）；`cost_usd` 填 `null`；拿不到再填 `null`。<br>• **形态 A（远程云端 devbox）**：容器内 `brain/<subagentId>/.system_generated/` 不落盘子代理 `logs/transcript.jsonl`，无法读取子代理 token，`tokens` 与 `cost_usd` 均填 `null`（不要估算）。<br>W（仅形态 B 本地）：`cli-worker.sh usage --id <id>`。剩余配额本地可用 `agy usage` 看。 | 填 null |
 | schedule_checkin | `schedule(DurationSeconds=N, Prompt="HQ 巡检：读取 .hq/LEDGER.md，检查 RUNNING 任务", TimerCondition="any")`：有消息到达提前取消；不要用 shell 的 sleep 计时。取消用 `manage_task`。 | A 有完成消息，一般不需要 |
-| remote_workers | **不用 B 通道**（Antigravity 无独立容器派生工具；`agy --remote-agent` 未适配）。需要突破单容器上限时一律走 **F 通道（联邦外部会话，`../federated-sessions.md`）**。 | 只用单容器 A（或本地 W） |
+| remote_workers | **不用 B 通道**（Antigravity 会话里没有独立容器派生工具）。从用户本机启动云端会话用 `agy --remote-agent`，由 `dispatch.py` 接入，见本文“从本机派到 Antigravity 云端”。需要突破单容器上限时一律走 **F 通道（联邦外部会话，`../federated-sessions.md`）**。 | 只用单容器 A（或本地 W） |
 | concurrency_limit | **形态 A（远程云端容器，按 `resources.sh` cgroup 读数 / `nproc` 与 `free -g` 自适应；典型 `2 vCPU / 7.8 GiB`）**：<br>• 纯代码 / 文档 / 静态检查 / 轻构建：**5–6 路**稳定并行；<br>• 含 Next.js / Playwright / PG+Redis+ClickHouse 容器的重型任务：**4–5 路**最稳；<br>• **三条保护铁律**：① Docker 集成测试必须经 `flock`（如 `flock /tmp/hq-docker-it.lock <命令>`）串行容器防 OOM；② **严禁 `docker volume prune`**（同容器共享 Docker daemon，会误删其他并行任务数据卷）；③ 单会话子 Agent 生命周期上限 **20**，必须为**独立只读安全/质量审查员**预留槽位，接近上限前执行 `/hq --handoff` 换新 HQ 接班。<br>**形态 B（本地）**：按 `resources.sh`；W 通道并发 ≤2（服务端忙报 503 时降并发并计 `throttle_events`）。 | 降并发排队，不降档 |
 
 **不用 `swarm` 工具**：它是预览功能，按工具说明只在用户输入 `/swarm` 或已有 swarm 时才能用，所有成员共享公开留言板且配额消耗大；hq 的编排用 `invoke_subagent` + 联邦 F 通道即可。用户自己开了 swarm 时，hq 不接管它。
@@ -249,3 +249,16 @@ assist:
 ### 7.5 能力缺口（作为辅助时）
 
 作为辅助执行者时它不自己处理缺口：它在沙箱里缺联网、缺权限时会在回复里写明被拒的命令，worker 应在交付格式的 BLOCKERS 里写清，由主宿主按 `../blockers.md` 和主宿主文档第 6 节处理（需要联网的任务不要交给 antigravity 的 workspace-write worker）。
+
+## 从本机派到 Antigravity 云端（`dispatch.py`，`../dispatch.md`）
+
+派发器在伪终端里运行 `agy --remote-agent --project <owner/repo> --model <模型> --effort <深度> -i "<启动提示词>"`，等协同分支上出现开工标记，默认继续连到任务交付，再对本地进程发 SIGKILL 断开（`--detach`：开工就断开）。
+
+- 准备：`agy` 已登录；在仓库目录手工运行过一次 `agy` 并信任该目录；仓库在 Antigravity 云端有对应项目。派发器不替你点信任框，也不改 `trustedWorkspaces`。
+- 用户实测（agy 1.6.3，macOS，2026-12-23）：三个会话并行成功，各在独立虚拟机，容器里已有仓库；从发起到开始执行约 2 分钟；SIGKILL 本地进程后云端跑完，Ctrl-C 会中断云端；`--remote-agent` 不能配 `-p`；日志里的会话 ID 接不回会话，接回用 `/resume` 或 `--continue`。
+- 端到端实测（agy 1.6.4，macOS，2026-12-23，5 个小任务）：neon·low、carbon·high、carbon·low、helium·medium 都把代码真实推到 `hq/<会话ID>`、把结果写进协同分支；从发起到开工约 1.5–2 分钟；运行中追加的一批等到有空位才派出；中止也能正常登记。
+- 同一次实测里，4 个在开工前后就断开本机的任务有 2 个停在“编辑文件”约 20 分钟，用 `/resume` 打开那个会话就立刻接着跑完。原因没查明（另做 2 个断开试验没有复现），所以派发器默认连到交付；这样改之后只实测过 1 个不改文件的任务。
+- 执行端登记的模型和思考深度可能是 `unknown`，以派发记录为准。
+- 云端权限预设读到的是 TURBO，命令没有逐条确认。
+- `--project` 写错时 agy 改用默认云端项目而不报错，派发器认出提示后停下，标 `project_not_found`。
+- 未登录、额度不足、服务忙、模型不可用的识别文字取自 agy 1.6.4 程序内的字符串，**未实机触发过**；正常登录过程中界面和日志也会短暂出现“没有登录”，不算失败；认不出时按超时处理，标启动不明。

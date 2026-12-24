@@ -19,7 +19,7 @@
 | stop_worker | A：`TaskStop`。B：`interrupt_session`，收尾用 `archive_session`。W：`cli-worker.sh stop --id <id>`（停掉整个进程组和带本次尝试标记的残留进程；worktree 和分支保留，确认不要了用 `clean --id <id>` 删） | 请用户手动停止 |
 | worker_usage | B：`get_session(id).usage`：`cost_usd` 直接用；tokens = input + output + cache_write，不加 cache_read。B 的 `actual_min`：从 `created_at` 到交付那一轮结束（`external_metadata.turn.ended_at`，毫秒时间戳）的分钟数，不含之后等审核、合并的时间。A：返回结果的 duration 写 `actual_min`；`subagent_tokens` 分不出缓存读取时 tokens 填 null，总数写进 `tokens_incl_cache_read`（另一口径，不与 tokens 相加）。W：`cli-worker.sh usage --id <id>`（JSON） | 拿不到填 null，不估算 |
 | schedule_checkin | B 场景：`send_later(delay_minutes=N, message="HQ 巡检：读取 .hq/LEDGER.md，检查 RUNNING 任务")`；回报到达或任务全部完成后 `delete_trigger` 取消未触发的提醒 | A 自动通知，不需要；本地 CLI 无定时能力时在每次主会话回合检查 |
-| remote_workers | 云端会话：B（`mcp__claude-code-remote__*`），默认继承主会话云环境；需要其他网络或密钥时用 `list_environments` 查 `environment_id` 再传入。本地 CLI：D（先查 `claude --help` 有无创建云端会话的参数，如 `--remote`/`--cloud`，待核实） | 只用 A 或 W |
+| remote_workers | 云端会话：B（`mcp__claude-code-remote__*`），默认继承主会话云环境；需要其他网络或密钥时用 `list_environments` 查 `environment_id` 再传入。本地 CLI：D（`claude --cloud`，见本文“从本机派到 Claude 云端”） | 只用 A 或 W |
 | local_machine | 主会话在本地：直接执行。主会话在云端：C，`list_computer_folders`（只选 `online:true`）→ `request_computer_folder(environment_id, computer_name, folder)`（用户批准）→ 之后 Bash/Read/Edit 等工具带 `_host:"<电脑名>"`；一次只能连一台电脑的一个文件夹 | 连不上就生成本地会话交接提示词（§6），任务标 BLOCKED，其余照常 |
 | concurrency_limit | B：默认远程并发 ≤4（预算项）。A、C、W：按 `resources.sh` 的本地槽位 | 串行 |
 
@@ -146,3 +146,13 @@
 - 本地 CLI：用户用 `/permissions` 加允许规则，或启动时选更宽的权限模式。
 
 **云端常见缺口速查**：能搜索但 WebFetch 被拒、`curl` 代理 403 → `network`，request_env_change（推荐）/ attach_local_machine / handoff_local_session；环境改成能联网后，`curl` 和 `fetch-page.py` 能打开但 WebFetch 仍报 `getaddrinfo ENOTFOUND`（2026-12-05 实测：环境网络为“不限制”，同一会话里 curl 打开 `en.wikipedia.org` 返回 200，WebFetch 解析不了域名）→ 网络设置改动对**已在运行的会话**里的 WebFetch 不生效：本会话和本会话派的 A 子代理改用 `python3 <hq>/scripts/fetch-page.py <URL>`；**改动之后新建的会话**（含新派的 B 子会话）WebFetch 正常（2026-12-05 实测：同一环境新建的子会话经 web-fetch 子代理打开同一页面，HTTP 200）。所以 request_env_change 批准后，要用 WebFetch 的任务派给新建的 B 子会话，或在说明里写明用 `fetch-page.py`；前端渲染的页面 `fetch-page.py` 只拿到空正文（退出码 1），按 `local` 处理；要已登录网站 → `local`，handoff_local_session（用户本地有 Chrome、已登录账号）；Playwright 云端已预装，一般不是缺口。
+
+## 从本机派到 Claude 云端（`dispatch.py`，`../dispatch.md`）
+
+命令是 `claude --cloud "<启动提示词>" --model <模型> --effort <深度>`，在伪终端里运行。实测（claude 2.1.355，macOS，2026-12-23，2 个 sonnet/low 会话，由测试脚本按同样的参数在伪终端里启动；2026-12-24 经 `dispatch.py` 派发 1 个 sonnet/medium 小任务，约 1 分钟开工，真实推送并交付，门禁通过）：
+
+- 没有终端时直接拒绝；在伪终端里约 12 秒建好会话，打印网址后 CLI 以 0 退出，云端继续跑，约 1 分钟交付。
+- 模型和思考深度都生效（云端会话里 `CLAUDE_EFFORT=low`，12-23 核对；经派发器的那次没有单独核对）。执行端登记的模型和深度可能是 `unknown`，以派发记录为准。仓库取自当前目录的 GitHub 远程。
+- 云端推得动协同分支；代码只能推到平台指定的 `claude/…` 分支，结果里写明实际分支，`/hq --sync` 能识别。
+- 官方文档说明：仓库没装 Claude GitHub App 时，CLI 可能改为上传本地仓库，包括已跟踪文件里没提交的改动。
+- 未登录、额度不足等提示文字取自官方文档，**未实机触发过**。

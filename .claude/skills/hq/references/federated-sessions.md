@@ -13,7 +13,7 @@ F 通道有两种用法，共用同一套写锁、卡片和收口流程：
 ```
 - **任意宿主、任意模式可用**，不用先开 `--fed`：锁表不存在就先运行 `federated-locks.py init --file <锁表> [--hq-exclusive <PLAYBOOK hq_exclusive_files>] [--convergent <PLAYBOOK convergent_files>] [--handoff-file <PLAYBOOK handoff_file>]`。**只有 `init` 会建表**：其他子命令遇到锁表不存在一律退出码 2，报出绝对路径和当前目录（路径写错或 shell 换了目录时，不会悄悄新建一张空表、等于没锁）。台账头部记 `federated: pack`（已是 `--fed` 的保持不变）。
 - **任务从哪来**：命令里带了目标，就照常走第 0–3 步（入口分流 → 侦察 → DAG → 选档）；第 0 步判定可直接做的小任务直接说“不值得外包”，在本会话做。没带目标，就取台账的 READY 队列、待办池和 `plan/backlog.json` 里依赖已满足的 `todo`。
-- **N（本批包数）**：默认 `min(5, 零冲突可并行的就绪任务数)`；用户给了 N 就按 N，但不超过 `max_subtasks`。**活跃锁和未过期的预留包也算在内**：已有 3 个在跑时，默认只再出 2 个；用户明确给了 N 则按 N 出新包。就绪任务不够时少出，并说明原因（依赖没满足 / 写界冲突 / 剩下的只能在本机做）。
+- **N（本批包数）**：默认 `min(5, 零冲突可并行的就绪任务数)`；用户给了 N 就按 N，但不超过 `max_subtasks`。**活跃锁和未过期的预留包也算在内**：已有 3 个在跑时，默认只再出 2 个；用户明确给了 N 则按 N 出新包。就绪任务不够时少出，并说明原因（依赖没满足 / 写界冲突）。
 - **粒度**：外部会话冷启动要先熟悉项目（实测约 7 万 token），每包工作量至少约 15–30 分钟；几个小的相关任务打成一个包。一个包 = 一个外部会话 = 一个 worktree。
 - **自然语言等价**：“拉一批并行任务”“出 3 个外部任务包”“打包几个任务给别的模型做，用 gpt-xxx”。
 
@@ -319,3 +319,22 @@ HQ 每次通过 `/hq --pack [N]`、`/hq --fed` 或收口自动接力输出外部
 | `render-report --kind sync\|release --id <S1> [--status DONE\|PARTIAL] [--tasks <csv>] [--remaining <文本>] [--repo <dir> --base <目标旧提交>] [--review <结论>] [--ci <摘要>] [--cleanup <状态>] [--risks <文本>] [--executor <x> --model <m> --effort <e> --minutes <n>] [--markdown]` | 生成标准 `【HQ 同步汇报卡片】`（`DONE`/`PARTIAL`）或 `【HQ 释放锁报备】`；有 `--repo --base` 时从 git 提取分支、提交区间、`diff --stat` 摘要和 worktree 数。**没传的字段一律写“未提供”**（JSON 输出的 `missing` 列出是哪几栏），不替执行端填 `DONE`、`VERDICT: PASS`、“已清理”；互相冲突的字段退出码 2，不生成卡片 |
 
 **计划 JSON**：批次数组，或 `{"batches": [...], "hq_exclusive_files": [...], "convergent_files": [...]}`（顶层这两个清单追加在锁表清单上，见 0.5）。每个批次：`id`（必填）、`writes`/`convergent`（至少一个，必须是字符串数组：`"writes": "Makefile"` 这种写成字符串的退出码 2）、`tasks`（数组）、`branch`（默认 `main`）、`note`；`/hq --pack` 另带可选的 `title`、`tier`（`T0`–`T4`）、`model`（具体模型名，或平台名 / 逗号列表；后者必须同时有 `tier`）、`effort`（`minimal/low/medium/high/xhigh/max/none`）、`est_min`、`pack_id`，以及 `render-prompt` 用的 `brief`（任务说明文件路径，相对计划文件）；计划对象顶层可带 `repo`、`base_sha`、`push`（`branch`/`direct`）。不带这些字段的旧计划照常可用，卡片格式不变。
+
+一个任务一个批次对象，任务说明另写成 Markdown（`brief`）给执行端看：脚本要用的都是固定字段，不从说明文字里猜。`/hq --pack` 写成这样：
+
+```json
+{
+  "repo": "owner/repo", "base_sha": "<基线提交>", "push": "branch",
+  "batches": [
+    {"id": "s1", "title": "登录限流", "tasks": ["T-101"], "tier": "T2", "kind": "code", "est_min": 40,
+     "model": "codex,antigravity", "writes": ["src/auth/**"], "convergent": [], "brief": "s1.brief.md"},
+    {"id": "s2", "title": "修模拟器截图用例", "tasks": ["T-102"], "tier": "T1", "kind": "code", "est_min": 30,
+     "model": "codex", "writes": ["ios/UITests/**"], "brief": "s2.brief.md",
+     "must_local": "要用这台电脑上的 iOS 模拟器"}
+  ]
+}
+```
+
+- **`must_local`**：只能在用户的电脑上做的任务才写，值是原因（不是 `true`），提示词、包头和状态表都会显示。出包时逐个任务判断，符合下面任一条就写：要用本机的模拟器、真机、图形界面或系统权限；要用只在本机有的文件、数据、服务或内网；要用不能放到云端的登录态或证书；依赖没推送的改动又不便先推送。**任务难、改动大、怕云端慢都不是理由**。手贴提示词时，用户也据此知道该贴到哪里。
+- **`where`**（顶层，可选）：`auto` 或 `local`，只对 `--publish` 有用，见 `dispatch.md`。命令里的 `--where` 优先。
+- 不认识的字段：`check-plan` 放进 `warnings`，`coord.py publish` 直接拒绝。写错一个字母的 `must_local` 会把只能在本机做的任务发到云端，所以不能忽略。
