@@ -41,7 +41,7 @@ python3 <scripts>/dispatch.py --watch --only antigravity
 
 - 上限默认整个仓库同时 3 个，按协同分支上所有机器的在途任务算。
 - 启动失败或不明都不自动重派。先到平台上看有没有会话在跑，再 `--retry <会话ID>`，或让 HQ 返工、取消。
-- Antigravity 的任务会一直连到交付（最多 2 小时），`--once` 也因此等到交付才退出；加 `--detach` 则开工就断开。任务开工后很久没动静（状态里写“已超过预计用时 2 倍”），多半是断开后云端停住了：在本机 `agy --remote-agent` 里用 `/resume` 打开那个会话，它会接着跑。
+- Antigravity 的任务会一直连到交付（最多 2 小时），`--once` 也因此等到交付才退出，等的时候不再认领新任务；加 `--detach` 则开工就断开。任务开工后很久没动静（状态里写“已超过预计用时 2 倍”），多半是断开后云端停住了：在本机 `agy --remote-agent` 里用 `/resume` 打开那个会话，它会接着跑。
 - 没有云端通道的平台标 `no_cloud_channel`，不会改到本机跑。只有任务标了必须本地、又带 `--allow-local`，才走 `cli-worker.sh`，并看 `resources.sh` 有没有空位。
 - 本机的授权、日志、运行记录在 `~/.hq/dispatch/`，不进仓库。
 

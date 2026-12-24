@@ -159,13 +159,13 @@ class DispatchBase(unittest.TestCase):
         self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
         return r.stdout
 
-    def work(self, repo, sid, rel, text="y = 1\n", start=None):
+    def work(self, repo, sid, rel, text="y = 1\n", start=None, push=None):
         """Commit one change on hq/<sid> and push it."""
         self.git("switch", "-q", "-c", "hq/" + sid, *([start] if start else []), cwd=repo)
         self.write(repo, rel, text)
         self.git("add", "-A", cwd=repo)
         self.git("commit", "-qm", "work " + sid, cwd=repo)
-        self.git("push", "-q", "origin", "HEAD:hq/" + sid, cwd=repo)
+        self.git("push", "-q", "origin", "HEAD:" + (push or "hq/" + sid), cwd=repo)
         return self.git("rev-parse", "HEAD", cwd=repo)
 
     def execute(self, sid, rel, claim=0, attempt=1, start=None, status=("--status", "DONE", "--done", "T-1")):

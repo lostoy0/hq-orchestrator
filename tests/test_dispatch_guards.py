@@ -1,6 +1,8 @@
 """独立审核找出的问题的回归用例：重复启动、写界丢失、停不下来、门禁绕过、输出外泄。"""
+import glob
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -172,6 +174,9 @@ class Guards(RunBase):
         os.environ.update(HQ_CLAUDE_BIN=os.path.join(FAKE_BIN, "claude"), HQ_CLAUDE_SETTINGS=settings, CLAUDECODE="1", FAKE_CLOUD_WORK="1")
         self.publish(self.batch(1, model="sonnet", effort="low"), pack="p1")
         args = ["--repo", self.hq, "--interval", "0.05", "--detach", "--once"]
+        for path in glob.glob(os.path.join(os.path.dirname(dispatch.__file__), "cloud-backends", "*.py")):
+            codes = set(re.findall(r'^ *\("([a-z_]+)", r"', open(path, encoding="utf-8").read(), re.M))
+            self.assertTrue(codes and codes <= set(coord.ERROR_CODES), (path, codes))
         self.assertIn("已开工 p1-s1", self.call(dispatch, args))
         c = self.calls()[0]
         self.assertEqual((c["argv"][0], c["argv"][2:], c["nested"]), ("--cloud", ["--model", "sonnet", "--effort", "low"], False))

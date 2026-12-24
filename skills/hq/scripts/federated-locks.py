@@ -1827,10 +1827,11 @@ def _exec_cmd(b, d, verb, rest=""):
 
 def _dispatch_start(b, d, target, base, br):
     """第 0 节里协同分支派发专用的几条：取基线、取登记工具、登记开工。"""
+    more = list(dict.fromkeys(([br] if d.get("exists") else []) + ([d["start_branch"]] if d.get("start_branch") else [])))
     return [
         "- 取到目标分支和起点：`git fetch origin +refs/heads/%s:refs/remotes/origin/%s`%s；是浅克隆（`git rev-parse --is-shallow-repository` 输出 true）"
         "就再运行 `git fetch --unshallow origin`。然后 `git cat-file -e %s^{commit}` 必须成功。" % (
-            target, target, "，再 `git fetch origin %s`" % br if d.get("exists") else "", d["start_from"]),
+            target, target, "，再 `git fetch origin %s`" % " ".join(more) if more else "", d["start_from"]),
         "- 取出登记工具（只用 Python 3 标准库，放在仓库外）：`TASK_TOOL=\"${TMPDIR:-/tmp}/task-tool-%s.py\" && git show refs/remotes/origin/%s:%s > \"$TASK_TOOL\"`。"
         "每次开新的 shell 都要重新设置 TASK_TOOL。" % (b["id"], d["coord"], d["tool"]),
         "- **改任何文件之前先登记开工**（认领号在启动你的那段话里，没有就写 0）：",

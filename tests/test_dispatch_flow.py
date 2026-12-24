@@ -1,6 +1,7 @@
 """协同分支：发布 → 执行 → 同步 → 验收 → 合入 → 归档，返工、取消、接管、占用写界。"""
 import json
 import os
+import re
 import subprocess
 import unittest
 
@@ -72,6 +73,25 @@ class Flow(DispatchBase):
         self.assertIn("closed", self.tool(repo, "p1-s1", "start", rc=1))
         cand2 = self.execute("p1-s1", "src/m1/c.py", attempt=2, start=cand)
         self.assertEqual(self.coord("sync")["review"][0]["candidate"], cand2)
+
+    def test_rework_starts_from_a_platform_branch(self):
+        """The platform could only push its own branch: the next prompt must fetch that one, also in a single-branch clone."""
+        self.publish(self.batch(1), pack="p1")
+        repo = self.executor("p1-s1")
+        self.tool(repo, "p1-s1", "start")
+        cand = self.work(repo, "p1-s1", "src/m1/b.py", push="claude/x-1")
+        self.tool(repo, "p1-s1", "result", "--status", "DONE", "--done", "T-1", "--base", self.base, "--candidate", cand, "--code-branch", "claude/x-1")
+        out = self.coord("rework", "--id", "p1-s1", "--note-file", self.write(self.hq, ".hq/in/note.md", "补测试"))
+        self.assertEqual(out["start_from"], cand)
+        att = json.loads(self.show("packs/p1/p1-s1/a2/attempt.json"))
+        self.assertEqual(att["start_branch"], "claude/x-1")
+        text = self.show("packs/p1/p1-s1/a2/prompt.md")
+        cmds = [c for c in re.findall(r"`(git [^`]*)`", text.split("取到目标分支和起点", 1)[1].split("\n", 1)[0]) if "shallow" not in c]
+        fresh = os.path.join(self.tmp, "fresh")
+        self.git("clone", "-q", "--single-branch", "--branch", "main", self.origin, fresh, cwd=self.tmp)
+        for c in cmds:
+            subprocess.run(["bash", "-c", c], cwd=fresh, check=True, capture_output=True)
+        self.assertTrue(any("cat-file" in c for c in cmds))
 
     def test_gate_blocks_out_of_scope_and_changed_candidate(self):
         self.publish(self.batch(1), self.batch(2), pack="p1")

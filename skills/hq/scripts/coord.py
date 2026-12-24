@@ -79,7 +79,7 @@ CLAIM_STALE_MIN = 30          # 认领或启动后这么久没有下文，算启
 RECENT_H = 72
 ERROR_CODES = ("no_cloud_channel", "untrusted_dir", "not_logged_in", "quota", "busy", "model_unavailable",
                "project_not_found", "cli_missing", "cli_failed", "start_timeout", "interrupted", "local_refused",
-               "no_local_slot", "worker_failed")
+               "no_local_slot", "worker_failed", "cloud_disabled")
 
 
 # ---------- schemas ----------
@@ -159,7 +159,7 @@ SCHEMAS = {   # kind → {字段: (检查, 可选?)}；字段清单是固定的�
     "task": {"pack_id": (ID,), "id": (ID,), "title": (_s(300),), "tasks": (_strs(),), "tier": (_s(2),), "work_kind": (_s(20),),
              "est_min": (_num,), "writes": (_paths,), "convergent": (_paths,), "code_branch": (BR,), "local": (_bool,), "created_at": (_ts,)},
     "attempt": dict(_ATT, pack_id=(ID,), platform=(_one(*MODELS),), model=(_s(100, MODEL_RE, False),), effort=(_s(20),),
-                    base_sha=(SHA,), start_from=(SHA,), target=(BR,), prompt_sha256=(_s(64, HEX64),), brief_sha256=(_s(64, HEX64),),
+                    base_sha=(SHA,), start_from=(SHA,), start_branch=(BR, OPT), target=(BR,), prompt_sha256=(_s(64, HEX64),), brief_sha256=(_s(64, HEX64),),
                     tool=(_s(100, TOOL_RE),), by=(ID,), reason=(_s(1000),), created_at=(_ts,)),
     "claim": dict(_ATT, pack_id=(ID,), claim=(_int(1, 99),), dispatcher=(ID,), nonce=(ID,), channel=(_one("cloud", "local"),),
                   platform=(_one(*MODELS),), model=(_s(100, MODEL_RE, False),), effort=(_s(20),), claimed_at=(_ts,)),
@@ -922,6 +922,8 @@ def attempt_files(ctx, st, b, info, brief, plat, model, effort, reason):
                  base_sha=info["base_sha"], start_from=info["start_from"], target=b["branch"],
                  prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(), brief_sha256=hashlib.sha256((brief + "\n").encode()).hexdigest(),
                  tool=tool, by=ctx.owner, reason=reason, created_at=now_utc())
+    if info.get("start_branch"):
+        att["start_branch"] = info["start_branch"]
     err = check_record("attempt", att)
     if err:
         raise CoordError("bad_model", "任务 %s：%s" % (b["id"], err), 2)
@@ -1599,9 +1601,11 @@ def cmd_rework(ctx):
         first = co.blobs([snap.tree[d + "a1/brief.md"][1]])[snap.tree[d + "a1/brief.md"][1]].decode("utf-8").strip()
         res = t["attempts"][v["attempt"]].get("result") or t["attempts"][v["attempt"]].get("card") or {}
         head, cand = code_candidate(co, "hq/" + a.id)
-        start = cand or att["base_sha"]
+        start, sbr = cand or att["base_sha"], "hq/" + a.id if cand else ""
         if res.get("code_branch") and res["code_branch"] != "hq/" + a.id and res.get("candidate"):
-            start = code_candidate(co, res["code_branch"])[1] or start
+            other = code_candidate(co, res["code_branch"])[1]        # 有的平台只能推自己的分支，上次的代码在那里
+            if other:
+                start, sbr = other, res["code_branch"]
         brief = "%s\n\n## 返工说明（第 %d 次尝试）\n\n上一次的提交已经在起点里，只改下面说的问题，不要重做。\n\n%s" % (first, n, note)
         plat = a.platform or att["platform"]
         model, effort = split_model(plat, a.model or att["model"], a.effort or ("" if a.model else att["effort"]))
@@ -1611,7 +1615,7 @@ def cmd_rework(ctx):
         task = t["task"]
         b = {"id": a.id, "title": task["title"], "tasks": task["tasks"], "writes": task["writes"], "convergent": task["convergent"],
              "branch": att["target"], "est_min": task["est_min"]}
-        info = {"repo": p["pack"]["repo"], "pack_id": p["id"], "base_sha": att["base_sha"], "start_from": start, "attempt": n, "exists": bool(head)}
+        info = {"repo": p["pack"]["repo"], "pack_id": p["id"], "base_sha": att["base_sha"], "start_from": start, "start_branch": sbr, "attempt": n, "exists": bool(head)}
         files, tool, data = attempt_files(ctx, st, b, info, brief, plat, model, effort, " ".join(note.split())[:300])
         if tool not in snap.tree:
             files[tool] = data

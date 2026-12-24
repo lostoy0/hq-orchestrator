@@ -101,6 +101,35 @@ class Cloud(RunBase):
         self.assertFalse(os.path.exists(os.path.join(self.fake, "cancelled")))
         self.assertEqual(self.states()["p2-s2"], ("started", ""))
 
+    def test_once_with_held_tasks_is_one_round_and_ends_without_network(self):
+        self.publish(self.batch(1), self.batch(2), pack="p1")
+        out = self.run_d("--once", "--hold", "--max", "1", env={"FAKE_CLOUD_WORK": "1"})
+        self.assertIn("p1-s1 已交付，断开本地进程", out)
+        self.assertEqual((len(self.calls()), self.states()["p1-s2"][0]), (1, "published"))
+        code = "import sys; sys.path.insert(0, sys.argv.pop(1)); import dispatch; dispatch.HOLD_MAX_MIN = 0.1; sys.exit(dispatch.main())"
+        cmd = self.cmd("--once", "--hold")                                     # 开工后断网：到时间照样放手退出，不会一直等
+        d = subprocess.Popen([cmd[0], "-c", code, os.path.dirname(cmd[1])] + cmd[2:], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, stdin=subprocess.DEVNULL)
+        self.addCleanup(lambda: (d.poll() is None and d.kill(), d.wait(), d.stdout.close()))
+        self.until(lambda: self.states()["p1-s2"][0] == "started", "开工")
+        os.rename(self.origin, self.origin + ".off")
+        try:
+            out = d.communicate(timeout=60)[0]
+        finally:
+            os.rename(self.origin + ".off", self.origin)
+        self.assertIn("还没交付，断开本地进程", out)
+        self.assertRaises(ProcessLookupError, os.kill, self.calls()[1]["pid"], 0)
+
+    def test_closing_the_terminal_ends_cleanly(self):
+        self.publish(self.batch(1), pack="p1")
+        d = subprocess.Popen(self.cmd("--watch", "--hold"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        self.addCleanup(lambda: (d.poll() is None and d.kill(), d.wait()))
+        self.until(lambda: self.states()["p1-s1"][0] == "started", "开工")
+        d.send_signal(signal.SIGHUP)
+        self.assertEqual(d.wait(20), 0)
+        self.assertRaises(ProcessLookupError, os.kill, self.calls()[0]["pid"], 0)
+        self.assertFalse(os.path.exists(os.path.join(self.fake, "cancelled")))
+
     def test_failures_are_told_apart_and_nothing_is_retried(self):
         for i, (mode, state, code) in enumerate((("trust", "failed", "untrusted_dir"), ("login", "failed", "not_logged_in"),
                                                  ("quota", "failed", "quota"), ("busy", "failed", "busy"), ("noproject", "failed", "project_not_found"),

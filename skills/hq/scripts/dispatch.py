@@ -57,7 +57,7 @@ NO_CHANNEL = {
 }
 LOCAL_CLI = {"claude": "claude", "codex": "codex", "antigravity": "antigravity", "kimi": "kimi", "opencode": "opencode",
              "cursor": "cursor", "deepseek": "dsh"}
-PLATFORM_WIDE = ("cli_missing", "untrusted_dir", "not_logged_in", "quota", "project_not_found", "busy")
+PLATFORM_WIDE = ("cli_missing", "untrusted_dir", "not_logged_in", "quota", "project_not_found", "busy", "cloud_disabled")
 BUSY_WAIT_S = 600
 MAX_FAILS = 3
 HOLD_MAX_MIN = 120           # 开工后最多连这么久，之后断开，云端自己跑
@@ -279,6 +279,7 @@ class Dispatcher:
         self.tasks = {x.strip() for x in a.task.split(",")} if a.task else None
         self.retry = {x.strip() for x in a.retry.split(",")} if a.retry else set()
         self.active, self.blocked, self.probes, self.notes = {}, {}, {}, {}
+        self.round_over = False                              # 只派一轮时：这一轮派完了，不再认领
         self.held = {}                                       # 已开工、还连着本地进程的任务
         self.reconcile = True                                # journal.json has to be compared with the branch
         self.launched = self.fails = self.bad = 0
@@ -414,7 +415,7 @@ class Dispatcher:
                 raise CoordError("tampered", "%s 的提示词、任务说明或登记工具和发布时的哈希对不上，不派发" % sid, 1)
             k = now["claim"] + 1
             job.update(id=sid, pack_id=p["id"], attempt=now["attempt"], claim=k, platform=att["platform"], model=att["model"], effort=att["effort"],
-                       channel=channel, title=now["title"], key="%s/a%d/%d" % (sid, now["attempt"], k), nonce=nonce, start_from=att["start_from"],
+                       channel=channel, title=now["title"], key="%s/a%d/%d" % (sid, now["attempt"], k), nonce=nonce, start_from=att["start_from"], start_branch=att.get("start_branch") or "hq/" + sid,
                        base=att["base_sha"], owns=t["task"]["writes"] + t["task"]["convergent"], tasks=t["task"]["tasks"],
                        brief=(files[s.tree[d + "brief.md"][1]] or b"").decode("utf-8"))
             out = {d + "claim-%d.json" % k: dump(hq.record(
@@ -494,17 +495,27 @@ class Dispatcher:
                 say("这次运行先不再给 %s 派任务%s" % (job["platform"], "，10 分钟后再试" if code == "busy" else ""))
         self.journal(job["key"])
 
-    def release(self, views=None):
-        """Let go of local processes whose task is no longer running; of all of them when called without views."""
+    def drop(self, key, why):
+        job = self.held.pop(key)
+        job["term"].kill()
+        self.save_log(job)
+        self.round_over = True
+        say("%s %s，断开本地进程" % (job["id"], why))
+
+    def expire(self):
+        """Needs no network: let go of processes that ended by themselves or were held long enough."""
         for key, job in list(self.held.items()):
-            v = views.get((job["id"], job["attempt"])) if views is not None else None
-            if views is not None and v and v["state"] == "started" and job["term"].alive() \
-                    and time.monotonic() - job["held"] < HOLD_MAX_MIN * 60:
-                continue
-            job["term"].kill()
-            self.save_log(job)
-            del self.held[key]
-            say("%s %s，断开本地进程" % (job["id"], hq.STATES[v["state"]] if v else "不再跟踪"))
+            if not job["term"].alive():
+                self.drop(key, "的本地进程已自己退出")
+            elif time.monotonic() - job["held"] >= HOLD_MAX_MIN * 60:
+                self.drop(key, "连了 %g 分钟还没交付" % HOLD_MAX_MIN)
+
+    def release(self, views):
+        """Let go of processes whose task is no longer running."""
+        for key, job in list(self.held.items()):
+            v = views.get((job["id"], job["attempt"]))
+            if not v or v["state"] != "started":
+                self.drop(key, hq.STATES[v["state"]] if v else "不再跟踪")
 
     @staticmethod
     def save_log(job):
@@ -571,7 +582,7 @@ class Dispatcher:
         job.update(launched_at=now_utc(), t0=time.monotonic())
         self.journal(job["key"], phase="launching", launched_at=job["launched_at"])
         if not self.co.rev(job["start_from"]):
-            self.co.fetch_refs("+refs/heads/hq/%s:refs/remotes/%s/hq/%s" % (job["id"], self.co.remote, job["id"]))
+            self.co.fetch_refs("+refs/heads/%s:refs/remotes/%s/%s" % (job["start_branch"], self.co.remote, job["start_branch"]))
         args = ["start", "--id", job["id"], "--cli", LOCAL_CLI[job["platform"]], "--model", job["model"], "--brief", brief, "--base", job["start_from"]]
         if job["effort"]:
             args += ["--effort", job["effort"]]
@@ -744,7 +755,8 @@ class Dispatcher:
         try:
             return self.loop()
         finally:
-            self.release()
+            for key in list(self.held):
+                self.drop(key, "不再跟踪")
 
     def loop(self):
         if self.home.stopped():
@@ -754,7 +766,7 @@ class Dispatcher:
             raise CoordError("running", "这台机器上已有派发器在跑这个仓库（pid %s），不再起第二个" % self.home.running(), 2)
         self.banner()
         stop = []
-        for sig in (signal.SIGINT, signal.SIGTERM):
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):      # 关掉终端窗口也要正常收尾
             signal.signal(sig, lambda *_: stop.append(1))
         last, delay, next_poll, again = None, self.interval, 0, True
         while True:
@@ -766,6 +778,7 @@ class Dispatcher:
             if time.monotonic() < next_poll:
                 time.sleep(min(0.3, self.interval))
                 continue
+            self.expire()
             try:
                 self.flush()
                 heads = self.co.ls_remote(self.co.ref, "refs/heads/hq/*")
@@ -812,9 +825,11 @@ class Dispatcher:
                 self.bad += 1
         if snap.paused():
             self.note_once("pause", "协同分支已暂停：%s" % (snap.pause["reason"] or snap.pause["by"]))
-        elif not self.home.stopped():
+        elif not self.home.stopped() and (self.a.watch or not self.round_over):
             self.notes.pop("pause", None)
             self.start_some(snap)
+            if self.held and not self.active:
+                self.round_over = True
         return self.co.basis["commit"] != snap.commit
 
     def done(self, again):
