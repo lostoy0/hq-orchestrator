@@ -430,18 +430,18 @@ assist:
 适合主宿主是 Codex、dsh 等其他工具时，把中低难度任务交给 Claude。前提：装好并登录 `claude` CLI。模型可用别名 `haiku`、`sonnet`、`opus`。在 Claude Code 里运行 hq 时它和主宿主相同，会自动跳过。
 
 ```
-/hq --assist claude --assist-models T0=haiku,T1=sonnet,T2=sonnet --assist-effort T0=low,T1=low,T2=medium --save
+/hq --assist claude --assist-models T0=haiku,T1=sonnet,T2=opus --assist-effort T0=low,T1=low,T2=low --save
 ```
 ```bash
-python3 "$S" set --scope user --use claude --profile claude --models T0=haiku,T1=sonnet,T2=sonnet --effort T0=low,T1=low,T2=medium
+python3 "$S" set --scope user --use claude --profile claude --models T0=haiku,T1=sonnet,T2=opus --effort T0=low,T1=low,T2=low
 ```
 ```yaml
 assist:
   use: [claude]
   profiles:
     claude:
-      models: {T0: haiku, T1: sonnet, T2: sonnet}
-      effort: {T0: low, T1: low, T2: medium}
+      models: {T0: haiku, T1: sonnet, T2: opus}
+      effort: {T0: low, T1: low, T2: low}
 ```
 
 #### Kimi
@@ -965,9 +965,9 @@ PLAYBOOK 的 `runs_persist`：
 
 - **要不要编排**：编排有固定开销，小任务不开子会话。
 - **并行以总用时为准**：优先缩短关键路径；小而相关的任务打包，大任务且文件不重叠才拆开。
-- **难度分档**：按 `calibration.md` 5 维打分得到抽象档位 T0–T4，再按宿主映射成具体模型（Claude Code 为 haiku/low 到 opus/high）；选档算上失败重来的成本，看不准先调研。
+- **难度分档**：按 `calibration.md` 5 维打分得到抽象档位 T0–T4，再按宿主映射成具体模型（Claude Code 为 haiku/low 到 opus/medium，T3、T4 反复解决不了才升 opus/high）；选档算上失败重来的成本，看不准先调研。
 - **思考深度跟着模型走**：同名深度在不同模型上水平不同，派发、`/hq --pack --model <模型>`、辅助执行者、审核、交接都用 `scripts/tier_effort.py` 查该模型在这一档的深度，模型弱于档位时标 ⚠。
-- **拿不准就往上选**（`calibration.md` 规则 9）：Codex、dsh、DeepSeek 后端额度更便宜，上调一整档；Claude Code 默认只把思考深度上调一级（T2 改用 opus/low），需求模糊或高风险时上调一整档；T3 已是最强模型，不因拿不准上调，只有高风险或难以自动验证时把深度加到 high（可在 PLAYBOOK 的 `cost_weight` 调整）。
+- **拿不准就往上选**（`calibration.md` 规则 9）：Codex、dsh、DeepSeek 后端额度更便宜，上调一整档；Claude Code 只上调一步（T1 用 sonnet/medium，T2 用 opus/medium）；T3 已是最强模型，不因拿不准、高风险或难以验证而加深（可在 PLAYBOOK 的 `cost_weight` 调整）。
 - **档位只看难度、与并发数无关**（规则 11）：你说“尽量多开”、任务多、资源或额度紧张、遇到限流时，只会少开或排队，不会为多开而降模型或思考深度；只有你明确说“为了多开可以用低一点的模型”才降，且数据、安全、最高档任务和所有审核默认不降。
 - **动态调档**：子会话遇到超范围衍生任务、难度超预期或反复失败时发检查点；卡住就升一档新开会话从分支接着做，不做降档交接。
 - **运行位置路由**：需要本地资源的任务一定在本地跑，能并行的长任务放到云端，小任务在进程内执行。

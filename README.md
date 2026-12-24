@@ -430,18 +430,18 @@ assist:
 Useful when the host is Codex, dsh or another tool and you want Claude to take the easier tasks. Needs: the `claude` CLI installed and logged in. The aliases `haiku`, `sonnet` and `opus` work as model names. When hq runs inside Claude Code this profile is the host itself and is skipped.
 
 ```
-/hq --assist claude --assist-models T0=haiku,T1=sonnet,T2=sonnet --assist-effort T0=low,T1=low,T2=medium --save
+/hq --assist claude --assist-models T0=haiku,T1=sonnet,T2=opus --assist-effort T0=low,T1=low,T2=low --save
 ```
 ```bash
-python3 "$S" set --scope user --use claude --profile claude --models T0=haiku,T1=sonnet,T2=sonnet --effort T0=low,T1=low,T2=medium
+python3 "$S" set --scope user --use claude --profile claude --models T0=haiku,T1=sonnet,T2=opus --effort T0=low,T1=low,T2=low
 ```
 ```yaml
 assist:
   use: [claude]
   profiles:
     claude:
-      models: {T0: haiku, T1: sonnet, T2: sonnet}
-      effort: {T0: low, T1: low, T2: medium}
+      models: {T0: haiku, T1: sonnet, T2: opus}
+      effort: {T0: low, T1: low, T2: low}
 ```
 
 #### Kimi
@@ -965,9 +965,9 @@ Coding scores of each vendor's strongest model in public benchmarks, as of 2026-
 
 - **Orchestrate or not**: orchestration has a fixed overhead, so small tasks do not get sub-sessions.
 - **Parallelism serves total wall time**: shorten the critical path first; bundle small related tasks, and split only large tasks whose files do not overlap.
-- **Difficulty tiers**: scored on 5 dimensions in `calibration.md` into abstract tiers T0–T4, then mapped per host to concrete models (on Claude Code, haiku/low through opus/high). Tier choice includes the cost of failing and redoing; when difficulty is unclear, research first.
+- **Difficulty tiers**: scored on 5 dimensions in `calibration.md` into abstract tiers T0–T4, then mapped per host to concrete models (on Claude Code, haiku/low through opus/medium; T3 and T4 move to opus/high only after repeated failures). Tier choice includes the cost of failing and redoing; when difficulty is unclear, research first.
 - **Depth follows the model**: the same depth name means different quality on different models, so dispatch, `/hq --pack --model <model>`, assist workers, reviews and handoffs all look up the depth with `scripts/tier_effort.py` and flag a model that is too weak for the tier.
-- **Round up when unsure** (`calibration.md` rule 9): Codex, dsh and DeepSeek backends have cheaper quotas and go up a full tier; Claude Code raises only the thinking depth by one level by default (T2 moves to opus/low instead), and a full tier when the task is ambiguous or high-risk. T3 already uses the strongest model and stays put; only high risk or hard-to-automate verification raises its depth to high (adjust with `cost_weight` in the PLAYBOOK).
+- **Round up when unsure** (`calibration.md` rule 9): Codex, dsh and DeepSeek backends have cheaper quotas and go up a full tier; Claude Code goes up one step (T1 to sonnet/medium, T2 to opus/medium). T3 already uses the strongest model and does not go deeper for uncertainty, high risk or hard-to-automate verification (adjust with `cost_weight` in the PLAYBOOK).
 - **Tiers depend only on difficulty, never on concurrency** (rule 11): when you ask to "run as many as possible", or there are many tasks, tight resources or quota, or rate limits, HQ runs fewer at once or queues them; it never lowers a model or thinking depth to fit more workers. It only does so when you explicitly say lower models are fine in order to run more, and even then data, security, top-tier tasks and all reviews stay put by default.
 - **Dynamic re-tiering**: sub-sessions send a checkpoint on out-of-scope derived work, unexpected difficulty or repeated failure; a stuck task is handed to a new session one tier higher that continues from its branch. No downgrade handoffs.
 - **Run-location routing**: tasks that need local resources always run locally; long tasks that can run in parallel go to the cloud; small tasks run in-process.

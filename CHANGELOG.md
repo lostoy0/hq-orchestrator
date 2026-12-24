@@ -25,6 +25,24 @@
 
 ---
 
+## 未发布
+
+### Claude Code 选档：T2 改用 opus/low，T3、T4 默认都用 opus/medium，反复解决不了才升 high
+- **改动**（`skills/hq/calibration.md` 规则 4、5、9、12 和映射表；`skills/hq/references/hosts/claude-code.md` 第 3 节；`skills/hq/SKILL.md` 第 3、7、8 步；`skills/hq/references/` 的 `review-protocol.md`、`federated-sessions.md`、`metrics-schema.md`、`model-data.md`、`stages/common.md`；`skills/hq-plan/SKILL.md`；`skills/hq/scripts/` 的 `tier_effort.py`、`federated-locks.py`、`metrics.py`；`PROMPT.md`、两份 README）：
+  - T2 由 sonnet/medium 改为 opus/low；T1 拿不准时固定用 sonnet/medium（不升到 opus），T2 上调一步用 opus/medium。用户要省钱优先时 T2 仍可用 sonnet/medium。
+  - T4 由 opus/high 改为 opus/medium，T3 不再因风险 2 或验证难度 2 加到 high（用户决定，2026-12-24）。同一问题失败 2 次、且有根因或拆小的结论，才用 opus/high 试一次，`flags` 记 `escalation:high`；仍失败就停下问用户，`xhigh` 要用户同意。升 high 不重置审核轮数，到上限照旧停下，用户批准后才继续。
+  - T3、T4 配置相同，靠流程区分：T4 先有定稿方案或根因结论再实现，产出用 opus/medium 审。
+  - T0 的查找、汇总、审阅由 haiku/low 改为 sonnet/low；haiku 只做改名、格式化、改文案、改配置值。
+  - opus 的产出（含 T2）至少用 opus/low 审。
+  - `tier_effort.py` 加 `--stuck`，计划 JSON 加可选的 `stuck`；`--risk`、`--hard-verify` 和计划里的 `risk`、`hard_verify` 仍接受，不再影响深度。`--model` 列表里 T2 的首选由 codex 改为 claude（opus/low 57 分对 gpt-6.2-sol 50 分）。
+  - 其他宿主的映射不变。已写进 PLAYBOOK“选档偏好”的旧映射优先级更高，不会自动改。
+- **原因/假设**：Artificial Analysis Coding Agent Index v2.1（2026-12-24 复核）：opus/low 57 分、13.4 分钟，sonnet/medium 50 分、15.4 分钟，按“质量、用时、token”的顺序应选前者，代价是每任务 $1.56 对 $0.66；opus 从 medium 到 high 只多 1 分、花费多 26%，而旧规则下 T3 的 75 种打分组合有 57 种会用 high；haiku/low 综合分 17，sonnet/low 46，用时相当。评测不是本插件的任务，分数线也是参照得分定的，需运行数据验证。
+- **验收指标**：T2 的非审核任务一次通过率不低于改动前，平均 actual_min 不升高；T3、T4 的非审核任务一次通过率不低于改动前、平均 cost_usd 更低；`escalation:high` 的任务过半能解决（每组至少 5 个任务）。T3、T4 的一次通过率下降就撤回对应部分。
+- **验收判定**：不适用：要按档位和模型对比改动前后，单个表达式写不出，由复盘人工判定。
+- **验证方式**：指标（脚本行为已由 `tests/test_tier_effort.py`、`tests/test_metrics_retro.py` 覆盖；新映射未在真实任务上实跑）
+- **状态**：待验证
+- **复盘报告**：无（人工改动，依据为用户 2026-12-24 的决定和对公开评测的复核）
+
 ## v0.27.1（2026-12-24）
 
 ### 逐任务收尾：任务合入或放弃的同一回合就 `finish`，子会话一回报就 `mark --claimed`

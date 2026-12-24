@@ -31,7 +31,7 @@ are the same file when the lock table sits on a case-insensitive volume (HQ_FED_
 overrides the probe). File names that git reports are compared exactly as git prints them.
 
 Plan batches may carry optional pack metadata: title, tier (T0-T4), model, effort, est_min, pack_id, kind, risk (0-2),
-hard_verify. With tier and model but no effort, the effort comes from tier_effort.py (per model family); render-prompt
+hard_verify (both accepted, no effect on effort), stuck. With tier and model but no effort, the effort comes from tier_effort.py (per model family); render-prompt
 puts a ⚠ in the pack header when the model is too weak for the tier or the given effort differs from the recommended one.
 Pending reservations (render-cards --reserve) occupy write scopes like active locks until they
 expire (default 24h) or are converted by `lock` / cancelled by `unlock`.
@@ -608,7 +608,7 @@ def resolve_platforms(batches):
                 die("批次 %s 的 model 写的是平台名或列表（%s），要同时写 tier 才能选出具体模型" % (b.get("id"), spec), 2)
             if VALID_TIER_RE.match(tier) and kind in KINDS and risk in (0, 1, 2):
                 try:
-                    p = te.pick(tier, spec, kind, risk, b.get("hard_verify") is True)
+                    p = te.pick(tier, spec, kind, b.get("stuck") is True)
                 except ValueError as e:
                     die("批次 %s 的 model 非法: %s" % (b.get("id"), e), 2)
                 b = dict(b, model=p["model"], _alternates=p["alternates"])
@@ -681,8 +681,8 @@ def normalize_batch(b, strict=True):
 
 def _tier_pick(meta):
     """tier_effort.py's pick for a batch that has both tier and model."""
-    return _load_tier_effort().recommend(meta["tier"], meta["model"], meta.get("kind", "code"), meta.get("risk", 0),
-                                         meta.get("hard_verify", False))
+    return _load_tier_effort().recommend(meta["tier"], meta["model"], meta.get("kind", "code"),
+                                         meta.get("stuck", False))
 
 
 def tier_warnings(b):
@@ -698,7 +698,7 @@ def tier_warnings(b):
 
 
 def normalize_meta(b, bid):
-    """Optional pack metadata: title, tier, model, effort, est_min, pack_id, kind, risk, hard_verify."""
+    """Optional pack metadata: title, tier, model, effort, est_min, pack_id, kind, risk, hard_verify, stuck."""
     meta = {}
     title = str(b.get("title") or "").strip()
     if title:
@@ -726,11 +726,12 @@ def normalize_meta(b, bid):
         if isinstance(risk, bool) or risk not in (0, 1, 2):
             die("批次 %s 的 risk 非法: %r（5 维打分里的风险分，0、1 或 2）" % (bid, risk), 2)
         meta["risk"] = int(risk)
-    hard = b.get("hard_verify")
-    if hard is not None:
-        if not isinstance(hard, bool):
-            die("批次 %s 的 hard_verify 必须是 true 或 false" % bid, 2)
-        meta["hard_verify"] = hard
+    for key in ("hard_verify", "stuck"):
+        v = b.get(key)
+        if v is not None:
+            if not isinstance(v, bool):
+                die("批次 %s 的 %s 必须是 true 或 false" % (bid, key), 2)
+            meta[key] = v
     if tier and model:
         meta.setdefault("effort", _tier_pick(meta)["effort"])
     est = b.get("est_min")

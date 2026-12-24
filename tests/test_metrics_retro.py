@@ -204,11 +204,13 @@ class Flags(Base):
             task("r1", "r4", flags=["billing:gemini", "rate_limited"]),
             task("r1", "r5", flags=["billing:gemini", "assist_unavailable:quota"]),
             task("r1", "r6", flags=["billing:gemini", "escalation:noop"]),
+            task("r1", "r7", flags=["escalation:high"]),
         ]
         self.data(recs)
         rep = self.run_m()
         g = {x["key"]: x for x in rep["by_flag"]}
         self.assertEqual(g["(无标记)"]["n"], 5)
+        self.assertEqual(g["escalation:high"]["n"], 1)
         self.assertEqual(g["billing:gemini"]["n"], 7)
         self.assertEqual(g["model:inherit"]["n"], 2)
 

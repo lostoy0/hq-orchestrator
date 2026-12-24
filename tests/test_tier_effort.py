@@ -21,7 +21,7 @@ class RecommendTest(unittest.TestCase):
         return [te.recommend(t, model, **kw)["effort"] for t in te.TIERS]
 
     def test_effort_depends_on_the_model(self):
-        self.assertEqual(self.efforts("opus"), ["low", "low", "low", "medium", "high"])
+        self.assertEqual(self.efforts("opus"), ["low", "low", "low", "medium", "medium"])
         self.assertEqual(self.efforts("claude-sonnet-5-6"), ["low", "low", "medium", "xhigh", "xhigh"])
         self.assertEqual(self.efforts("gpt-6.3-astra"), ["low", "medium", "medium", "high", "high"])
         self.assertEqual(self.efforts("gpt-6.2-sol"), ["medium", "medium", "xhigh", "xhigh", "xhigh"])
@@ -29,11 +29,10 @@ class RecommendTest(unittest.TestCase):
         self.assertEqual(self.efforts("gemini-helium"), ["medium", "high", "xhigh", "xhigh", "xhigh"])
         self.assertEqual(self.efforts("gemini-helium", kind="docs")[0], "low")
 
-    def test_opus_t3_goes_deeper_only_for_risk_or_hard_verification(self):
-        self.assertEqual(te.recommend("T3", "opus", risk=1)["effort"], "medium")
-        self.assertEqual(te.recommend("T3", "opus", risk=2)["effort"], "high")
-        self.assertEqual(te.recommend("T3", "opus", hard_verify=True)["effort"], "high")
-        self.assertEqual(te.recommend("T2", "opus", risk=2)["effort"], "low")
+    def test_opus_goes_to_high_only_when_stuck_on_t3_or_t4(self):
+        self.assertEqual(self.efforts("opus", stuck=True), ["low", "low", "low", "high", "high"])
+        for m in ("sonnet", "gpt-6.3-astra", "gemini-4-neon"):
+            self.assertEqual(self.efforts(m, stuck=True), self.efforts(m), m)
 
     def test_fit_flags_models_too_weak_for_the_tier(self):
         self.assertFalse(te.recommend("T0", "haiku")["fit"])
@@ -92,6 +91,15 @@ class PlatformTest(unittest.TestCase):
                                              ("gemini-4-neon", "xhigh"), ("gemini-4-neon", "xhigh")])
         self.assertEqual(self.picks("codex", kind="docs")[0], ("gpt-6-luna", "medium"))
 
+    def test_claude_mapping(self):
+        self.assertEqual(self.picks("claude"), [("sonnet", "low"), ("sonnet", "low"), ("opus", "low"),
+                                                ("opus", "medium"), ("opus", "medium")])
+        self.assertEqual(self.picks("claude", stuck=True)[3:], [("opus", "high")] * 2)
+        for kind, model in (("research", "sonnet"), ("review", "sonnet"), ("docs", "haiku"), ("config", "haiku")):
+            self.assertEqual(self.picks("claude", kind=kind)[0], (model, "low"), kind)
+        self.assertEqual(self.picks("codex", kind="research")[0], ("gpt-6-luna", "medium"))      # other hosts unchanged
+        self.assertEqual(te.pick("T2", "codex,claude")["model"], "opus")
+
     def test_list_picks_one_and_keeps_the_rest(self):
         for spec in ("codex,antigravity", " Antigravity , CODEX "):      # the order written does not matter
             got = [te.pick(t, spec) for t in te.TIERS]
@@ -126,6 +134,9 @@ class PlatformTest(unittest.TestCase):
         r = run("tier_effort.py", "--tier", "T4", "--model", "codex,antigravity")
         self.assertEqual(json.loads(r.stdout)["alternates"][0]["model"], "gpt-6.3-astra")
         self.assertEqual(run("tier_effort.py", "--tier", "T1", "--model", "cursor").returncode, 2)
+        for extra, want in ((["--stuck"], "high"), (["--risk", "2", "--hard-verify"], "medium")):   # old flags: accepted, no effect
+            r = run("tier_effort.py", "--tier", "T4", "--model", "claude", *extra)
+            self.assertEqual(json.loads(r.stdout)["effort"], want, r.stderr)
 
 
 class PackTest(unittest.TestCase):
@@ -153,10 +164,11 @@ class PackTest(unittest.TestCase):
     def test_missing_effort_is_filled_per_model(self):
         for tier, model, extra, want in (("T1", "gpt-6.3-astra", {}, "medium"), ("T2", "gpt-6.2-sol", {}, "xhigh"),
                                          ("T2", "opus", {}, "low"), ("T3", "opus", {}, "medium"),
-                                         ("T3", "opus", {"risk": 2}, "high"), ("T3", "opus", {"hard_verify": True}, "high"),
+                                         ("T3", "opus", {"risk": 2, "hard_verify": True}, "medium"),
+                                         ("T4", "opus", {}, "medium"), ("T4", "claude", {"stuck": True}, "high"),
                                          ("T0", "gemini-helium", {"kind": "docs"}, "low")):
             h = self.header(tier=tier, model=model, **extra)
-            self.assertIn("推荐 %s / %s" % (model, want), h)
+            self.assertIn("推荐 %s / %s" % ({"claude": "opus"}.get(model, model), want), h)
             self.assertNotIn("⚠", h)
 
     def test_card_uses_the_same_effort(self):
@@ -194,7 +206,7 @@ class PackTest(unittest.TestCase):
         self.assertNotIn("⚠", h)
 
     def test_bad_metadata_exits_2(self):
-        for bad in ({"kind": "x"}, {"risk": 3}, {"risk": True}, {"hard_verify": "yes"}):
+        for bad in ({"kind": "x"}, {"risk": 3}, {"risk": True}, {"hard_verify": "yes"}, {"stuck": 1}):
             r = run("federated-locks.py", "render-prompt", "--plan", self.plan(tier="T1", model="opus", **bad))
             self.assertEqual(r.returncode, 2, bad)
 

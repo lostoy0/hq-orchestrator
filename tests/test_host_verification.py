@@ -81,13 +81,16 @@ class Calibration(unittest.TestCase):
                 self.assertEqual(DATE.findall(cd), DATE.findall(d))
                 self.assertEqual(ct, t)
 
-    def test_claude_code_mapping_unchanged(self):
-        # 裁决 7: only the verification state is updated; T3/T4 are not switched to another model
+    def test_claude_code_mapping(self):
+        # 裁决 7: T3/T4 stay on opus. 2026-12-24 user decision: both start at medium, high only after repeated failures
         cal = read(os.path.join(HQ, "calibration.md"))
-        self.assertIn("| Claude Code | haiku / low | sonnet / low | sonnet / medium | opus / medium | opus / high（必要时 xhigh） |", cal)
+        row = next(l for l in cal.splitlines() if l.startswith("| Claude Code | haiku"))
+        cells = [c.split("（")[0].strip() for c in row.strip("|").split("|")]
+        self.assertEqual(cells[1:], ["haiku / low", "sonnet / low", "opus / low", "opus / medium", "opus / medium"])
         sec = section3(read(os.path.join(HOSTS, "claude-code.md")))
         self.assertIn("| T3 | opus | medium |", sec)
-        self.assertIn("| T4 | opus | high（必要时 xhigh） |", sec)
+        self.assertIn("| T4 | opus | medium |", sec)
+        self.assertIn("| T2 | opus | low |", sec)
         _, t = state_lines(sec)
         self.assertIn("比 opus 更强", t)
         self.assertIn("裁决 7", t)
