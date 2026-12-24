@@ -109,15 +109,21 @@ class Cloud(RunBase):
         self.assertEqual((len(self.calls()), self.states()["p1-s2"][0]), (1, "published"))
         code = "import sys; sys.path.insert(0, sys.argv.pop(1)); import dispatch; dispatch.HOLD_MAX_MIN = 0.1; sys.exit(dispatch.main())"
         cmd = self.cmd("--once", "--hold")                                     # 开工后断网：到时间照样放手退出，不会一直等
-        d = subprocess.Popen([cmd[0], "-c", code, os.path.dirname(cmd[1])] + cmd[2:], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             text=True, stdin=subprocess.DEVNULL)
-        self.addCleanup(lambda: (d.poll() is None and d.kill(), d.wait(), d.stdout.close()))
-        self.until(lambda: self.states()["p1-s2"][0] == "started", "开工")
+        log = os.path.join(self.tmp, "once.log")
+
+        def said():
+            with open(log, encoding="utf-8") as fh:
+                return fh.read()
+        with open(log, "w") as fh:
+            d = subprocess.Popen([cmd[0], "-c", code, os.path.dirname(cmd[1])] + cmd[2:], stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        self.addCleanup(lambda: (d.poll() is None and d.kill(), d.wait()))
+        self.until(lambda: "已开工 p1-s2" in said(), "派发器自己看到开工")      # 只看远端不够：派发器没看到就断网，它会一直等网络
         os.rename(self.origin, self.origin + ".off")
         try:
-            out = d.communicate(timeout=60)[0]
+            d.wait(60)
         finally:
             os.rename(self.origin + ".off", self.origin)
+        out = said()
         self.assertIn("还没交付，断开本地进程", out)
         self.assertRaises(ProcessLookupError, os.kill, self.calls()[1]["pid"], 0)
 
