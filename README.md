@@ -1081,7 +1081,7 @@ Docs, tests and repository housekeeping
   docs/design-stages.md                  design draft and roadmap for stage skills (in Chinese)
   docs/design-more-hosts.md              design draft and roadmap for more hosts (in Chinese)
   tests/                                 self-tests for the scripts (fake CLIs in tests/fixtures/)
-  .github/                               issue templates, PR checklist, CI (all self-tests on Linux and macOS)
+  .github/                               issue templates, PR checklist, workflow listing all self-tests (manual runs only; checks run locally)
   LICENSE, CONTRIBUTING.md, SECURITY.md  license, contribution guide, private security reports
 ```
 

@@ -22,6 +22,11 @@
   for t in tests/test_*.sh; do bash "$t" || echo "FAILED: $t"; done
   python3 -m unittest discover tests
   ```
+- GitHub 上不自动跑测试，以本机结果为准。合入 `main` 和发版前，把需要浏览器的用例也跑上（没装 Playwright 时它们会被跳过）：
+  ```bash
+  npm install --prefix /tmp/hq-pw playwright@1 && /tmp/hq-pw/node_modules/.bin/playwright install chromium
+  NODE_PATH=/tmp/hq-pw/node_modules HQ_REQUIRE_PLAYWRIGHT=1 python3 -m unittest discover tests
+  ```
 - 改了行为（技能、脚本、校准表），在 `CHANGELOG.md` 加一条，按文件顶部的格式写：改动、原因/假设、验收指标、验收判定（能用 `metrics.py --check-changelog` 判定的表达式，写不出就写“不适用”和原因）、验证方式（回归 / 指标 / 观察，观察类写到期）、状态、复盘报告。新改动状态一律先写“待验证”；回归类合入即结案，由下次复盘回写“已验证”。
 - 改了 `adapters/tiers.tsv`，用 `adapters/render.sh` 重新生成各宿主的 `hq-t0…t4` 模板，不要手改生成物。
 - 中英文 README 要同步改（`README.md` 为英文、GitHub 默认显示，`README.zh-CN.md` 为简体中文）。
@@ -53,6 +58,11 @@ If you don't agree, please don't open a PR. Open an issue first if you have ques
   ```bash
   for t in tests/test_*.sh; do bash "$t" || echo "FAILED: $t"; done
   python3 -m unittest discover tests
+  ```
+- GitHub does not run the tests automatically; local results count. Before merging to `main` and before a release, also run the browser tests (they are skipped when Playwright is missing):
+  ```bash
+  npm install --prefix /tmp/hq-pw playwright@1 && /tmp/hq-pw/node_modules/.bin/playwright install chromium
+  NODE_PATH=/tmp/hq-pw/node_modules HQ_REQUIRE_PLAYWRIGHT=1 python3 -m unittest discover tests
   ```
 - If you change behavior (skills, scripts, the calibration table), add a `CHANGELOG.md` entry in the format at the top of that file: change, reason/hypothesis, acceptance metric, machine-checkable acceptance criteria ("验收判定", an expression `metrics.py --check-changelog` can evaluate, or "不适用" with a reason), how it is verified ("验证方式": 回归 = regression tests cover every condition and passed, 指标 = waits for run data, 观察 = observation only, with a due point), status, retro report. New changes start as "待验证" (unverified); a 回归 entry is closed on merge and the next retro writes back "已验证".
 - If you change `adapters/tiers.tsv`, regenerate the `hq-t0…t4` templates with `adapters/render.sh`; don't hand-edit generated files.

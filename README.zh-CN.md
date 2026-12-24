@@ -1081,7 +1081,7 @@ PLAYBOOK 的 `runs_persist`：
   docs/design-stages.md                  阶段技能设计草案和路线图
   docs/design-more-hosts.md              支持更多宿主的设计草案与路线
   tests/                                 各脚本的自测（假 CLI 在 tests/fixtures/）
-  .github/                               issue 模板、PR 检查清单、CI（Linux 和 macOS 跑全部自测）
+  .github/                               issue 模板、PR 检查清单、全部自测的工作流（只能手动运行，平时在本机验证）
   LICENSE、CONTRIBUTING.md、SECURITY.md  许可、贡献指南、安全问题报告方式
 ```
 

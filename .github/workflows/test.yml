@@ -1,9 +1,8 @@
 name: test
 
+# 不自动运行：2026-12-24 起只在本机验证（见 CONTRIBUTING.md“提交前”）。这个文件是本机验证的清单；需要时可在 Actions 页手动运行
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
