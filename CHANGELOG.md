@@ -30,7 +30,7 @@
 ### 任务包经协同分支自动派发和回收，不用再手工贴提示词和卡片
 - **改动**（新增 `skills/hq/scripts/` 的 `coord.py`、`coord_exec.py`、`dispatch.py`、`cloud-backends/`，`skills/hq/references/dispatch.md`，`docs/design-dispatch.md`；`federated-locks.py` 的提示词模板多一种交付方式；`skills/hq/SKILL.md` 第 0 步、`references/modes/federated.md`、`references/modes/report-stop.md`、`references/playbook-template.md`、`references/hosts/antigravity.md`、`references/hosts/claude-code.md`、两份 README）：
   - `/hq --pack [N] --publish` 把整批任务推到固定的协同分支 `hq/dispatch`（独立历史，只存任务和状态）。写界、公共收敛文件、归属主会话都存在上面，本地锁表成为可重建的副本，任务在跑时预留不再因 24 小时到期。
-  - `/hq --dispatch` 在用户本机认领任务并启动云端会话，不依赖大模型。目前只接 Antigravity（`agy --remote-agent`）；其他平台标 `no_cloud_channel`，不改到本机跑。首次在一个仓库使用要用户在终端里确认。
+  - `/hq --dispatch` 在用户本机认领任务并启动云端会话，不依赖大模型。目前只启用 Antigravity（`agy --remote-agent`）；Claude 云端后端已写好、实机走通一次，因思考深度是否生效没确认先不启用；其他平台标 `no_cloud_channel`，不改到本机跑。首次在一个仓库使用要用户在终端里确认。
   - `/hq --sync` 不贴卡片时从协同分支收结果，验收、合入前核对、登记集成都要归属主会话；`--status` 看全部任务，`--watch` 等到有变化再收；自动接力加了每轮、累计、连续失败三道刹车。
   - 不带 `--publish` 的 `--pack` 和三张卡片不变。
 - **原因/假设**：云端主会话调不了其他厂商的 CLI，每个包要手工贴两次、贴回两次。改后每批只剩发布和收取，手工贴的次数应为 0，且不因抢占或中断重复启动。

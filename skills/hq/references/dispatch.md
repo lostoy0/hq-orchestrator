@@ -47,7 +47,7 @@ python3 <scripts>/dispatch.py --watch --only antigravity
 | 平台 | 云端通道 |
 |---|---|
 | Antigravity | 有，见 `hosts/antigravity.md` |
-| Claude Code | 暂不接：`claude --cloud` 没有实机验证过非交互启动 |
+| Claude Code | 后端已写好，先不启用：实机走通一次，但思考深度是否生效没确认，见 `hosts/claude-code.md` |
 | Codex、Kimi、OpenCode、Cursor、DeepSeek | 没有或没适配，标 `no_cloud_channel` |
 
 ## 4. `/hq --sync`（不带卡片）

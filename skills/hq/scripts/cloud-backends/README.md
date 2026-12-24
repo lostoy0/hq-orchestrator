@@ -8,6 +8,7 @@
 | `probe(dirs)` | 只探测、不启动任何会话。返回 `ok`、`code`、`message`、`version`、`cwd`（从哪个目录启动） |
 | `argv(job)` | 返回启动命令的**参数数组**。`job` 有 `slug`（owner/repo，取自本机 origin）、`model`、`effort`、`prompt`、`cli_log` |
 | `created(text)` | 从输出或日志里认出“会话已经建出来”，返回会话标识；认不出返回空串 |
+| `EXITS_WHEN_CREATED`（可选） | `True` 表示 CLI 建好会话后自己正常退出，退出后继续等开工标记，不算失败 |
 | `failure(text)` | 输入是去掉空白的终端输出，认出已知的失败，返回 `(代码, 说明)`；认不出返回 `None` |
 
 约定：

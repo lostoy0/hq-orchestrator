@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""假的 claude：只认 `--cloud <提示词>`，像真的一样建好会话就以 0 退出。mode 文件写 login 时报未登录。"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+D = os.environ["FAKE_AGY_DIR"]
+if sys.argv[1:] == ["--version"]:
+    print("2.1.355 (Claude Code)")
+    sys.exit(0)
+if not (os.isatty(0) and os.isatty(1)):
+    sys.exit("Error: --cloud requires an interactive terminal.")
+prompt = sys.argv[sys.argv.index("--cloud") + 1]
+sid = re.search(r"会话ID (\S+?)，", prompt).group(1)
+with open(os.path.join(D, "calls.jsonl"), "a") as fh:
+    fh.write(json.dumps({"argv": sys.argv[1:], "sid": sid, "pid": os.getpid(), "nested": "CLAUDECODE" in os.environ}, ensure_ascii=False) + "\n")
+if open(os.path.join(D, "mode")).read().strip() == "login":
+    sys.exit("Cloud sessions need a claude.ai sign-in. Run `claude auth login`")
+print("\x1b[1mCreated cloud session: x\x1b[0m\r\nView: https://claude.ai/code/session_0123456789abcdef?from=cli\r\n")
+sys.stdout.flush()
+subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cloud.py"), prompt], start_new_session=True,
+                 stdin=subprocess.DEVNULL, stdout=open(os.path.join(D, "cloud-%s.log" % sid), "ab"), stderr=subprocess.STDOUT)

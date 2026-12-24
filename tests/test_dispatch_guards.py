@@ -6,7 +6,7 @@ import sys
 import unittest
 from unittest import mock
 
-from dispatch_helper import BRANCH, SCRIPTS, coord, cx
+from dispatch_helper import BRANCH, FAKE_BIN, SCRIPTS, coord, cx
 from test_dispatch_run import RunBase, dispatch
 
 LOCKS = os.path.join(SCRIPTS, "federated-locks.py")
@@ -165,6 +165,27 @@ class Guards(RunBase):
         self.publish(self.batch(4), pack="p2")
         self.run_d("--once", "--max", "9", rc=1)
         self.assertEqual(self.states()["p2-s4"], ("started", ""))
+
+    # ---------- Claude 云端后端 ----------
+    def test_claude_cloud_exits_after_creating_the_session(self):
+        settings = self.write(self.tmp, "claude.json", json.dumps({"projects": {self.hq: {"hasTrustDialogAccepted": True}}}))
+        os.environ.update(HQ_CLAUDE_BIN=os.path.join(FAKE_BIN, "claude"), HQ_CLAUDE_SETTINGS=settings, CLAUDECODE="1", FAKE_CLOUD_WORK="1")
+        self.publish(self.batch(1, model="sonnet", effort="low"), pack="p1")
+        args = ["--repo", self.hq, "--interval", "0.05", "--once"]
+        gone = {k: v for k, v in dispatch.NO_CHANNEL.items() if k != "claude"}
+        with mock.patch.dict(dispatch.NO_CHANNEL, gone, clear=True):
+            self.assertIn("已开工 p1-s1", self.call(dispatch, args))
+            c = self.calls()[0]
+            self.assertEqual((c["argv"][0], c["argv"][2:], c["nested"]), ("--cloud", ["--model", "sonnet", "--effort", "low"], False))
+            self.until(lambda: self.states()["p1-s1"][0] == "delivered", "云端交付")
+            self.publish(self.batch(2, model="sonnet", effort="low"), pack="p2")
+            self.mode("login")
+            self.call(dispatch, args, 1)
+            self.assertEqual(self.states()["p2-s2"], ("failed", "not_logged_in"))
+            self.write(self.tmp, "claude.json", '{"projects": {}}')
+            self.publish(self.batch(3, model="sonnet", effort="low"), pack="p3")
+            self.assertIn("untrusted_dir", self.call(dispatch, args, 1))
+        self.assertEqual((len(self.calls()), self.states()["p3-s3"]), (2, ("published", "")))
 
     # ---------- 写界 ----------
     def test_anomalous_tasks_keep_their_scope_until_discarded(self):

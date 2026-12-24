@@ -48,7 +48,7 @@ import coord_exec as cx                                     # noqa: E402
 from coord_exec import CoordError, dump, now_utc, scrub     # noqa: E402
 
 NO_CHANNEL = {
-    "claude": "`claude --cloud` 还没有实机验证过非交互启动，暂不接入",
+    "claude": "`claude --cloud` 实机启动、模型、写回结果都通过，思考深度是否生效还没确认，先不接入",
     "codex": "codex-cli 0.177.4 没有云端任务子命令（--remote 是连远程 app server）",
     "kimi": "Kimi CLI 的帮助里没有云端任务入口",
     "opencode": "OpenCode 的帮助里没有云端任务入口",
@@ -88,6 +88,8 @@ class Terminal:
         master, slave = os.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 160, 0, 0))
         env = dict(os.environ, TERM=os.environ.get("TERM") if os.environ.get("TERM") not in (None, "", "dumb") else "xterm-256color")
+        if "CLAUDECODE" in env:          # 从 Claude Code 会话里运行时，不让启动的 CLI 以为自己是嵌套会话
+            env = {k: v for k, v in env.items() if not k.startswith("CLAUDE") or k == "CLAUDE_CONFIG_DIR"}
         try:
             self.proc = subprocess.Popen([sys.executable, "-I", "-c", self.BOOT] + argv, stdin=slave, stdout=slave, stderr=slave, cwd=cwd,
                                          env=env, start_new_session=True, close_fds=True)
@@ -526,7 +528,8 @@ class Dispatcher:
             return self.finish(job, "unknown" if ref and hit[0] != "project_not_found" else "failed", hit[0], hit[1], ref)
         waited = (time.monotonic() - job["t0"]) / 60.0
         limit = self.a.start_timeout if self.a.start_timeout is not None else job["be"].START_TIMEOUT_MIN
-        if not alive and waited * 60 > job.setdefault("grace", waited * 60 + 2 * self.interval):
+        done = not alive and ref and job["term"].proc.returncode == 0 and getattr(job["be"], "EXITS_WHEN_CREATED", False)
+        if not alive and not done and waited * 60 > job.setdefault("grace", waited * 60 + 2 * self.interval):
             code = job["term"].proc.returncode               # 输出只留在本机日志：协同分支可能是公开的
             say("%s 的输出结尾：%s" % (job["id"], cx.SECRET_HINTS.sub("[已隐藏]", " ".join(text.split()))[-300:]))
             return self.finish(job, "unknown" if ref or code == 0 else "failed", "cli_failed",
