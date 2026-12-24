@@ -1,0 +1,224 @@
+"""协同分支：发布 → 执行 → 同步 → 验收 → 合入 → 归档，返工、取消、接管、占用写界。"""
+import json
+import os
+import subprocess
+import unittest
+
+from dispatch_helper import BRANCH, DispatchBase, coord
+
+
+class Flow(DispatchBase):
+    def test_full_cycle_and_idempotent_sync(self):
+        before = (self.git("status", "--porcelain", "--ignored"), self.git("rev-parse", "HEAD"), self.git("branch", "--show-current"))
+        out = self.publish(self.batch(1), self.batch(2, model="gemini-helium", effort="medium"), pack="p1")
+        self.assertEqual([t["id"] for t in out["tasks"]], ["p1-s1", "p1-s2"])
+        self.assertEqual((out["locks"]["created"], sorted(out["locks"]["reserved"])), (True, ["p1-s1", "p1-s2"]))
+        # 协同分支是独立历史，不含项目代码
+        files = self.git("ls-tree", "-r", "--name-only", BRANCH, cwd=self.origin).splitlines()
+        self.assertFalse([f for f in files if f.startswith("src/")])
+        self.assertEqual(self.git("merge-base", "main", BRANCH, cwd=self.origin, ok=False), "")
+        cand = self.execute("p1-s1", "src/m1/b.py")
+        self.assertEqual(self.state("p1-s1")["state"], "delivered")
+        s = self.coord("sync")
+        self.assertEqual([(r["id"], r["candidate"], r["gate"]["ok"]) for r in s["review"]], [("p1-s1", cand, True)])
+        self.assertEqual(s["review"][0]["gate"]["files"], ["src/m1/b.py"])
+        self.coord("accept", "--id", "p1-s1", "--review", "none")
+        self.assertEqual(self.coord("accept", "--id", "p1-s1", "--review", "none")["already"], "accepted")
+        self.assertEqual(self.coord("premerge", "--id", "p1-s1")["merge"], cand)
+        merged = self.merge(cand)
+        done = self.coord("integrated", "--id", "p1-s1", "--commit", merged)
+        self.assertEqual(done["locks"]["released"], ["p1-s1"])
+        tip = self.tip()
+        for _ in range(2):          # 重复同步不再写任何东西，不重复释锁
+            s = self.coord("sync")
+            self.assertEqual((s["review"], s["merge"], s["locks"]["released"], self.tip()), ([], [], [], tip))
+        self.assertTrue(self.coord("integrated", "--id", "p1-s1", "--commit", merged)["already"])
+        self.coord("cancel", "--id", "p1-s2", "--reason", "不要了")
+        self.assertEqual(self.coord("status", "--all")["counts"], {})
+        self.assertIn("archive/p1/p1-s1/a1/result.json", self.git("ls-tree", "-r", "--name-only", BRANCH, cwd=self.origin))
+        self.assertEqual(self.state("p1-s1")["state"], "integrated")     # 归档后仍可查
+        self.assertEqual(self.coord("validate")["ok"], True)
+        after = (self.git("status", "--porcelain", "--ignored"), self.git("rev-parse", "HEAD"), self.git("branch", "--show-current"))
+        self.assertEqual(before[1:], after[1:])
+        self.assertEqual(after[0].replace("?? .hq/", "").strip(), before[0].strip())
+
+    def test_prompt_is_neutral_and_pinned(self):
+        self.publish(self.batch(1), pack="p1")
+        text = self.show("packs/p1/p1-s1/a1/prompt.md")
+        self.assertEqual([w for w in coord.fl.lint_pack_text(text)], [])
+        for need in ("hq/p1-s1", "--task p1/p1-s1/a1", "src/m1/**", "tools/exec-", "git rebase origin/main"):
+            self.assertIn(need, text)
+        self.assertNotIn("【HQ 同步汇报卡片】", text)
+        self.assertEqual(coord.fl.push_contradictions(text), [])
+        boot = coord.bootstrap(BRANCH, self.tip(), "p1", "p1-s1", 1, 2)
+        self.assertEqual(coord.fl.lint_pack_text(boot), [])
+        self.assertIn("git show %s:packs/p1/p1-s1/a1/prompt.md" % self.tip(), boot)
+        self.assertLess(len(boot), 700)
+
+    def test_rework_makes_new_attempt(self):
+        self.publish(self.batch(1), pack="p1")
+        cand = self.execute("p1-s1", "src/m1/b.py")
+        note = self.write(self.hq, ".hq/in/note.md", "少了测试，补上")
+        out = self.coord("rework", "--id", "p1-s1", "--note-file", note, "--model", "gemini-helium", "--effort", "medium")
+        self.assertEqual((out["attempt"], out["start_from"], out["model"]), (2, cand, "gemini-helium"))
+        v = self.state("p1-s1")
+        self.assertEqual((v["state"], v["attempt"], v["model"]), ("published", 2, "gemini-helium"))
+        text = self.show("packs/p1/p1-s1/a2/prompt.md")
+        self.assertIn("少了测试，补上", text)
+        self.assertIn("不要变基", text)
+        self.assertIn(cand, text)
+        self.assertTrue(self.show("packs/p1/p1-s1/a1/result.json"))
+        repo = self.executor("p1-s1")                                   # 旧会话的迟到结果写不进新尝试
+        self.assertIn("closed", self.tool(repo, "p1-s1", "start", rc=1))
+        cand2 = self.execute("p1-s1", "src/m1/c.py", attempt=2, start=cand)
+        self.assertEqual(self.coord("sync")["review"][0]["candidate"], cand2)
+
+    def test_gate_blocks_out_of_scope_and_changed_candidate(self):
+        self.publish(self.batch(1), self.batch(2), pack="p1")
+        self.execute("p1-s1", "src/m3/evil.py")
+        r = self.coord("sync")["review"][0]
+        self.assertFalse(r["gate"]["ok"])
+        self.assertIn("src/m3/evil.py", json.dumps(r["gate"]))
+        self.assertEqual(self.coord("accept", "--id", "p1-s1", "--review", "ok", rc=1)["error"], "gate")
+        repo = self.executor("x")
+        self.tool(repo, "p1-s2", "start")
+        cand = self.work(repo, "p1-s2", "src/m2/b.py")
+        self.tool(repo, "p1-s2", "result", "--status", "DONE", "--done", "T-2", "--base", self.base, "--candidate", cand)
+        self.coord("accept", "--id", "p1-s2", "--review", "PASS")
+        self.write(repo, "src/m2/c.py", "z\n")
+        self.git("add", "-A", cwd=repo)
+        self.git("commit", "-qm", "late", cwd=repo)
+        self.git("push", "-q", "origin", "HEAD:hq/p1-s2", cwd=repo)
+        self.assertEqual(self.coord("premerge", "--id", "p1-s2", rc=1).get("message", self.err).count("不要合入"), 1)
+
+    def test_review_required_for_hard_or_big(self):
+        self.publish(self.batch(1, tier="T3", model="gemini-4-carbon", effort="high"), self.batch(2), pack="p1")
+        self.execute("p1-s1", "src/m1/b.py")
+        repo = self.executor("big")
+        self.tool(repo, "p1-s2", "start")
+        cand = self.work(repo, "p1-s2", "src/m2/b.py", "x\n" * 200)
+        self.tool(repo, "p1-s2", "result", "--status", "DONE", "--base", self.base, "--candidate", cand)
+        for sid in ("p1-s1", "p1-s2"):
+            self.coord("accept", "--id", sid, "--review", "none", rc=1)
+            self.assertIn("独立审核", self.err)
+        self.coord("accept", "--id", "p1-s1", "--review", "VERDICT: FAIL 有问题", rc=1)
+        self.coord("accept", "--id", "p1-s1", "--review", "VERDICT: PASS")
+
+    def test_only_owner_may_decide_and_takeover_leaves_a_record(self):
+        self.publish(self.batch(1), pack="p1")
+        cand = self.execute("p1-s1", "src/m1/b.py")
+        hq2 = self.clone("hq2")
+        s = self.coord("sync", repo=hq2)
+        self.assertEqual(([x["id"] for x in s["others"]], s["review"]), (["p1-s1"], []))
+        for args in (("accept", "--id", "p1-s1", "--review", "ok"), ("cancel", "--id", "p1-s1", "--reason", "x"),
+                     ("abandon", "--id", "p1-s1", "--reason", "x"), ("premerge", "--id", "p1-s1"),
+                     ("integrated", "--id", "p1-s1", "--commit", cand)):
+            self.coord(*args, repo=hq2, rc=1)
+            self.assertIn("只有归属者", self.err)
+        t = self.coord("takeover", "--pack", "p1", "--reason", "原主会话没了", repo=hq2)
+        self.assertNotEqual(t["previous"], t["owner"])
+        self.assertIn("原主会话没了", self.show("packs/p1/owners/0001.json"))
+        self.coord("accept", "--id", "p1-s1", "--review", "PASS", repo=hq2)
+        self.coord("premerge", "--id", "p1-s1", rc=1)
+
+    def test_lost_lock_table_comes_back_and_never_expires(self):
+        self.publish(self.batch(1), self.batch(2), pack="p1")
+        repo = self.executor("p1-s1")
+        self.tool(repo, "p1-s1", "start")
+        path = os.path.join(self.hq, ".hq", "federated-locks.json")
+        os.unlink(path)
+        s = self.coord("sync")
+        self.assertTrue(s["locks"]["created"])
+        with open(path) as fh:
+            t = json.load(fh)
+        self.assertEqual((list(t["locks"]), list(t["pending"])), (["p1-s1"], ["p1-s2"]))
+        self.assertNotIn("expires_at", t["pending"]["p1-s2"])
+        other = self.clone("hq2")                                       # 别的克隆没有锁表，同样受保护
+        self.publish(self.batch(1), pack="q1", repo=other, rc=1)
+        self.assertIn("已发布且没结束", self.err)
+        self.publish(self.batch(9, tasks=["T-x"], writes=["src/m2/a.py"]), pack="q1", repo=other, rc=1)
+        self.assertIn("p1-s2", self.err)
+
+    def test_append_batch_while_running_with_mixed_platforms(self):
+        self.publish(self.batch(1), pack="p1")
+        self.tool(self.executor("p1-s1"), "p1-s1", "start")
+        out = self.publish(self.batch(2, model="gpt-5.5", effort="medium"), self.batch(3, model="opus", effort="medium"), pack="p2")
+        self.assertEqual(out["in_flight_before"], {"started": 1})
+        self.assertEqual([t["platform"] for t in out["tasks"]], ["codex", "claude"])
+        st = self.coord("status")
+        self.assertEqual((len(st["tasks"]), st["counts"]), (3, {"started": 1, "published": 2}))
+        self.assertEqual([t["id"] for t in self.coord("status", "--platform", "codex")["tasks"]], ["p2-s2"])
+        self.assertEqual([t["id"] for t in self.coord("status", "--pack", "p1")["tasks"]], ["p1-s1"])
+        self.assertEqual([t["id"] for t in self.coord("status", "--state", "started")["tasks"]], ["p1-s1"])
+        self.assertIn("| p1-s1 |", self.coord("status", text=True))
+
+    def test_manual_locks_and_holds_are_seen_by_others(self):
+        path = os.path.join(self.hq, ".hq", "federated-locks.json")
+        self.publish(self.batch(1), pack="p1")
+        subprocess.run(["python3", os.path.join(os.path.dirname(coord.__file__), "federated-locks.py"), "lock", "--file", path, "--id", "manual1",
+                        "--writes", "src/m4/**"], check=True, capture_output=True)
+        self.publish(self.batch(2), pack="p2")
+        self.coord("hold", "--id", "own", "--writes", "src/m5/**")
+        hq2 = self.clone("hq2")
+        for n in (4, 5):
+            self.publish(self.batch(n), pack="q%d" % n, repo=hq2, rc=1)
+            self.assertIn("写界冲突", self.err)
+        self.coord("hold", "--id", "mine", "--writes", "src/m1/a.py", repo=hq2, rc=1)
+        self.coord("release-hold", "--id", "own")
+        self.publish(self.batch(5), pack="q5", repo=hq2)
+
+    def test_wait_reports_new_events_once(self):
+        self.publish(self.batch(1), pack="p1")
+        self.assertEqual(self.coord("wait", "--timeout", "0", rc=124)["event"], "timeout")
+        repo = self.executor("p1-s1")
+        self.tool(repo, "p1-s1", "start")
+        e = self.coord("wait", "--timeout", "0")
+        self.assertEqual([(x["id"], x["state"]) for x in e["events"]], [("p1-s1", "started")])
+        self.coord("wait", "--timeout", "0", rc=124)
+        self.tool(repo, "p1-s1", "fail", "--reason", "blocked", "--note", "缺依赖")
+        e = self.coord("wait", "--timeout", "0")
+        self.assertEqual([(x["state"], x["why"]) for x in e["events"]], [("failed", "blocked：缺依赖")])
+
+    def test_auto_relay_brakes(self):
+        self.publish(self.batch(1), pack="p1")
+        os.makedirs(os.path.join(self.hq, ".hq"), exist_ok=True)
+        self.publish(*[self.batch(n) for n in (2, 3, 4, 5, 6)], self.batch(7), pack="r0", args=["--auto"], rc=1)
+        self.assertIn("一轮最多", self.err)
+        self.publish(self.batch(2), self.batch(3), self.batch(4), pack="r1", args=["--auto"])
+        self.coord("pause", "--reason", "先停")
+        self.publish(self.batch(5), pack="r2", args=["--auto"], rc=1)
+        self.assertIn("已暂停", self.err)
+        self.coord("resume")
+        for sid in ("r1-s2", "r1-s3", "r1-s4"):
+            self.tool(self.executor(sid), sid, "fail", "--reason", "blocked", "--note", "x")
+        self.publish(self.batch(5), pack="r2", args=["--auto"], rc=1)
+        self.assertIn("连续 3 个", self.err)
+        self.publish(self.batch(5), pack="r2")
+
+    def test_result_via_code_branch_and_card(self):
+        self.publish(self.batch(1), self.batch(2), pack="p1")
+        hook = os.path.join(self.origin, "hooks", "update")
+        with open(hook, "w") as fh:
+            fh.write("#!/bin/sh\n[ \"$1\" = refs/heads/%s ] && { echo 'protected branch' >&2; exit 1; }\nexit 0\n" % BRANCH)
+        os.chmod(hook, 0o755)
+        repo = self.executor("p1-s1")
+        self.assertIn("code_branch", self.tool(repo, "p1-s1", "start"))
+        self.git("fetch", "-q", "origin", "hq/p1-s1", cwd=repo)
+        self.assertEqual(self.state("p1-s1")["state"], "started")
+        cand = self.work(repo, "p1-s1", "src/m1/b.py", start="FETCH_HEAD")
+        self.tool(repo, "p1-s1", "result", "--status", "DONE", "--base", self.base, "--candidate", cand)
+        os.unlink(hook)
+        r = self.coord("sync")["review"][0]
+        self.assertEqual((r["candidate"], r["via"], r["gate"]["ok"], r["gate"]["files"]), (cand, "card", True, ["src/m1/b.py"]))
+        self.coord("accept", "--id", "p1-s1", "--review", "PASS")
+        self.assertEqual(self.state("p1-s1")["state"], "accepted")
+        # 贴卡片的退路
+        c2 = self.work(self.executor("p1-s2"), "p1-s2", "src/m2/b.py")
+        card = self.write(self.hq, ".hq/in/card.txt", "【HQ 同步汇报卡片】\n会话ID: p1-s2\n收口状态: DONE\n完成任务: T-2\n未完成任务: none\n"
+                          "目标分支与提交: main @ %s..%s（实际推送的分支：hq/p1-s2）\n执行端: x\n执行模型: m / high\n用时: 3\n" % (self.base[:9], c2[:9]))
+        self.coord("import-card", "--id", "p1-s2", "--card", card)
+        self.assertEqual([x["id"] for x in self.coord("sync")["review"]], ["p1-s2"])
+
+
+if __name__ == "__main__":
+    unittest.main()

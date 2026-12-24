@@ -1819,6 +1819,48 @@ def _format_list(items):
     return ", ".join(items) if items else "none"
 
 
+def _exec_cmd(b, d, verb, rest=""):
+    return ('python3 -I "$TASK_TOOL" %s --branch %s --task %s/%s/a%d --claim <认领号>%s '
+            '--executor "<你运行在哪个工具或平台>" --model "<你的模型名>" --depth "<思考深度，不知道就写 unknown>"') % (
+                verb, d["coord"], d["pack_id"], b["id"], d["attempt"], rest)
+
+
+def _dispatch_start(b, d, target, base, br):
+    """第 0 节里协同分支派发专用的几条：取基线、取登记工具、登记开工。"""
+    return [
+        "- 取到目标分支和起点：`git fetch origin +refs/heads/%s:refs/remotes/origin/%s`%s；是浅克隆（`git rev-parse --is-shallow-repository` 输出 true）"
+        "就再运行 `git fetch --unshallow origin`。然后 `git cat-file -e %s^{commit}` 必须成功。" % (
+            target, target, "，再 `git fetch origin %s`" % br if d.get("exists") else "", d["start_from"]),
+        "- 取出登记工具（只用 Python 3 标准库，放在仓库外）：`TASK_TOOL=\"${TMPDIR:-/tmp}/task-tool-%s.py\" && git show refs/remotes/origin/%s:%s > \"$TASK_TOOL\"`。"
+        "每次开新的 shell 都要重新设置 TASK_TOOL。" % (b["id"], d["coord"], d["tool"]),
+        "- **改任何文件之前先登记开工**（认领号在启动你的那段话里，没有就写 0）：",
+        "  `%s`" % _exec_cmd(b, d, "start"),
+        "  退出码 1：任务已取消，或另一个会话已经在做。立刻结束，不要改文件、不要推送。退出码 3：登记没写上，可以继续做，收尾时再试。",
+        "- 分支 %s 只存任务记录：不要切换过去，不要手工往里提交；登记工具会自己处理。不要把结果文件提交到代码分支。" % d["coord"],
+        "- 密钥、令牌、登录信息不得写进代码、提交说明和登记内容。",
+    ]
+
+
+def _dispatch_finish(b, d, tasks):
+    """第 6 节：用登记工具交付，写不上时它会退到代码分支，再不行才输出卡片。"""
+    L = ["## 6. 收尾登记（代码推送成功后运行，照实填写）",
+         "- 完成全部或部分任务并已推送时（上文说的“卡片”就是这条命令的各个参数；没做完用 `--status PARTIAL` 和 `--remaining \"<任务ID：中断点>\"`）：",
+         "```bash",
+         _exec_cmd(b, d, "result", ' --status DONE --done "<从 %s 里选已完成的>" --base <OLD> --candidate <NEW> '
+                                   '--review "<独立只读审查结论，或“未独立审查”>" --ci "<运行的命令与结果摘要>" --cleanup "<worktree 是否已清理>" '
+                                   '--risks "<写界外发现的问题、做的假设；没有写 none>"' % tasks),
+         "```",
+         "- `<OLD>`、`<NEW>` 是写界终检里记下的两个提交。实际推送的分支不是 hq/%s 时，加 `--code-branch <实际分支>`。要附更长的说明就写成仓库外的文件，加 `--note-file <文件>`。" % b["id"],
+         "- 没有可交付的提交就中止时：",
+         "```bash",
+         _exec_cmd(b, d, "fail", ' --reason blocked --note "<一句话：卡在哪、缺什么（命令原文和报错）>"'),
+         "```",
+         "- 原因可选 blocked、aborted、timeout、paused。",
+         "- 退出码 2：按提示改好再运行。退出码 3：网络或权限问题，隔一分钟再试，最多三次；仍不行，把命令打印的卡片作为最后一条消息原样输出。",
+         "- 登记成功后，最后一条消息只写一句话说明结果。登记之后不要再往代码分支推送新提交。"]
+    return L
+
+
 def _build_prompt(b, ctx):
     sid = b["id"]
     br = "hq/%s" % sid
@@ -1828,6 +1870,8 @@ def _build_prompt(b, ctx):
     push = ctx["push"]
     title = b.get("title") or (", ".join(b["tasks"]) or sid)
     tasks = ", ".join(b["tasks"]) or sid
+    d = ctx.get("dispatch")          # 经协同分支派发（coord.py publish）：开工和收尾改用命令登记，不贴卡片
+    start = d["start_from"] if d else base
     L = []
     L.append("# 外部任务 %s：%s" % (sid, title))
     L.append("")
@@ -1835,10 +1879,16 @@ def _build_prompt(b, ctx):
              "你可能运行在任何工具里：只用你环境里实际可用的能力，不要假设有某个特定工具；"
              "下文的命令都是普通 shell 和 git 命令。")
     L.append("")
-    L.append("## 0. 开工前确认环境（任一项做不到：不要改任何文件，直接按第 6 节输出【HQ 释放锁报备】，原因写 blocked）")
+    if d:
+        L.append("## 0. 开工前确认环境（任一项做不到：不要改任何文件，直接按第 6 节报告中止，原因写 blocked）")
+    else:
+        L.append("## 0. 开工前确认环境（任一项做不到：不要改任何文件，直接按第 6 节输出【HQ 释放锁报备】，原因写 blocked）")
     L.append("- 你能读写仓库 %s 的文件，并能运行 shell 和 git 命令。只能聊天、不能执行命令的环境做不了本任务。" % ctx["repo"])
-    L.append("- 基线提交存在：`git cat-file -e %s^{commit}`（失败先运行 `git fetch origin` 再试）。" % base)
-    L.append("- 记下开工时间：`date -u +%Y-%m-%dT%H:%M:%SZ`。收尾时再运行一次，两者相差的分钟数填进卡片的“用时”。")
+    if d:
+        L += _dispatch_start(b, d, target, base, br)
+    else:
+        L.append("- 基线提交存在：`git cat-file -e %s^{commit}`（失败先运行 `git fetch origin` 再试）。" % base)
+        L.append("- 记下开工时间：`date -u +%Y-%m-%dT%H:%M:%SZ`。收尾时再运行一次，两者相差的分钟数填进卡片的“用时”。")
     L.append("")
     L.append("## 1. 任务说明")
     L.append("")
@@ -1851,9 +1901,12 @@ def _build_prompt(b, ctx):
     L.append("- 写界外的问题不要顺手改，记进卡片的“衍生/遗留风险”。")
     L.append("")
     L.append("## 3. 工作区（按你的环境选一种）")
-    L.append("- A. 本地仓库，可能有别人在同一个仓库里工作（默认）：`git worktree add %s -b %s %s`，之后只在这个目录里工作。" % (wt, br, base))
-    L.append("- B. 当前就是只给本任务用的全新副本（例如云端容器、刚 clone 的仓库）：不建 worktree，运行 `git switch -c %s %s`。" % (br, base))
-    L.append("- 目录或分支 %s 已存在：停下报告，不覆盖、不删除别人的东西。" % br)
+    L.append("- A. 本地仓库，可能有别人在同一个仓库里工作（默认）：`git worktree add %s -b %s %s`，之后只在这个目录里工作。" % (wt, br, start))
+    L.append("- B. 当前就是只给本任务用的全新副本（例如云端容器、刚 clone 的仓库）：不建 worktree，运行 `git switch -c %s %s`。" % (br, start))
+    if d and d.get("exists"):
+        L.append("- 远端的 %s 是上一次尝试留下的，起点 %s 就是从它来的，接着做。本地已有同名目录或分支：停下报告，不覆盖、不删除别人的东西。" % (br, start))
+    else:
+        L.append("- 目录或分支 %s 已存在：停下报告，不覆盖、不删除别人的东西。" % br)
     L.append("- git 写操作（建 worktree、提交、推送）被沙箱或权限拒绝：按你所在工具的方式请用户批准这一条命令；"
              "不要换写法、换工具绕过；批不下来就停下：**保留工作区和改动，不要删除 worktree、不要丢弃或强制清理**，按第 6 节交付"
              "（有提交没推送写 PARTIAL，一个提交都没有就输出释放锁报备，原因 blocked，并写明未提交的改动在哪个目录）。")
@@ -1895,12 +1948,21 @@ def _build_prompt(b, ctx):
         L.append("- 推送：`git push origin HEAD:%s`（远端还没有这个分支时就是新建；远端已有且领先时先 `git fetch origin %s && git rebase FETCH_HEAD`，再重做终检）。"
                  "只推 %s，不要推送到 main 或任何默认分支，禁止强推，不开 PR。" % (br, br, br))
     else:
-        L.append("- 变基：`git fetch origin && git rebase origin/%s`。" % target)
+        if d:
+            sync = "git fetch origin +refs/heads/%s:refs/remotes/origin/%s && git " % (target, target)
+            if d.get("exists"):
+                L.append("- 合并目标分支的最新提交：`%smerge --no-edit origin/%s`。这个分支已经推送过，**不要变基**。" % (sync, target))
+            else:
+                L.append("- 变基：`%srebase origin/%s`。分支一旦推送过就不再变基，改用 `git merge --no-edit origin/%s`。" % (sync, target, target))
+        else:
+            L.append("- 变基：`git fetch origin && git rebase origin/%s`。" % target)
         L += check
         L.append("- 推送：`git push origin HEAD:%s`。**不要推送到 %s**，禁止强推，不开 PR。" % (br, target))
     L.append("- 平台只允许推送到它自己指定的分支：推到那个分支，在卡片里写实际的分支名。仓库没有远程：只在本地分支 %s 上提交，不用推送。" % br)
     L.append("- 用了 A 方式且已推送成功时才清理：`git worktree remove %s`，再 `git worktree prune`；没推送成功就保留，不加 --force。" % wt)
     L.append("")
+    if d:
+        return "\n".join(L + _dispatch_finish(b, d, tasks))
     L.append("## 6. 收尾输出（最后一条消息只输出下面一张卡片，照实手填）")
     L.append("完成全部或部分任务并已推送（或本地已提交）时：")
     L.append("```text")
