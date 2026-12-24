@@ -104,7 +104,7 @@ class Guards(RunBase):
                 raise dispatch.cx.CoordError("push_unknown", "不知道推上去没有", 3)
             return sha
         with mock.patch.object(dispatch.cx.Coord, "transact", transact), mock.patch.object(dispatch.Dispatcher, "look", after_first_look):
-            self.dispatcher("--once")
+            self.dispatcher("--watch", "--limit", "2")
         self.assertEqual((n, len(self.calls())), ([1], 2))
         self.assertEqual(set(self.states().values()), {("started", "")})
 
