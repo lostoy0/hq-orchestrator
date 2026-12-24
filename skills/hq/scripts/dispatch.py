@@ -428,6 +428,7 @@ class Dispatcher:
         except CoordError as e:
             if e.code == "push_unknown":                     # 说不清推上去没有：留着日志，下一轮核对
                 self.reconcile = True
+                self.retry.discard(sid)                      # 这次重派由核对接着做，不能再认领一次
             elif job:
                 self.journal(job["key"])
             raise
@@ -525,7 +526,7 @@ class Dispatcher:
         limit = self.a.start_timeout if self.a.start_timeout is not None else job["be"].START_TIMEOUT_MIN
         if not alive and waited * 60 > job.setdefault("grace", waited * 60 + 2 * self.interval):
             code = job["term"].proc.returncode               # 输出只留在本机日志：协同分支可能是公开的
-            say("%s 的输出结尾：%s" % (job["id"], " ".join(text.split())[-300:]))
+            say("%s 的输出结尾：%s" % (job["id"], cx.SECRET_HINTS.sub("[已隐藏]", " ".join(text.split()))[-300:]))
             return self.finish(job, "unknown" if ref or code == 0 else "failed", "cli_failed",
                                "CLI 已退出（退出码 %s），没看到开工标记；输出在派发那台机器的本机日志里" % code, ref)
         if waited > limit:
@@ -556,7 +557,7 @@ class Dispatcher:
             args += ["--owns", x]
         rc, _out, err = self.worker(*args)
         if rc != 0:
-            say("cli-worker 没有启动 %s：%s" % (job["id"], " ".join(err.split())[-400:]))
+            say("cli-worker 没有启动 %s：%s" % (job["id"], cx.SECRET_HINTS.sub("[已隐藏]", " ".join(err.split()))[-400:]))
             self.finish(job, "failed", "local_refused", "cli-worker.sh 拒绝启动（退出码 %d），原因在派发那台机器的终端输出里" % rc)
             return None
         self.journal(job["key"], phase="launched")
@@ -613,6 +614,7 @@ class Dispatcher:
     # ---------- loop ----------
     def recover(self, snap):
         """Pick up what an earlier run left behind. Anything that may have started is never started again."""
+        fails = self.fails
         for key, j in list((self.home.read("journal.json", {}) or {}).items()):
             if key in self.active:
                 continue
@@ -647,6 +649,7 @@ class Dispatcher:
                 self.launch(dict(job, commit=snap.commit))
             else:
                 self.finish(job, "unknown", "interrupted", "派发器在启动过程中中断，不知道云端会话有没有建出来")
+        self.fails = fails                                   # 上次留下的不算这次的连续失败
 
     def views(self, snap):
         out = {}

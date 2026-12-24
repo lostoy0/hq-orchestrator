@@ -355,7 +355,7 @@ class Snap:
         for path, why in history_problems(self.co, self.commit).items():
             _k, _r, _o, g = classify(path)
             msg = "%s：%s" % (path, why)
-            if "pack" in g and g["pack"] in self.packs:
+            if "pack" in g and (g["pack"] in self.packs or path.startswith("packs/")):        # 整个目录被删掉的批次也要占着写界
                 p, t, _a = self._slot({k: v for k, v in g.items() if k in ("pack", "sid", "n") and v is not None})
                 (t or p)["bad"].append(msg)
             else:
@@ -1510,6 +1510,8 @@ def close_changes(ctx, snap, sid, decision, note):
         p, t, v = mine(ctx, snap, sid)
         if v["state"] in TERMINAL:
             return {}
+        if v["state"] == "anomaly":
+            raise CoordError("bad_state", "%s 是异常任务，取消不了：看过 coord.py show 之后用 discard" % sid, 1)
         return {"packs/%s/%s/cancel.json" % (p["id"], sid): dump(record("cancel", id=sid, by=ctx.owner, at=now_utc(), reason=note))}
     p, t, v = mine(ctx, snap, sid, "delivered", "failed", "dispatch_unknown", "started", "launched", "claimed", "accepted", "abandoned")
     if v["state"] == "abandoned":

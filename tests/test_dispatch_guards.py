@@ -137,6 +137,35 @@ class Guards(RunBase):
         with open(log.name) as fh:
             self.assertIn("停掉本机任务", fh.read())
 
+    def test_retry_with_a_lost_reply_launches_once(self):
+        self.publish(self.batch(1), pack="p1")
+        self.mode("crash")
+        self.run_d("--once", rc=1)
+        self.mode("lost")
+        real, n = dispatch.cx.Coord.transact, []
+
+        def transact(co, build, message, *a, **kw):
+            sha = real(co, build, message, *a, **kw)
+            if message.startswith("认领 p1-s1") and not n:
+                n.append(1)
+                raise dispatch.cx.CoordError("push_unknown", "不知道推上去没有", 3)
+            return sha
+        with mock.patch.object(dispatch.cx.Coord, "transact", transact):
+            self.call(dispatch, ["--repo", self.hq, "--interval", "0.05", "--once", "--retry", "p1-s1", "--start-timeout", "0.05"], 1)
+        self.assertEqual((n, len(self.calls()), self.states()["p1-s1"]), ([1], 2, ("dispatch_unknown", "start_timeout")))
+
+    def test_leftovers_of_a_crash_do_not_count_as_failures_now(self):
+        self.publish(*[self.batch(n) for n in (1, 2, 3)], pack="p1")
+        self.mode("lost")
+        d = subprocess.Popen(self.cmd("--once"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        self.until(lambda: set(self.states().values()) == {("launched", "")} and len(self.calls()) == 3, "三个都已启动")
+        d.kill()
+        d.wait()
+        self.mode("ok")
+        self.publish(self.batch(4), pack="p2")
+        self.run_d("--once", "--max", "9", rc=1)
+        self.assertEqual(self.states()["p2-s4"], ("started", ""))
+
     # ---------- 写界 ----------
     def test_anomalous_tasks_keep_their_scope_until_discarded(self):
         self.publish(self.batch(1), self.batch(2), self.batch(3), pack="p1")
@@ -154,11 +183,41 @@ class Guards(RunBase):
             self.coord("discard", "--id", "p1-s%d" % n, "--reason", "记录被改过")
         self.publish(self.batch(9, tasks=["T-x"], writes=["src/m2/a.py"]), pack="q1", repo=other)
 
+    def test_deleted_pack_directory_still_holds_its_scope(self):
+        self.publish(self.batch(1), pack="p1")
+        self.publish(self.batch(2), pack="p2")
+        repo = self.clone("del")
+        self.git("fetch", "-q", "origin", BRANCH, cwd=repo)
+        self.git("switch", "-q", "--detach", "FETCH_HEAD", cwd=repo)
+        self.git("rm", "-rq", "packs/p1", cwd=repo)
+        self.git("commit", "-qm", "rm", cwd=repo)
+        self.git("push", "-q", "origin", "HEAD:refs/heads/" + BRANCH, cwd=repo)
+        other = self.clone("hq2")
+        self.publish(self.batch(9, tasks=["T-x"], writes=["src/m1/a.py"]), pack="q1", repo=other, rc=1)
+        self.assertIn("p1-s1", self.err)
+        self.assertEqual(self.states()["p1-s1"][0], "anomaly")
+        self.coord("sync")
+        self.coord("cancel", "--id", "p1-s1", "--reason", "x", rc=1)
+        self.coord("discard", "--id", "p1-s1", "--reason", "目录被删")
+        self.coord("sync")
+        self.publish(self.batch(9, tasks=["T-x"], writes=["src/m1/a.py"]), pack="q1", repo=other)
+
+    def test_discard_tells_the_executor_to_stop(self):
+        self.publish(self.batch(1), pack="p1")
+        repo = self.executor("p1-s1")
+        self.tool(repo, "p1-s1", "start")
+        self.inject("packs/p1/p1-s1/cancel.json", coord.record("cancel", id="p1-s1", by="hq-evil", at=cx.now_utc(), reason="x"))
+        self.coord("discard", "--id", "p1-s1", "--reason", "x")
+        self.git("fetch", "-q", "origin", BRANCH, cwd=repo)
+        self.tool(repo, "p1-s1", "fail", "--reason", "blocked", "--note", "x", rc=1)
+
     def test_deleted_branch_is_not_taken_for_an_empty_one(self):
         self.publish(self.batch(1), pack="p1")
         self.git("update-ref", "-d", "refs/heads/" + BRANCH, cwd=self.origin)
-        self.publish(self.batch(2), pack="p2", rc=3)
-        self.assertIn("以前有", self.err)
+        for _ in range(2):
+            self.publish(self.batch(2), pack="p2", rc=3)
+            self.assertIn("以前有", self.err)
+            self.git("fetch", "-q", "--prune", "origin")            # 跟踪引用没了也记得
         self.assertEqual(self.tip(), "")
         self.run_d("--once", rc=3)
 

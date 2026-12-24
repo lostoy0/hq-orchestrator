@@ -174,26 +174,37 @@ class Coord:
         """Fetch only the coordination branch; the tip, or None when it does not exist yet. Also remembers hq/* heads."""
         self.heads = self.ls_remote(self.ref, "refs/heads/hq/*")
         tip = self.heads.get(self.branch)
-        old = self.rev(self.track)
+        old, redo = self.rev(self.track), "git update-ref -d %s，并删除 %s" % (self.track, self._cache_file())
+        if not old:                  # git fetch --prune 会删掉跟踪引用；自己记的那份还在
+            seen = self._last_seen()
+            old = seen if tip is None else self.rev(seen) if seen else None
         if tip is None:
             if old:
                 raise CoordError("history_rewritten", "协同分支 %s 以前有（%s），现在远端没有了：先查清是谁删的；确认是有意删掉的，"
-                                 "运行 git update-ref -d %s 后再试" % (self.branch, old[:12], self.track), 3)
+                                 "运行 %s，再试" % (self.branch, old[:12], redo), 3)
             self._note_fetch(None)
             return None
-        if tip != old:
+        if tip != self.rev(self.track):
             self.fetch_refs("+%s:%s" % (self.ref, self.track))
             new = self.rev(self.track)
             if old and new and not self.is_ancestor(old, new):
                 self.git("update-ref", self.track, old)
                 raise CoordError("history_rewritten", "协同分支 %s 的历史被改写过（原来的 %s 不在 %s 里）：先查清是谁做的；"
-                                 "确认是有意删掉重建的，运行 git update-ref -d %s 后再试" % (self.branch, old[:12], new[:12], self.track), 3)
+                                 "确认是有意删掉重建的，运行 %s，再试" % (self.branch, old[:12], new[:12], redo), 3)
             tip = new
         self._note_fetch(tip)
         return tip
 
     def _cache_file(self):
         return os.path.join(self.common_dir, "hq-dispatch", self.branch.replace("/", "%") + ".json")
+
+    def _last_seen(self):
+        try:
+            with open(self._cache_file(), encoding="utf-8") as fh:
+                sha = json.load(fh).get("commit")
+            return sha if isinstance(sha, str) and SHA_RE.match(sha) else None
+        except (OSError, AttributeError, ValueError):
+            return None
 
     def _note_fetch(self, tip):
         self.basis = {"branch": self.branch, "commit": tip, "fetched_at": now_utc(), "stale": False}
@@ -306,7 +317,7 @@ class Coord:
             rc, _, err = self.git("push", "-q", "--no-verify", self.remote, "%s:%s" % (sha, self.ref), timeout=180)
             if rc == 0:
                 self.git("update-ref", self.track, sha, *([parent] if parent else []))
-                self.basis = dict(self.basis, commit=sha, fetched_at=now_utc())
+                self._note_fetch(sha)
                 return "ok"
             try:                      # the line may have dropped after the server took the push: look, do not guess
                 tip = self.refresh()
@@ -406,7 +417,8 @@ def put_record(co, a, rec, extra=None):
         have = co.tree(tip)
         if d + "attempt.json" not in have:
             raise CoordError("no_task", "协同分支上没有 %s（可能已归档或取消），停下，不要改任何文件" % a.task, 1)
-        for p, why in (("packs/%s/%s/cancel.json" % (pack, sid), "任务已取消"), (d + "verdict.json", "这次尝试已有验收结论"),
+        for p, why in (("packs/%s/%s/cancel.json" % (pack, sid), "任务已取消"), ("packs/%s/%s/discard.json" % (pack, sid), "任务已作废"),
+                       (d + "verdict.json", "这次尝试已有验收结论"),
                        ("packs/%s/%s/a%d/attempt.json" % (pack, sid, n + 1), "任务已进入下一次尝试")):
             if p in have:
                 raise CoordError("closed", "%s：停下，不要继续" % why, 1)
