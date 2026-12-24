@@ -43,6 +43,15 @@
 - **状态**：待验证
 - **复盘报告**：无（人工改动）
 
+### 几个本机任务同时启动时，不再偶尔有一个建不出 worktree
+- **改动**（`skills/hq/scripts/cli-worker.sh` 的 `start`）：`git worktree add` 改成排队执行，用 `.hq/worktree-add.lock` 上的文件锁；锁随进程退出由系统释放，等 60 秒还拿不到就照常建。
+- **原因/假设**：git 建 worktree 时会读其他 worktree 的登记文件，读到另一个 `start` 刚建出、还没写完的就报 `failed to read .git/worktrees/<ID>/commondir`，那个任务启动失败。2026-12-24 在 GitHub 的 macOS 自动测试里出现 1 次（12 个里 1 个）。
+- **验收指标**：同时 `start` 的几个任务，建 worktree 的步骤不重叠，全部启动成功。
+- **验收判定**：不适用：由回归测试覆盖，指标报告里没有这个字段。
+- **验证方式**：回归：`tests/test_cli_worker_lifecycle.sh` 的“4 个同时 start：建 worktree 排队，不重叠”（改前重叠 3 次，改后 0 次）。
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ## v0.28.0（2026-12-24）
 
 ### Claude Code 选档：T2 改用 opus/low，T3、T4 默认都用 opus/medium，反复解决不了才升 high

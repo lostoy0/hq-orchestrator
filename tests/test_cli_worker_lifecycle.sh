@@ -260,6 +260,22 @@ for r in 1 2 3; do
 done
 [ $fails = 0 ] && ok "F4 (C-10) 4 个同时 start × 3 轮（基线 origin/main）：全部成功" || bad "F4 (C-10) 并发 start" "$fails/12 失败：$(cat "$R"/c*.out | grep -v '^{' | sort | uniq -c | head -3)"
 
+# 同时 start 时 git worktree add 要排队：重叠时会读到对方没写完的登记文件（2026-12-24 在 macOS CI 上出现过）。
+# 用一个包着真 git 的 git 放慢 worktree add，并记下有没有重叠
+mkdir "$R/slowgit"; REALGIT=$(command -v git)
+cat > "$R/slowgit/git" <<EOF
+#!/usr/bin/env bash
+case " \$* " in *" worktree add "*) ;; *) exec "$REALGIT" "\$@";; esac
+mkdir "$R/adding" 2>/dev/null || echo overlap >> "$R/overlaps"
+sleep 0.4; "$REALGIT" "\$@"; rc=\$?
+rmdir "$R/adding" 2>/dev/null; echo add >> "$R/adds"; exit \$rc
+EOF
+chmod +x "$R/slowgit/git"; jobs_=""
+for i in 1 2 3 4; do ( PATH="$R/slowgit:$PATH" W start --id "q$i" --cli codex --model m --brief "$B" > "$R/q$i.out" 2>&1 ) & jobs_="$jobs_ $!"; done
+wait $jobs_
+[ "$(grep -c add "$R/adds" 2>/dev/null)" = 4 ] && [ ! -e "$R/overlaps" ] && [ "$(git worktree list | grep -c 'worktrees/q[1-4] ')" = 4 ] \
+  && ok "F4 (C-10) 4 个同时 start：建 worktree 排队，不重叠" || bad "F4 (C-10) worktree add 排队" "add=$(cat "$R/adds" 2>/dev/null | wc -l) 重叠=$(cat "$R/overlaps" 2>/dev/null | wc -l)"
+
 # ---------------------------------------------------------------- F4 --verify-cmd：只运行主会话给的验证命令（CL-08）
 newrepo verify
 ws vwrite <<EOF
