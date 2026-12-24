@@ -630,7 +630,8 @@ class Dispatcher:
         def running():
             rc, out, _ = self.worker("status", "--id", wid)
             try:
-                return rc == 0 and json.loads(out).get("state") == "running"
+                st = json.loads(out) if rc == 0 else {}
+                return st.get("state") == "running" or bool((st.get("stop") or {}).get("survivors_n"))
             except ValueError:
                 return True
         if j["phase"] not in ("launching", "launched") or not running():
@@ -772,6 +773,7 @@ class Dispatcher:
             job = dict(j, key=key)
             if not open_ or (a.get("start") and j["channel"] == "cloud"):
                 if j["channel"] == "local" and not self.stop_worker(j):
+                    self.bad += j["id"] not in self.leftover
                     self.leftover.add(j["id"])               # 日志留着，下一轮再停；停掉之前不派它的新尝试
                     self.reconcile = True
                     continue
@@ -887,7 +889,7 @@ class Dispatcher:
             try:
                 self.flush()
                 heads = self.co.ls_remote(self.co.ref, "refs/heads/hq/*")
-                if heads != last or again or self.active or self.held:
+                if heads != last or again or self.active or self.held or self.reconcile:
                     last, again = heads, self.look()
                 if delay != self.interval:
                     say("远端恢复")

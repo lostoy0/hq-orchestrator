@@ -193,6 +193,13 @@ class Where(RunBase):
         self.assertFalse(any(map(self.alive, old)))
         self.assertEqual({k: v[0] for k, v in self.states().items()}, {"p1-s1": "delivered", "p1-s2": "cancelled"})
 
+    def test_worker_that_cannot_be_stopped_holds_its_task_back(self):
+        d = dispatch.Dispatcher.__new__(dispatch.Dispatcher)
+        for st, over in (({"state": "running"}, False), ({"state": "failed", "stop": {"survivors_n": 1}}, False),
+                         ({"state": "failed", "stop": {"survivors_n": 0}}, True), ({"state": "done", "stop": None}, True)):
+            d.worker = lambda *a, st=st: (0, json.dumps(st), "")
+            self.assertEqual(d.stop_worker({"id": "x", "phase": "launched"}), over, st)
+
     @staticmethod
     def alive(pid):
         try:
