@@ -104,6 +104,33 @@ class Flow(DispatchBase):
         self.assertEqual(self.coord("rework", "--id", "p1-s1", "--note-file", note)["start_from"], self.base)
         self.assertIn("从头做", self.show("packs/p1/p1-s1/a4/prompt.md"))
 
+    def test_rework_keeps_a_rebased_later_attempt(self):
+        """Attempt 1 is on the platform's branch, attempt 2 rebased it onto hq/<id>: attempt 2 is the newer work."""
+        self.publish(self.batch(1), pack="p1")
+        repo = self.executor("p1-s1")
+        self.tool(repo, "p1-s1", "start")
+        cand = self.work(repo, "p1-s1", "src/m1/b.py", push="claude/x-1")
+        self.tool(repo, "p1-s1", "result", "--status", "DONE", "--done", "T-1", "--base", self.base, "--candidate", cand, "--code-branch", "claude/x-1")
+        note = self.write(self.hq, ".hq/in/note.md", "再改")
+        self.coord("rework", "--id", "p1-s1", "--note-file", note)
+        self.write(self.seed, "docs/other.md", "x\n")
+        self.git("add", "-A", cwd=self.seed)
+        self.git("commit", "-qm", "main moves", cwd=self.seed)
+        self.git("push", "-q", "origin", "HEAD:main", cwd=self.seed)
+        self.tool(repo, "p1-s1", "start", attempt=2)
+        self.git("fetch", "-q", "origin", "main", cwd=repo)
+        self.git("rebase", "-q", "FETCH_HEAD", cwd=repo)
+        self.write(repo, "src/m1/c.py", "z = 1\n")
+        self.git("add", "-A", cwd=repo)
+        self.git("commit", "-qm", "more", cwd=repo)
+        self.git("push", "-q", "origin", "HEAD:hq/p1-s1", cwd=repo)
+        cand2 = self.git("rev-parse", "HEAD", cwd=repo)
+        self.tool(repo, "p1-s1", "fail", "--reason", "blocked", "--note", "x", attempt=2)      # 推了一半没交付，也以它为准
+        self.assertEqual(self.coord("rework", "--id", "p1-s1", "--note-file", note)["start_from"], cand2)
+        self.tool(repo, "p1-s1", "start", attempt=3)
+        self.tool(repo, "p1-s1", "result", "--status", "DONE", "--done", "T-1", "--base", self.base, "--candidate", cand2, attempt=3)
+        self.assertEqual(self.coord("rework", "--id", "p1-s1", "--note-file", note)["start_from"], cand2)
+
     def test_gate_blocks_out_of_scope_and_changed_candidate(self):
         self.publish(self.batch(1), self.batch(2), pack="p1")
         self.execute("p1-s1", "src/m3/evil.py")

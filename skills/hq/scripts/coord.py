@@ -1607,9 +1607,10 @@ def cmd_rework(ctx):
             other = code_candidate(co, res["code_branch"])[1]
         if other:
             start, sbr = other, res["code_branch"]
-        elif prev not in ("", "hq/" + a.id) and not (cand and co.is_ancestor(att["start_from"], cand)):
+        elif not res.get("candidate") and prev not in ("", "hq/" + a.id):
             tip_ = code_candidate(co, prev)[0]                       # 上次没交出东西：退回它自己的起点，不丢更早的提交
-            if tip_ and co.is_ancestor(att["start_from"], tip_):
+            # hq/<id> 有起点之外的提交，就是上次在它上面做过（可能变基过），以它为准，否则推送会分叉
+            if tip_ and co.is_ancestor(att["start_from"], tip_) and (not cand or co.is_ancestor(cand, att["start_from"])):
                 start, sbr = att["start_from"], prev
         brief = "%s\n\n## 返工说明（第 %d 次尝试）\n\n%s\n\n%s" % (
             first, n, "上一次的提交已经在起点里，只改下面说的问题，不要重做。" if sbr else "以前的尝试没有留下可用的提交，从头做，并注意下面说的问题。", note)
