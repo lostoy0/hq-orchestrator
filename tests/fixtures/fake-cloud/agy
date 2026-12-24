@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""假的 agy：只认云端交互模式。行为由 $FAKE_AGY_DIR/mode 决定，每次启动记一行到 calls.jsonl。"""
+import json
+import os
+import re
+import select
+import signal
+import subprocess
+import sys
+import time
+import tty
+
+D = os.environ["FAKE_AGY_DIR"]
+if sys.argv[1:] == ["--version"]:
+    print("1.6.4")
+    sys.exit(0)
+args = dict(zip(sys.argv[2::2], sys.argv[3::2]))
+prompt = args.get("-i", "")
+mode = open(os.path.join(D, "mode")).read().strip()
+sid = re.search(r"会话ID (\S+?)，", prompt).group(1)
+mode = dict(x.split("=") for x in mode.split() if "=" in x).get(sid, mode.split()[0])
+signal.signal(signal.SIGINT, lambda *_: open(os.path.join(D, "cancelled"), "a").write(sid + "\n"))
+size = os.get_terminal_size(0)
+tty.setraw(0)
+answers = {}
+for ask in (b"\x1b[6n", b"\x1b[c"):
+    os.write(1, ask)
+    got = b""
+    while not got.endswith((b"R", b"c")) and select.select([0], [], [], 5)[0]:
+        got += os.read(0, 1)
+    answers[ask.decode()[1:]] = got.decode()[1:]
+with open(os.path.join(D, "calls.jsonl"), "a") as fh:
+    fh.write(json.dumps({"argv": sys.argv[1:], "sid": sid, "cwd": os.getcwd(), "answers": answers, "cols": size.columns,
+                         "tty": os.isatty(0) and os.isatty(1), "pid": os.getpid()}, ensure_ascii=False) + "\n")
+
+
+def show(text):
+    os.write(1, ("\x1b[2J\x1b[H" + text.replace(" ", "\x1b[1C") + "\r\n").encode())
+
+
+TEXT = {"trust": "Do you trust the contents of this project?", "login": "You are not logged into Antigravity",
+        "quota": "Error: individual quota reached. token ghp_" + "a" * 36, "busy": "Our servers are experiencing high traffic right now",
+        "noproject": "Remote project x/y not found, using this machine's default remote project"}
+if mode == "crash":
+    show("panic: boom")
+    sys.exit(3)
+if mode in TEXT:
+    show(TEXT[mode])
+if mode in ("lost", "ok", "quota-late"):
+    with open(args["--log-file"], "a") as fh:
+        fh.write("I1223 Created conversation 0123abcd-0000-1111\n")
+if mode == "quota-late":
+    show(TEXT["quota"])
+if mode == "ok":          # “云端”：独立的进程组，本地进程被杀也照跑
+    subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cloud.py"), prompt], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=open(os.path.join(D, "cloud-%s.log" % sid), "ab"), stderr=subprocess.STDOUT)
+while True:
+    show("Working...")
+    time.sleep(0.2)

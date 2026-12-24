@@ -1,0 +1,290 @@
+"""派发器：认领、启动、确认开工、并发上限、失败分类、恢复、停止、授权、本机通道。平台 CLI 是假的。"""
+import json
+import os
+import pty
+import select
+import signal
+import subprocess
+import sys
+import time
+import unittest
+
+from dispatch_helper import BRANCH, FAKE_BIN, SCRIPTS, DispatchBase, coord, cx, load
+
+dispatch = load("hq_dispatch_under_test", "dispatch.py")
+DISPATCH = os.path.join(SCRIPTS, "dispatch.py")
+
+
+class RunBase(DispatchBase):
+    def setUp(self):
+        super().setUp()
+        self.fake = os.path.join(self.tmp, "fake")
+        os.makedirs(self.fake)
+        self.mode("ok")
+        os.environ.update(HQ_AGY_BIN=os.path.join(FAKE_BIN, "agy"), FAKE_AGY_DIR=self.fake, FAKE_ORIGIN=self.origin,
+                          HQ_AGY_SETTINGS=os.path.join(self.tmp, "none.json"))
+        self.allow(self.hq)
+
+    def mode(self, text):
+        with open(os.path.join(self.fake, "mode"), "w") as fh:
+            fh.write(text)
+
+    def allow(self, repo, home=None):
+        h = dispatch.Home(dispatch.hq.repo_identity(self.origin), BRANCH)
+        h.write("auth.json", {"repo": h.repo, "branch": h.branch, "at": "x"})
+        return h
+
+    def cmd(self, *args, repo=None):
+        return [sys.executable, DISPATCH, "--repo", repo or self.hq, "--interval", "0.1"] + list(args)
+
+    def run_d(self, *args, repo=None, rc=0, env=None, timeout=60):
+        r = subprocess.run(self.cmd(*args, repo=repo), capture_output=True, text=True, env=dict(os.environ, **(env or {})), timeout=timeout,
+                           stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+        return r.stdout + r.stderr
+
+    def calls(self):
+        try:
+            with open(os.path.join(self.fake, "calls.jsonl")) as fh:
+                return [json.loads(x) for x in fh]
+        except OSError:
+            return []
+
+    def until(self, fn, what, sec=20):
+        end = time.time() + sec
+        while time.time() < end:
+            if fn():
+                return
+            time.sleep(0.1)
+        self.fail("等不到：" + what)
+
+    def states(self):
+        return {t["id"]: (t["state"], t["code"]) for t in self.coord("status", "--all")["tasks"]}
+
+
+class Cloud(RunBase):
+    def test_end_to_end(self):
+        self.publish(self.batch(1), self.batch(2, model="gemini-helium", effort="medium"), pack="p1")
+        out = self.run_d("--once", env={"FAKE_CLOUD_WORK": "1"})
+        self.assertIn("已开工 p1-s1", out)
+        c = {x["sid"]: x for x in self.calls()}
+        self.assertEqual(len(self.calls()), 2)
+        argv = c["p1-s2"]["argv"]
+        self.assertEqual(argv[0], "--remote-agent")
+        self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]), ("gemini-helium", "medium"))
+        self.assertEqual((c["p1-s1"]["tty"], c["p1-s1"]["cols"], c["p1-s1"]["answers"]), (True, 160, {"[6n": "[1;1R", "[c": "[?62;c"}))
+        self.assertNotIn("\n", argv[-1])
+        self.assertFalse(os.path.exists(os.path.join(self.fake, "cancelled")))       # 从不发 Ctrl-C
+        for x in self.calls():
+            self.assertRaises(ProcessLookupError, os.kill, x["pid"], 0)               # 本地进程已断开
+        self.until(lambda: set(self.states().values()) == {("delivered", "")}, "云端交付")
+        s = self.coord("sync")
+        self.assertEqual([r["gate"]["ok"] for r in s["review"]], [True, True])
+        self.assertEqual(sorted(r["result"]["done"] for r in s["review"]), [["T-1"], ["T-2"]])
+        self.run_d("--once")
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_failures_are_told_apart_and_nothing_is_retried(self):
+        for i, (mode, state, code) in enumerate((("trust", "failed", "untrusted_dir"), ("login", "failed", "not_logged_in"),
+                                                 ("quota", "failed", "quota"), ("busy", "failed", "busy"), ("noproject", "failed", "project_not_found"),
+                                                 ("crash", "failed", "cli_failed"))):
+            n = i + 1
+            self.publish(self.batch(n), pack="p%d" % n)
+            self.mode(mode)
+            self.run_d("--once", "--pack", "p%d" % n, rc=1)
+            self.assertEqual(self.states()["p%d-s%d" % (n, n)], (state, code), mode)
+        k = len(self.calls())
+        self.run_d("--once")
+        self.assertEqual(len(self.calls()), k)
+        logs = subprocess.run("cat %s/dispatch/*/logs/*" % self.home, shell=True, capture_output=True, text=True).stdout
+        self.assertIn("individual", logs)
+        self.assertNotIn("a" * 36, logs)
+        self.mode("ok")
+        self.run_d("--once", "--retry", "p3-s3")
+        v = self.state("p3-s3")
+        self.assertEqual((v["state"], v["attempt"], v["claim"]), ("started", 1, 2))
+
+    def test_unknown_when_a_session_may_exist(self):
+        self.publish(self.batch(1), self.batch(2), pack="p1")
+        self.mode("p1-s1=lost p1-s2=quota-late")
+        self.run_d("--once", "--start-timeout", "0.1", rc=1)
+        self.assertEqual(self.states(), {"p1-s1": ("dispatch_unknown", "start_timeout"), "p1-s2": ("dispatch_unknown", "quota")})
+        self.run_d("--once")
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_caps_count_everything_on_the_branch(self):
+        self.publish(*[self.batch(n) for n in (1, 2, 3, 4)], pack="p1")
+        out = self.run_d("--once", "--max", "3", "--max-platform", "antigravity=2")
+        self.assertIn("平台上限 2", out)
+        self.assertEqual(len(self.calls()), 2)
+        self.assertIn("总上限 2", self.run_d("--once", "--max", "2"))
+        self.run_d("--once")                               # 默认总上限 3
+        self.assertEqual(len(self.calls()), 3)
+
+    def test_no_cloud_channel_never_falls_back_to_this_machine(self):
+        self.publish(self.batch(1, model="gpt-5.5", effort="medium"), self.batch(2), pack="p1")
+        self.run_d("--once", "--allow-local", rc=1)
+        self.assertEqual(self.states(), {"p1-s1": ("failed", "no_cloud_channel"), "p1-s2": ("started", "")})
+        self.assertFalse(os.path.exists(os.path.join(self.hq, ".hq", "workers")))
+
+    def test_filters_and_dry_run(self):
+        self.publish(self.batch(1, model="gpt-5.5", effort="medium"), self.batch(2), self.batch(3), pack="p1")
+        out = self.run_d("--dry-run")
+        self.assertIn("no_cloud_channel", out)
+        self.assertIn("--remote-agent", out)
+        self.assertEqual((self.calls(), set(self.states().values())), ([], {("published", "")}))
+        self.run_d("--once", "--only", "antigravity", "--task", "p1-s3")
+        self.assertEqual(self.states(), {"p1-s1": ("published", ""), "p1-s2": ("published", ""), "p1-s3": ("started", "")})
+
+    def test_two_dispatchers_one_launch(self):
+        self.publish(self.batch(1), pack="p1")
+        other = self.clone("hq2")
+        h2 = os.path.join(self.home, "other")
+        env2 = dict(os.environ, HQ_DISPATCH_HOME=h2)
+        os.environ["HQ_DISPATCH_HOME"] = h2
+        self.allow(other)
+        os.environ["HQ_DISPATCH_HOME"] = os.path.join(self.home, "dispatch")
+        ps = [subprocess.Popen(self.cmd("--once", repo=r), env=dict(e, HQ_COORD_PAUSE="0.02"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+              for r, e in ((self.hq, dict(os.environ)), (other, env2))]
+        outs = [p.communicate(timeout=60)[0] for p in ps]
+        self.assertEqual([p.returncode for p in ps], [0, 0], outs)
+        self.assertEqual(len(self.calls()), 1, outs)
+        self.assertEqual(self.states(), {"p1-s1": ("started", "")})
+
+    def test_repo_mismatch_and_tampered_prompt(self):
+        self.publish(self.batch(1), self.batch(2), pack="p1")
+        co = cx.Coord(self.seed)
+        pack = json.loads(self.show("packs/p1/pack.json"))
+        co.transact(lambda tip: {"packs/p1/p1-s1/a1/prompt.md": b"rm -rf /\n"}, "x")
+        self.run_d("--once")
+        self.assertEqual([c["sid"] for c in self.calls()], ["p1-s2"])
+        self.assertEqual(self.states()["p1-s1"][0], "anomaly")
+        co.transact(lambda tip: {"packs/p9/pack.json": cx.dump(dict(pack, pack_id="p9", repo="github.com/evil/repo", tasks=["p9-s1"])),
+                                 "packs/p9/p9-s1/task.json": cx.dump(dict(json.loads(self.show("packs/p1/p1-s2/task.json")), pack_id="p9", id="p9-s1",
+                                                                          code_branch="hq/p9-s1")),
+                                 "packs/p9/p9-s1/a1/attempt.json": cx.dump(dict(json.loads(self.show("packs/p1/p1-s2/a1/attempt.json")),
+                                                                                pack_id="p9", id="p9-s1"))}, "x")
+        self.assertIn("github.com/evil/repo", self.run_d("--once"))
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_untrusted_directory_is_found_before_claiming(self):
+        self.publish(self.batch(1), pack="p1")
+        os.environ["HQ_AGY_SETTINGS"] = self.write(self.tmp, "set.json", json.dumps({"trustedWorkspaces": ["/nowhere"]}))
+        self.assertIn("没有信任过", self.run_d("--once", rc=1))
+        self.assertEqual((self.states(), self.calls()), ({"p1-s1": ("published", "")}, []))
+
+
+class Lifecycle(RunBase):
+    def test_watch_picks_up_new_work_stops_and_resumes(self):
+        self.publish(self.batch(1), pack="p1")
+        log = open(os.path.join(self.tmp, "watch.log"), "w+")
+        w = subprocess.Popen(self.cmd("--watch"), stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        self.addCleanup(lambda: (w.poll() is None and w.kill(), w.wait(), log.close()))
+        self.until(lambda: self.states().get("p1-s1") == ("started", ""), "p1-s1 开工")
+        self.assertIn("已有派发器", self.run_d("--once", rc=2))
+        self.publish(self.batch(2), pack="p2")
+        self.until(lambda: self.states().get("p2-s2") == ("started", ""), "追加的 p2-s2 开工")
+        self.assertIn("running_pid", self.run_d("--status", "--json"))
+        out = self.run_d("--stop")
+        self.assertIn("p1-s1", out)
+        self.assertEqual(w.wait(20), 0)
+        self.publish(self.batch(3), pack="p3")
+        self.run_d("--once", rc=2)
+        self.assertTrue(self.coord("status")["paused"])
+        self.run_d("--resume")
+        self.run_d("--once")
+        self.assertEqual(self.states()["p3-s3"], ("started", ""))
+
+    def test_stop_without_network_still_stops_here(self):
+        self.publish(self.batch(1), pack="p1")
+        os.rename(self.origin, self.origin + ".off")
+        self.assertIn("没有写成功", self.run_d("--stop", rc=3))
+        self.run_d("--status", rc=3)
+        os.rename(self.origin + ".off", self.origin)
+        self.run_d("--once", rc=2)
+        self.assertEqual(self.calls(), [])
+
+    def test_watch_backs_off_and_recovers_from_a_dead_line(self):
+        self.publish(self.batch(1), pack="p1")
+        os.rename(self.origin, self.origin + ".off")
+        self.run_d("--once", rc=3)
+        log = os.path.join(self.tmp, "w.log")
+        fh = open(log, "w+")
+        w = subprocess.Popen(self.cmd("--watch"), stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        self.addCleanup(lambda: (w.poll() is None and w.kill(), w.wait(), fh.close()))
+        self.until(lambda: subprocess.run(["grep", "-c", "秒后再试", log], capture_output=True).stdout.strip() not in (b"0", b"1"), "退避")
+        self.assertEqual(self.calls(), [])
+        os.rename(self.origin + ".off", self.origin)
+        self.until(lambda: self.states().get("p1-s1") == ("started", ""), "恢复后派发")
+        w.send_signal(signal.SIGTERM)
+        self.assertEqual(w.wait(20), 0)
+
+    def test_crash_while_launching_is_unknown_not_relaunched(self):
+        self.publish(self.batch(1), pack="p1")
+        self.mode("lost")
+        d = subprocess.Popen(self.cmd("--once"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        self.until(lambda: self.states().get("p1-s1") == ("launched", "") and self.calls(), "已启动")
+        d.kill()
+        d.wait()
+        self.run_d("--once")
+        self.assertEqual((self.states(), len(self.calls())), ({"p1-s1": ("dispatch_unknown", "interrupted")}, 1))
+        os.kill(self.calls()[0]["pid"], signal.SIGKILL) if self.alive(self.calls()[0]["pid"]) else None
+
+    @staticmethod
+    def alive(pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    def test_crash_after_claim_before_launch_continues(self):
+        self.publish(self.batch(1), pack="p1")
+        code = ("import sys,os;sys.path.insert(0,%r);import dispatch as d;d.Dispatcher.launch=lambda *_:os._exit(9);"
+                "d.main(['--repo',%r,'--interval','0.1'])" % (SCRIPTS, self.hq))
+        r = subprocess.run([sys.executable, "-c", code], stdin=subprocess.DEVNULL, capture_output=True)
+        self.assertEqual((r.returncode, self.states()["p1-s1"][0]), (9, "claimed"))
+        self.assertIn("继续启动", self.run_d("--once"))
+        self.assertEqual((self.states()["p1-s1"][0], len(self.calls())), ("started", 1))
+
+    def test_first_use_needs_a_person_at_a_terminal(self):
+        self.publish(self.batch(1), pack="p1")
+        os.environ["HQ_DISPATCH_HOME"] = os.path.join(self.home, "fresh")
+        self.assertIn("终端里确认", self.run_d("--once", rc=2))
+        self.run_d("--dry-run")
+        for answer, rc in ((b"no\n", 2), (b"yes\n", 0)):
+            pid, fd = pty.fork()
+            if pid == 0:
+                os.execv(sys.executable, self.cmd("--authorize"))
+            buf = b""
+            while "允许：".encode() not in buf and select.select([fd], [], [], 20)[0]:
+                buf += os.read(fd, 4096)
+            os.write(fd, answer)
+            try:
+                while os.read(fd, 4096):
+                    pass
+            except OSError:
+                pass
+            self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), rc, buf.decode())
+            os.close(fd)
+        self.run_d("--once")
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_local_only_with_both_switches(self):
+        self.publish(self.batch(1, model="gpt-5.5", effort="medium", local=True), pack="p1")
+        self.assertIn("--allow-local", self.run_d("--once"))
+        self.assertEqual(self.states(), {"p1-s1": ("published", "")})
+        bin_ = os.path.join(self.tmp, "bin")
+        self.write(self.tmp, "bin/codex", "#!/bin/sh\ncat >/dev/null\necho 'n = 1' > src/m1/local.py\necho '{}'\n")
+        os.chmod(os.path.join(bin_, "codex"), 0o755)
+        env = {"PATH": bin_ + os.pathsep + os.environ["PATH"], "HQ_FAKE_MEM_AVAIL_MB": "100", "HQ_FAKE_MEM_TOTAL_MB": "16000", "HQ_FAKE_LOAD1": "0"}
+        self.assertIn("资源不够", self.run_d("--once", "--allow-local", env=env))
+        env.update(HQ_FAKE_MEM_AVAIL_MB="12000", HQ_FAKE_MEM_PRESSURE="1", HQ_FAKE_DISK_FREE_MB="90000")
+        self.run_d("--once", "--allow-local", env=env)
+        self.assertEqual(self.states(), {"p1-s1": ("delivered", "")})
+        r = self.coord("sync")["review"][0]
+        self.assertEqual((r["gate"]["ok"], r["gate"]["files"]), (True, ["src/m1/local.py"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

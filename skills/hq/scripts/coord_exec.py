@@ -42,7 +42,7 @@ TASK_REF_RE = re.compile(r"\A([A-Za-z0-9][A-Za-z0-9._-]{0,63})/([A-Za-z0-9][A-Za
 # 误报极少的密钥形状：命中就拒绝写入
 SECRET_RULES = (
     ("私钥", re.compile(r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----")),
-    ("GitHub 令牌", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})")),
+    ("GitHub 令牌", re.compile(r"(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})")),
     ("模型平台密钥", re.compile(r"\bsk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{24,}")),
     ("AWS 密钥", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
     ("Google 密钥", re.compile(r"\bAIza[A-Za-z0-9_-]{35}\b|\bya29\.[A-Za-z0-9_-]{20,}")),

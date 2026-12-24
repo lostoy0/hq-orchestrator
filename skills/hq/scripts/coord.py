@@ -1682,11 +1682,9 @@ def cmd_import_card(ctx):
 def bootstrap(branch, commit, pack_id, sid, attempt, claim):
     """The short start prompt: fixed commit, one path, no model or vendor names. Used by dispatchers and for manual starts."""
     d = "packs/%s/%s/a%d" % (pack_id, sid, attempt)
-    return ("你是被单独派来完成一项任务的执行会话。先在仓库根目录运行这两条命令：\n"
-            "git fetch origin +refs/heads/%s:refs/remotes/origin/%s\n"
-            "git show %s:%s/prompt.md\n"
-            "第二条的输出就是完整的任务说明，从头读完，逐条照做。会话ID %s，第 %d 次尝试，认领号 %d，协同提交 %s。"
-            "两条命令有一条失败，说明你不在正确的仓库里：不要改任何文件，直接说明原因并结束。") % (
+    return ("你是被单独派来完成一项任务的执行会话。先在仓库根目录依次运行两条命令：`git fetch origin +refs/heads/%s:refs/remotes/origin/%s` 和 "
+            "`git show %s:%s/prompt.md`。第二条的输出就是完整的任务说明，从头读完，逐条照做。"
+            "会话ID %s，第 %d 次尝试，认领号 %d，协同提交 %s。两条命令有一条失败，说明你不在正确的仓库里：不要改任何文件，说明原因并结束。") % (
                 branch, branch, commit, d, sid, attempt, claim, commit)
 
 
