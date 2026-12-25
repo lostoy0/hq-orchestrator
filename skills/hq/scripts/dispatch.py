@@ -1029,6 +1029,8 @@ class Dispatcher:
             self.nudger.close()
             for key in list(self.held):
                 self.drop(key, "不再跟踪")
+            if self.home.lock_fh:
+                self.home.lock_fh.close()
 
     def loop(self):
         if self.home.stopped():
