@@ -10,6 +10,11 @@ D = os.environ["FAKE_AGY_DIR"]
 if sys.argv[1:] == ["--version"]:
     print("2.1.355 (Claude Code)")
     sys.exit(0)
+if sys.argv[1] == "-p":                                   # 给已有的云端会话送一句话
+    with open(os.path.join(D, "calls.jsonl"), "a") as fh:
+        fh.write(json.dumps({"argv": sys.argv[1:], "sid": "wake", "nested": "CLAUDECODE" in os.environ}, ensure_ascii=False) + "\n")
+    print(json.dumps({"ok": True, "session_id": "x"}))
+    sys.exit(0)
 if not (os.isatty(0) and os.isatty(1)):
     sys.exit("Error: --cloud requires an interactive terminal.")
 prompt = sys.argv[sys.argv.index("--cloud") + 1]

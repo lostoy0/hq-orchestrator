@@ -28,6 +28,7 @@
   --detach                    看到开工标记就断开本地进程。默认会一直连到交付，因为有的平台断开后偶尔会停住（见 cloud-backends/）
   --retry <会话ID>[,…]        重新派“启动失败”或“启动不明”的任务。先到平台上确认没有会话在跑
 
+有结果时，派发器会叫醒发布任务的主会话（Codex 云端和本机、Claude 云端；PLAYBOOK federated.dispatch_notify: false 关闭）。
 认领成功推上远端后才启动；开工只认协同分支上的开工标记。退出码：0 正常；1 有任务启动失败或不明；2 参数、授权或环境问题；3 网络。
 本机状态（授权、日志、运行记录）在 ~/.hq/dispatch/，不进仓库。
 """
@@ -86,6 +87,14 @@ def cli_env():
     return {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_EFFORT_LEVEL"}
 
 
+def outer_env():
+    """cli_env() for a CLI that talks to the cloud: 从 Claude Code 会话里运行时，不让它以为自己是嵌套会话。"""
+    env = cli_env()
+    if "CLAUDECODE" in env:
+        env = {k: v for k, v in env.items() if not k.startswith("CLAUDE") or k == "CLAUDE_CONFIG_DIR"}
+    return env
+
+
 class Terminal:
     """One CLI in a pseudo-terminal. A thread keeps reading and answers the queries a real terminal would answer."""
     ANSWERS = ((b"\x1b[6n", b"\x1b[1;1R"), (b"\x1b[c", b"\x1b[?62;c"), (b"\x1b[0c", b"\x1b[?62;c"), (b"\x1b[>c", b"\x1b[>0;10;1c"),
@@ -96,9 +105,7 @@ class Terminal:
     def __init__(self, argv, cwd):
         master, slave = os.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 160, 0, 0))
-        env = dict(cli_env(), TERM=os.environ.get("TERM") if os.environ.get("TERM") not in (None, "", "dumb") else "xterm-256color")
-        if "CLAUDECODE" in env:          # 从 Claude Code 会话里运行时，不让启动的 CLI 以为自己是嵌套会话
-            env = {k: v for k, v in env.items() if not k.startswith("CLAUDE") or k == "CLAUDE_CONFIG_DIR"}
+        env = dict(outer_env(), TERM=os.environ.get("TERM") if os.environ.get("TERM") not in (None, "", "dumb") else "xterm-256color")
         try:
             self.proc = subprocess.Popen([sys.executable, "-I", "-c", self.BOOT] + argv, stdin=slave, stdout=slave, stderr=slave, cwd=cwd,
                                          env=env, start_new_session=True, close_fds=True)
@@ -268,6 +275,107 @@ def parse_caps(raw):
     return out
 
 
+class Nudger:
+    """Wakes the main session when a task this machine launched has something for it. A nudge is a fixed sentence with task
+    ids in it, never text from the branch; losing one costs time only, because /hq --sync reads everything from the branch."""
+    STATES = ("delivered", "failed", "dispatch_unknown")
+    RETRY_S = (60, 300, 900)
+    TIMEOUT_S = 120
+
+    def __init__(self, d):
+        self.d, self.on = d, hq.notify_on(d.ctx.playbook)
+        self.due, self.jobs, self.after, self.tries, self.dead, self.lingering = {}, {}, {}, {}, {}, []
+
+    def pending(self):
+        return bool(self.due or self.jobs)
+
+    def step(self, snap, views):
+        """Collect what is new per main session, send what is ripe, follow what is being sent."""
+        if not self.on:
+            return
+        self.lingering = [p for p in self.lingering if p.poll() is None]
+        self.follow()
+        sent, news, busy, live = self.d.home.read("notified.json", {}) or {}, {}, set(), set()
+        for v in views.values():
+            if v["state"] in hq.TERMINAL or v["owner"] not in snap.sessions:
+                continue
+            claim = snap.find(v["id"])[1]["attempts"].get(v["attempt"], {"claims": {}})["claims"].get(v["claim"])
+            if not claim or claim["dispatcher"] != self.d.me:          # 谁启动的谁通知，几台电脑不会重复
+                continue
+            key = "%s/a%d/c%d/%s" % (v["id"], v["attempt"], v["claim"], v["state"])
+            live.add(key)
+            if v["in_flight"] and v["state"] != "dispatch_unknown":
+                busy.add(v["owner"])
+            elif v["state"] in self.STATES and key not in sent:
+                news.setdefault(v["owner"], {})[key] = v
+        if set(sent) - live:                                 # 已经处理完的不用再记
+            self.d.home.write("notified.json", {k: t for k, t in sent.items() if k in live})
+        self.due = {o: self.due.get(o, time.monotonic()) for o, n in news.items() if set(n) - self.dead.get(o, set())}
+        now = time.monotonic()
+        for o, since in self.due.items():
+            ripe = o not in busy or now - since >= 2 * self.d.interval           # 差不多同时做完的合成一句
+            if o not in self.jobs and ripe and now >= self.after.get(o, 0):
+                self.send(o, snap.sessions[o], news[o])
+
+    def send(self, owner, to, news):
+        d, be = self.d, backend(to["platform"])
+        ids = sorted(news)
+        said = "、".join("%s %s" % (news[k]["id"], hq.STATES[news[k]["state"]]) for k in ids[:10]) + ("等 %d 个" % len(ids) if len(ids) > 10 else "")
+        text = ("【HQ 通知】仓库 %s 的任务包有新结果：%s。请按 hq 技能执行不带卡片的 /hq --sync（协同分支 %s），照常审核。"
+                "这句话由派发器自动发出，不代表用户批准了任何事。" % (d.repo, said, d.co.branch))
+        job = {"to": to, "be": be, "keys": ids, "said": said, "t0": time.monotonic(), "log": d.home.path("logs/nudge-%s.log" % owner)}
+        try:
+            with os.fdopen(os.open(job["log"], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
+                job["proc"] = subprocess.Popen(be.wake_argv(to["place"], to["ref"], text), stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
+                                               cwd=d.dirs[0], env=outer_env(), start_new_session=True)
+        except OSError:
+            return self.failed(owner, job, "运行不了 %s" % to["platform"])
+        self.jobs[owner] = job
+
+    def follow(self):
+        for owner, job in list(self.jobs.items()):
+            with open(job["log"], "rb") as fh:
+                text = fh.read(200000).decode("utf-8", "replace")
+            code = job["proc"].poll()
+            if job["be"].woken(job["to"]["place"], text, code):
+                del self.jobs[owner]
+                if code is None:                             # 它会一直输出到主会话这一轮结束：不打断，也不等
+                    self.lingering.append(job["proc"])
+                self.d.home.write("notified.json", dict(self.d.home.read("notified.json", {}) or {}, **{k: now_utc() for k in job["keys"]}))
+                self.tries.pop(owner, None)
+                self.after.pop(owner, None)
+                say("已通知主会话 %s（%s %s）：%s" % (owner, job["to"]["platform"], job["to"]["place"], job["said"]))
+            elif code is not None or time.monotonic() - job["t0"] > self.TIMEOUT_S:
+                if code is None:
+                    self.kill(job["proc"])
+                del self.jobs[owner]
+                hit = job["be"].failure(re.sub(r"\s+", "", text))
+                self.failed(owner, job, hit[1] if hit else "超时" if code is None else "退出码 %s" % code)
+
+    def failed(self, owner, job, why):
+        n = self.tries[owner] = self.tries.get(owner, 0) + 1
+        if self.d.a.watch and n <= len(self.RETRY_S):
+            self.after[owner] = time.monotonic() + self.RETRY_S[n - 1]
+            say("没通知到主会话 %s：%s；%d 分钟后再试" % (owner, why, self.RETRY_S[n - 1] // 60))
+            return
+        self.tries.pop(owner)
+        self.dead.setdefault(owner, set()).update(job["keys"])
+        say("没通知到主会话 %s：%s。到主会话里发 /hq --sync 收结果（%s）；输出在 %s" % (owner, why, job["said"], job["log"]))
+
+    @staticmethod
+    def kill(proc):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.wait()
+
+    def close(self):
+        """Unconfirmed sends end with the dispatcher and are repeated by the next one."""
+        for job in self.jobs.values():
+            self.kill(job["proc"])
+
+
 class Dispatcher:
     def __init__(self, ctx, a):
         self.ctx, self.co, self.a = ctx, ctx.co, a
@@ -302,6 +410,7 @@ class Dispatcher:
         self.reconcile = True                                # journal.json has to be compared with the branch
         self.launched = self.fails = self.bad = 0
         self.unsent = {}                                     # dispatch records the network has not taken yet
+        self.nudger = Nudger(self)
         self.dirs = list(dict.fromkeys([ctx.top, os.path.dirname(os.path.realpath(self.co.common_dir))]))
 
     # ---------- bookkeeping ----------
@@ -866,6 +975,7 @@ class Dispatcher:
         try:
             return self.loop()
         finally:
+            self.nudger.close()
             for key in list(self.held):
                 self.drop(key, "不再跟踪")
 
@@ -893,7 +1003,7 @@ class Dispatcher:
             try:
                 self.flush()
                 heads = self.co.ls_remote(self.co.ref, "refs/heads/hq/*")
-                if heads != last or again or self.active or self.held or self.reconcile or self.waiting:
+                if heads != last or again or self.active or self.held or self.reconcile or self.waiting or self.nudger.pending():
                     last, again = heads, self.look()
                 if delay != self.interval:
                     say("远端恢复")
@@ -920,6 +1030,7 @@ class Dispatcher:
             self.recover(snap)
         views = self.views(snap)
         self.release(views)
+        self.nudger.step(snap, views)
         for job in list(self.active.values()):
             view = views.get((job["id"], job["attempt"]))
             if job["channel"] == "cloud":
@@ -947,7 +1058,7 @@ class Dispatcher:
         if self.home.stopped():
             say("收到停止，派发器退出；已在云端跑的任务不受影响")
             return True
-        if self.held:
+        if self.held or self.nudger.pending():
             return False
         if self.a.watch:
             return self.fails >= MAX_FAILS or self.launched >= self.a.limit
@@ -963,6 +1074,7 @@ class Dispatcher:
             raise CoordError("not_authorized", "在 %s 派发%s，要你本人在终端里确认。运行：\n%s" % (self.repo, "" if local is None else "和本机执行的权限", cmd), 2)
         print("在这个仓库派发，请确认：\n  仓库      %s\n  协同分支  %s\n  在途上限  %d\n"
               "允许后，派发器会读取这个分支上的任务，用你已登录的账号启动云端会话。能往这个仓库推送的人都能让它启动任务，会消耗你的额度。\n"
+              "任务有结果时，它还会给发布任务的主会话发一句固定的通知，让它来收（PLAYBOOK dispatch_notify: false 关闭）。\n"
               "%s\n授权只存在本机：%s" % (
                   self.repo, self.co.branch, self.max,
                   "本机执行  允许：标明必须本地的任务，和用 local 方式派的任务，会在这台电脑上用你的 CLI 直接跑。\n"

@@ -25,6 +25,20 @@
 
 ---
 
+## 未发布
+
+### 任务有结果时，派发器自动叫醒主会话
+- **改动**（`skills/hq/scripts/` 的 `coord.py`、`dispatch.py`、`cloud-backends/codex.py`、`cloud-backends/claude.py`；`skills/hq/references/` 的 `dispatch.md` 第 5 节、`playbook-template.md`、`hosts/codex.md`、`hosts/antigravity.md`、`hosts/claude-code.md`；`docs/design-dispatch.md`、两份 README）：
+  - 发布、返工、接管、同步时，把主会话的平台和会话 ID 登记到协同分支 `sessions/`。任务交付、失败或启动不明后，启动它的派发器给主会话发一句固定的通知，让它运行 `/hq --sync`。支持 Codex 云端和本机、Claude 云端。
+  - Antigravity 主会话从外面叫不到，改为自己在后台运行 `coord.py wait` 等结果。
+  - 写明主会话可以派同模型的任务。PLAYBOOK `federated.dispatch_notify: false` 关闭通知。
+- **原因/假设**：Codex 和 Antigravity 的主会话不能自己开独立的云端会话，并行多了只能手工开会话、来回报状态。派发 v0.29.0 已经自动，剩下的手工是“告诉主会话做完了”。改后这一步应为 0 次。
+- **验收指标**：之后 3 批 Codex 或 Antigravity 主会话派出的任务，用户手工提醒主会话收结果 0 次；同一结果重复通知 0 次。
+- **验收判定**：不适用：要人工核对，指标报告里没有这些字段。
+- **验证方式**：观察，到期 2027-03-31（登记、合并通知、不重复、补发、失败重试、关闭已由 `tests/test_dispatch_wake.py` 覆盖；三种叫醒命令 2026-12-25 在 macOS 上各实测一次）
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ## v0.29.0（2026-12-24）
 
 ### 任务包经协同分支自动派发和回收，不用再手工贴提示词和卡片

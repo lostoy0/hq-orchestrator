@@ -19,6 +19,9 @@
   coord.py show     --id ID [--prompt]                     看一个任务的全部记录，或手工启动用的提示词
   coord.py archive  [--pack P]     coord.py validate      coord.py whoami
 
+发布、返工、接管、同步时顺手把“这个主会话在哪”登记到协同分支，派发器有新结果就去叫醒它（Codex、Claude 云端；见 wake_address）。
+HQ_WAKE=off 不登记，HQ_WAKE=codex:local:<线程ID> 这样写可以手工指定；PLAYBOOK federated.dispatch_notify: false 整个关掉。
+
 在哪跑（--where，默认 PLAYBOOK federated.dispatch_where，再默认 auto）：auto 走云端，只有计划里标了 must_local 的任务在本机跑；
 local 整批在本机跑。cloud 是 auto 的另一种写法。云端失败不会自动改到本机。平台不能准确指定模型和思考深度的，一律不发布。
 
@@ -153,6 +156,8 @@ def _obj(v):
 ID, SHA, BR = _s(64, ID_RE, False), _s(64, SHA_RE, False), _s(200, BRANCH_RE, False)
 REPO_ID_RE = re.compile(r"\A[A-Za-z0-9._:/@~-]{1,300}\Z")
 MODEL_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,100}\Z")
+WAKE_REF = r"[0-9A-Za-z][0-9A-Za-z_-]{7,79}"
+WAKE = (("codex", "cloud"), ("codex", "local"), ("claude", "cloud"))      # 能从外面叫醒的主会话，做法在 cloud-backends/<平台>.py
 TOOL_RE = re.compile(r"\Atools/exec-[0-9a-f]{16}\.py\Z")
 HEX64 = re.compile(r"\A[0-9a-f]{64}\Z")
 OPT = True
@@ -188,6 +193,8 @@ SCHEMAS = {   # kind → {字段: (检查, 可选?)}；字段清单是固定的�
     "discard": {"id": (ID,), "by": (ID,), "at": (_ts,), "reason": (_s(1000, None, False),)},
     "hold": {"id": (ID,), "owner": (ID,), "title": (_s(300),), "writes": (_paths,), "convergent": (_paths,), "created_at": (_ts,),
              "source": (_one("manual", "lock_table"),)},
+    "session": {"owner": (ID,), "platform": (_one("codex", "claude"),), "place": (_one("cloud", "local"),), "ref": (_s(80, re.compile(r"\A%s\Z" % WAKE_REF), False),),
+                "at": (_ts,)},
     "pause": {"paused": (_bool,), "by": (ID,), "at": (_ts,), "reason": (_s(1000),)},
 }
 
@@ -260,6 +267,7 @@ FILES = (   # (路径模式, kind, 写入方, 写一次)
     (_pat(r"(?P<sid>[^/]+)/a(?P<n>\d+)/(?P<name>start|result)\.json"), "*", "executor", True),
     (_pat(r"(?P<sid>[^/]+)/a(?P<n>\d+)/result\.md"), None, "executor", True),
     (re.compile(r"\Aholds/(?P<owner>[^/]+)/(?P<hid>[^/]+)\.json\Z"), "hold", "hq", False),
+    (re.compile(r"\Asessions/(?P<owner>[^/]+)\.json\Z"), "session", "hq", False),
     (re.compile(r"\Acontrol/pause\.json\Z"), "pause", "hq", False),
     (re.compile(r"\Ameta\.json\Z"), "meta", "hq", True),
     (re.compile(r"\AREADME\.md\Z"), None, "hq", False),
@@ -324,7 +332,7 @@ class Snap:
 
     def __init__(self, co, commit, heads=None, from_branch=None):
         self.co, self.commit, self.basis = co, commit, dict(co.basis)
-        self.packs, self.holds, self.pause, self.problems = {}, {}, None, []
+        self.packs, self.holds, self.sessions, self.pause, self.problems = {}, {}, {}, None, []
         self.tree = co.tree(commit) if commit else {}
         if commit:
             self._load()
@@ -412,6 +420,12 @@ class Snap:
                 self.problems.append("%s：%s" % (path, err))
             else:
                 self.holds[(rec["owner"], rec["id"])] = rec
+            return
+        if kind == "session":
+            if err:
+                self.problems.append("%s：%s" % (path, err))
+            else:
+                self.sessions[rec["owner"]] = rec
             return
         if kind == "pause":
             if err:          # an unreadable stop sign is still a stop sign
@@ -836,6 +850,58 @@ def hold_changes(ctx, snap):
     return out
 
 
+# ---------- where to wake the main session ----------
+def notify_on(playbook):
+    return str(playbook.get("dispatch_notify", True)).strip().lower() not in ("false", "no", "off", "0")
+
+
+def wake_address(env=os.environ):
+    """(platform, place, ref) of the session this command runs in; None when nothing says; "off" when the user said no."""
+    given = (env.get("HQ_WAKE") or "").strip()
+    if given.lower() == "off":
+        return "off"
+    if given:
+        plat, _, rest = given.partition(":")
+        place, _, ref = rest.partition(":")
+        if (plat, place) not in WAKE or not re.fullmatch(WAKE_REF, ref):
+            raise CoordError("bad_wake", "HQ_WAKE 写成 off，或 <平台>:<cloud|local>:<会话ID>（可用 %s）: %r" % (
+                "、".join(":".join(w) for w in WAKE), given[:120]), 2)
+        return plat, place, ref
+    ref = env.get("CODEX_THREAD_ID") or ""
+    m = re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-([0-9a-f])[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}", ref)
+    if m and m.group(1) in "78":                            # 实测：本机线程是 v7 UUID，云端线程是 v8；别的版本不猜
+        return "codex", "cloud" if m.group(1) == "8" else "local", ref
+    ref = env.get("CLAUDE_CODE_REMOTE_SESSION_ID") or ""
+    if re.fullmatch(r"(?:cse|session)_[0-9A-Za-z]{8,64}", ref):
+        return "claude", "cloud", ref
+    return None
+
+
+def session_changes(ctx, snap):
+    """{path: bytes} that makes the branch say where this main session can be woken; {} when it already does."""
+    me = ctx.owner
+    path, old, now = "sessions/%s.json" % me, snap.sessions.get(me), wake_address() if notify_on(ctx.playbook) else "off"
+    if now is None:                                         # 换到普通终端里跑一条命令，不等于主会话搬家了
+        return {}
+    if now == "off":
+        return {path: None} if path in snap.tree else {}
+    plat, place, ref = now
+    if old and (old["platform"], old["place"], old["ref"]) == now:
+        return {}
+    return {path: dump(record("session", owner=me, platform=plat, place=place, ref=ref, at=now_utc()))}
+
+
+def note_session(ctx, snap):
+    """Keep the address fresh while this main session still has open tasks. Never the reason a sync fails."""
+    if not any(v["owner"] == ctx.owner and v["holds_scope"] for v in snap.views()) or not session_changes(ctx, snap):
+        return
+    try:
+        ctx.co.transact(lambda tip: session_changes(ctx, Snap(ctx.co, tip, ctx.co.heads)) if tip else {}, "主会话位置\n\nHQ-Actor: hq:%s" % ctx.owner)
+    except CoordError as e:
+        if e.code == "history_rewritten":
+            raise
+
+
 def conflicts_text(conflicts):
     out = []
     for c in conflicts:
@@ -1091,6 +1157,8 @@ def cmd_publish(ctx):
         if not tip:
             files = {"meta.json": dump(record("meta", branch=co.branch, created_at=now_utc())), "README.md": README.encode()}
         files.update(hold_changes(ctx, snap))
+        files.update(session_changes(ctx, snap))
+        seen["wake"] = snap.sessions.get(me)
         for b, plat, brief in items:
             info = {"repo": repo, "where": where, "pack_id": pack_id, "base_sha": base, "start_from": base, "attempt": 1}
             fs, tool, data = attempt_files(ctx, st, b, info, brief, plat, b["model"], b["effort"], "")
@@ -1118,6 +1186,11 @@ def cmd_publish(ctx):
                       "effort": b["effort"], "code_branch": "hq/" + b["id"], "where": "local" if b.get("must_local") else where,
                       "must_local": b.get("must_local", ""), "writes": b["writes"]} for b, p, _t in items],
            "in_flight_before": counts(seen["before"]), "warnings": warnings, "paused": bool(seen["paused"])}
+    raw = seen["files"].get("sessions/%s.json" % me, b"")
+    wake = json.loads(raw) if raw else None if raw is None else seen["wake"]
+    out["notify"] = "%s %s" % (wake["platform"], wake["place"]) if wake else None
+    if not wake:
+        warnings.append("派发器叫不醒这个主会话：用 coord.py wait 在后台等结果，或定时、手动 /hq --sync（references/dispatch.md 第 5 节）")
     here = [b["id"] for b, _p, _t in items if b.get("must_local") or where == "local"]
     if here:
         warnings.append("%s 会在派发器所在的电脑上跑：那台电脑要有本机执行的权限（dispatch.py --allow-local）" % "、".join(here))
@@ -1335,6 +1408,7 @@ def cmd_sync(ctx):
             raise CoordError("bad_arg", "--from-branch 要写成 <会话ID>=<分支>: %r" % x, 2)
         given[sid] = br
     snap = ctx.need()
+    note_session(ctx, snap)
     if a.discover:
         given = dict(discover(ctx, snap), **given)
     extra = co.ls_remote(*["refs/heads/" + b for b in given.values()]) if given else {}
@@ -1684,6 +1758,7 @@ def cmd_rework(ctx):
             files[tool] = data
         if v["state"] != "rework":
             files.update(close_changes(ctx, snap, a.id, "rework", " ".join(note.split())[:1000]))
+        files.update(session_changes(ctx, snap))
         out.update(ok=True, id=a.id, attempt=n, platform=plat, model=model, effort=effort, start_from=start,
                    where="local" if task["must_local"] else where)
         if v["in_flight"]:
@@ -1710,8 +1785,8 @@ def cmd_takeover(ctx):
         if cur == me:
             return {}
         seq = len(p["owners"]) + 1
-        return {"%s/%s/owners/%04d.json" % ("archive" if p["archived"] else "packs", a.pack, seq): dump(
-            record("owner", pack_id=a.pack, seq=seq, owner=me, previous=cur, at=now_utc(), reason=a.reason))}
+        return dict(session_changes(ctx, snap), **{"%s/%s/owners/%04d.json" % ("archive" if p["archived"] else "packs", a.pack, seq): dump(
+            record("owner", pack_id=a.pack, seq=seq, owner=me, previous=cur, at=now_utc(), reason=a.reason))})
     co.transact(build, "接管 %s\n\nHQ-Actor: hq:%s" % (a.pack, me))
     snap = ctx.need()
     return dict(out, locks=rebuild_locks(ctx, snap), basis=snap.basis)

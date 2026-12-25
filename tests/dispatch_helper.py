@@ -40,7 +40,7 @@ class DispatchBase(unittest.TestCase):
         with open(os.path.join(self.home, ".gitconfig"), "w") as fh:
             fh.write("[user]\n\tname = t\n\temail = t@example.invalid\n[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n"
                      "[protocol \"file\"]\n\tallow = always\n[gc]\n\tauto = 0\n[advice]\n\tdetachedHead = false\n")
-        keep = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "HQ_"))}
+        keep = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "HQ_", "CODEX_", "CLAUDE_CODE_REMOTE"))}
         env = dict(keep, HOME=self.home, HQ_COORD_PAUSE="0", HQ_REPO_VISIBILITY="private", GIT_CONFIG_NOSYSTEM="1",
                    HQ_DISPATCH_HOME=os.path.join(self.home, "dispatch"))
         old = dict(os.environ)

@@ -657,6 +657,8 @@ python3 "$D/federated-locks.py" render-prompt --file .hq/federated-locks.json --
    ```
 3. 回到主会话：`/hq --sync` 收结果，检查越界、审核、合入，和贴卡片时一样。随时用 `/hq --sync --status` 看全部任务；终端里是 `python3 "$D/coord.py" status`。
 
+- 任务和主会话用同一个模型也能派：在 Codex 里用 `--model codex`，在 Antigravity 里用 `--model antigravity`，每个任务各开一个云端会话，不占主会话的机器。
+- 有结果时，派发器会叫醒主会话去收（Codex 云端和本机、Claude 云端）；Antigravity 主会话自己在后台等。不想要就在 PLAYBOOK 写 `dispatch_notify: false`。
 - 任务在哪跑只看命令，不看难度。`--where auto`（默认）走平台的云端，`--where local` 整批在你本机跑。计划里标明必须本地的任务（`must_local`，写明原因）总在你本机跑。
 - 云端用不了时，任务停下并写明原因，不会自动改到你本机；派发器会打印改到本机的命令，用不用由你定。
 - 模型和思考深度必须能准确指定，否则拒绝派发。Antigravity、Claude Code、Codex（0.180.0 或更新）云端和本机都行，DeepSeek 只能在本机；Kimi、Cursor、OpenCode 会被拒绝，手贴提示词照常可用。

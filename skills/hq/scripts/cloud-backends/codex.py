@@ -9,7 +9,9 @@
 - 云端默认的文件系统是只读的（包括 .git），要在会话里申请权限才能写，由平台自动审批；克隆到临时目录再做可以提交，
   也能真实推送。NOTE 放在提示词最前面讲明这件事；luna 看了也常常不申请权限就结束；
 - `thread/start failed: … request outcome may be unknown`：会话可能已经建了，按“启动不明”处理。
-没有实测过的：下面 FAILURES 里除“深度不支持”以外的提示文字，取自 0.180.0 源码或同类提示。
+叫醒主会话实测（0.180.0，macOS，2026-12-25，各一次）：云端 `exec resume --cloud --json <线程ID> "<话>"` 13 秒收到回复，会话 ID、模型和深度不变；
+本机 `codex queue --thread <线程ID> --message "<话>"`，打开着的界面 5 秒内自己开始新一轮，不用 `--resume`。
+没有实测过的：主会话正忙时送话；下面 FAILURES 里除“深度不支持”以外的提示文字，取自 0.180.0 源码或同类提示。
 """
 import os
 import re
@@ -57,6 +59,18 @@ def probe(dirs):
 
 def argv(job):
     return [binary(), "exec", "--cloud", "--json", "-m", job["model"], "--effort", job["effort"], NOTE + job["prompt"]]
+
+
+def wake_argv(place, ref, text):
+    """The command that puts `text` into an existing main session. Model and depth stay as the session has them."""
+    if place == "local":
+        return [binary(), "queue", "--thread", ref, "--message", text]
+    return [binary(), "exec", "resume", "--cloud", "--json", ref, text]
+
+
+def woken(place, text, code):
+    """True once the session has the message. The cloud command keeps printing until the main session's turn ends."""
+    return code == 0 or place == "cloud" and bool(re.search(r'"type"\s*:\s*"(?:turn\.started|item\.)', text))
 
 
 def created(text):

@@ -18,7 +18,7 @@
 | message_worker | 原生子代理：`send_message`（按官方配置 `agents.interrupt_message` 默认 true，会打断子代理当前这一轮再处理新消息）。W 通道不支持 | `stop` 后带补充信息重新 `start`（新 id）|
 | stop_worker | 原生：`interrupt_agent`（返回 `previous_status`，之后 `list_agents` 显示 `interrupted`，正在跑的命令被中止；实测 `sleep 120` 约 30 秒处被停下）。W 通道：`cli-worker.sh stop --id <id>`（对 worker 的整个进程组和带本次尝试标记的残留进程 TERM，10 秒后 KILL；worktree 和分支保留，确认不要了用 `clean --id <id>` 删）| 等它自然结束，不合并其结果 |
 | worker_usage | 原生子代理：`codex exec --json` 里宿主 `turn.completed` 的 usage **只含宿主自己**，不含子代理；子代理的线程 id 在 `collab_tool_call`（`tool: spawn_agent`）事件的 `receiver_thread_ids` 里，用量读 `~/.codex/sessions/**/rollout-*-<线程id>.jsonl` 最后一条 `token_count` 事件的 `info.total_token_usage`（字段与 `turn.completed.usage` 相同，口径同下）。交互会话没有 `--json` 时，从宿主 rollout 的 `spawn_agent` 调用找线程。W 通道：`cli-worker.sh usage --id <id>`，解析 `out.jsonl` 里 `turn.completed` 的 usage；tokens = input + output + cache_write，不含 cache_read（codex 的 `input_tokens` 含 cached，脚本已扣除；output 已含 reasoning，不重复加；usage 是线程累计值，单次 exec 取最后一条）；cost_usd 一般拿不到。| 拿不到填 null，不估算 |
-| schedule_checkin | Codex 很可能没有定时唤醒能力（待核实）| 主会话在等待期间运行 `cli-worker.sh wait --timeout <巡检间隔分钟>`：有 worker 结束就处理，超时就核对进度与资源后接着等；也可定期 `list` |
+| schedule_checkin | 没有定时唤醒，后台命令结束也不会叫醒会话（2026-12-25 实测，本机 0.180.0）。用 `/hq --pack … --publish` 派出去的任务，派发器会来叫醒主会话，见 `../dispatch.md` 第 5 节 | 主会话在等待期间运行 `cli-worker.sh wait --timeout <巡检间隔分钟>`：有 worker 结束就处理，超时就核对进度与资源后接着等；也可定期 `list` |
 | remote_workers | `codex exec --cloud --json -m <模型> --effort <深度>`，要 codex 0.180.0 或更新，见第 9 节。通常经 `dispatch.py` 用（`../dispatch.md`） | 用 W 通道在本机跑，或主会话串行 |
 | local_machine | 不适用：Codex CLI 本来就在本地运行 | — |
 | concurrency_limit | `agents.max_concurrent_threads_per_session`（旧名 `agents.max_threads`）；不设置时实测最多同时 3 个子代理（不含宿主），第 4 个 `spawn_agent` 返回 `agent thread limit reached`，等一个结束再派。并发数取它与 `resources.sh` 算出的槽位的较小值 | 无法读取配置时按 resources.sh 槽位 |
@@ -171,4 +171,6 @@
 - **云端默认只读**，连 `.git` 也写不了；写文件、联网要在会话里申请权限，由平台自动审批。派发器在启动提示词最前面写明这一点，并让它先克隆到临时目录，在克隆里做、提交、推送。
 - 经派发器真实推送：sol·high 约 1.5 分钟开工，正常交付。**luna·medium 3 次都没开工**（两次遇到只读没申请权限就结束，一次说云端环境不可用），按“启动不明”登记；云端代码任务不要用 luna。
 - 报 `request outcome may be unknown` 时会话可能已经建了，按“启动不明”处理，不自动重派。
+- **叫醒 Codex 主会话**（2026-12-25 实测，各一次）：云端 `codex exec resume --cloud --json <线程ID> "<话>"`，约 13 秒回复，线程 ID、模型和深度不变；本机 `codex queue --thread <线程ID> --message "<话>"`，打开着的界面 5 秒内自己开始新一轮。会话里 `CODEX_THREAD_ID` 就是自己的线程 ID，本机是 v7 UUID，云端是 v8，脚本据此分辨。
+- **Codex 本机当主会话**：默认沙箱不联网，`coord.py` 取不到也推不上协同分支，要在沙箱外运行。`approval_policy = "never"` 时不会弹确认，只能由用户自己在 `~/.codex/rules/` 里加一条放行（写实际的绝对路径）：`prefix_rule(pattern=["python3", "<hq 技能目录>/scripts/coord.py"], decision="allow")`。`--with-codex-rules` 不带这一条：它让 Codex 能联网推送协同分支，由用户决定。不要替用户加。
 - 额度不足、没登录、账号不能用云端的提示文字取自源码或同类提示，没有实际遇到过。

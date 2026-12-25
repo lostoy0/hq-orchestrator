@@ -657,6 +657,8 @@ Pasting prompts and cards by hand can be replaced by a coordination branch in th
    ```
 3. Back in HQ: `/hq --sync` collects results, checks scope, reviews and merges, exactly as with cards. `/hq --sync --status` shows every pack at any time; in a terminal it is `python3 "$D/coord.py" status`.
 
+- Tasks may use the same model as the HQ session: `--model codex` inside Codex, `--model antigravity` inside Antigravity. Each task gets its own cloud session and takes nothing from the HQ machine.
+- When there are results, the dispatcher wakes the HQ session to collect them (Codex cloud and local, Claude cloud); an Antigravity HQ session waits in the background by itself. Set `dispatch_notify: false` in the PLAYBOOK to turn this off.
 - Where a task runs depends on the command, not on its difficulty. `--where auto` (default) uses the platform's cloud; `--where local` runs the whole batch on your machine. A task the plan marks as local-only (`must_local`, with the reason) always runs on your machine.
 - When the cloud cannot take a task, it stops and says why. It never moves to your machine by itself; the dispatcher prints the command that would do it.
 - The exact model and thinking depth must be settable, or the task is refused. Antigravity, Claude Code and Codex (0.180.0 or later) work in the cloud and locally, DeepSeek only locally. Kimi, Cursor and OpenCode are refused; pasting prompts by hand still works for them.
