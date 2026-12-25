@@ -8,10 +8,10 @@
 #     不联网（curl 退出码 6/7）；无界面模式下需要提权的命令被自动拒绝；
 #   - danger-full-access → --dangerously-skip-permissions：已实机核实，可无提示写文件并执行 git commit；
 #   - `agy models` 列出的多数模型 ID 带思考深度后缀（如 gemini-4-hydrogen-high）；再传不同的 --effort 报
-#     "conflicts with --effort"（同名的可以），所以带后缀时一律不传；gemini-pro-orchestrator* 不支持 --effort（退出码 1）；
+#     "conflicts with --effort"（同名的可以），所以带后缀时一律不传，和 --effort 对不上就拒绝启动；gemini-pro-orchestrator* 不支持 --effort（退出码 1），给了就拒绝；
 #   - 不带后缀的模型名（如 gemini-4-hydrogen）可加 --effort，但只接受该模型族有的档位，其他的报
 #     "has no \"<档>\" effort"、退出码 1：helium / hydrogen / neon 为 low–xhigh，carbon 和 claude-opus/sonnet 为 low–high，
-#     都没有 none 和 max（agy --help 列的 none|…|max 是总集合）。已知模型族按下面 agy_efforts 就近取档，未知的原样传；
+#     都没有 none 和 max（agy --help 列的 none|…|max 是总集合）。已知模型族没有那一档就拒绝启动（见 agy_efforts），未知的原样传；
 #   - --mode auto 对测试付费账号仍不可用（告警并退回默认模式），不使用；服务端容量不足时报 503、退出码 3，可稍后重试；
 #   - 被 stop 中断时 agy 输出 status="ERROR" 且 usage 全 0 的 result 事件，be_usage 忽略该 0 值，退回已完成的 step_update 或 null。
 be_argv() {
@@ -24,23 +24,17 @@ be_argv() {
     danger-full-access) argv+=(--dangerously-skip-permissions);;
   esac
   if [ -n "$EFFORT" ]; then
-    local sup fit
+    local sup
     sup=$(agy_efforts "$MODEL")
     if [[ $MODEL =~ -(low|medium|high|xhigh|max)$ ]]; then
-      [ "${BASH_REMATCH[1]}" = "$EFFORT" ] || NOTES="${NOTES}antigravity 模型名 ${MODEL} 已含思考深度，忽略 --effort ${EFFORT}（要换深度请换模型名或用不带后缀的名字）；"
+      [ "${BASH_REMATCH[1]}" = "$EFFORT" ] || { EFFORT_ERR="antigravity 模型名 ${MODEL} 已含思考深度，和 --effort ${EFFORT} 对不上：换模型名，或用不带后缀的名字"; return 2; }
     elif [[ $MODEL == gemini-pro-orchestrator* ]]; then
-      NOTES="${NOTES}antigravity 模型 ${MODEL} 不支持 --effort，忽略 --effort ${EFFORT}；"
+      EFFORT_ERR="antigravity 模型 ${MODEL} 不能指定思考深度（--effort ${EFFORT}）"; return 2
     else
-      case $EFFORT in
-        none|low|medium|high|xhigh|max)
-          if [ -n "$sup" ]; then
-            fit=$(agy_fit_effort "$EFFORT" "$sup")
-            [ "$fit" = "$EFFORT" ] || NOTES="${NOTES}antigravity 模型 ${MODEL} 只有思考深度 ${sup// /|}，--effort ${EFFORT} 改用 ${fit}；"
-            argv+=(--effort "$fit")
-          else
-            argv+=(--effort "$EFFORT")
-          fi;;
-        *) NOTES="${NOTES}antigravity 只支持思考深度 none|low|medium|high|xhigh|max，忽略 --effort ${EFFORT}；";;
+      [ -n "$sup" ] || sup="none low medium high xhigh max"
+      case " $sup " in
+        *" $EFFORT "*) argv+=(--effort "$EFFORT");;
+        *) EFFORT_ERR="antigravity 模型 ${MODEL} 没有思考深度 ${EFFORT}（可用：${sup// /、}）"; return 2;;
       esac
     fi
   fi
@@ -54,17 +48,6 @@ agy_efforts() {
     gemini-4-carbon|claude-opus-*|claude-sonnet-*) echo "low medium high";;
     *) echo "";;
   esac
-}
-# 在支持的档位里取不高于想要的最高一档；没有就取最低一档。
-agy_fit_effort() {
-  local want=$1 order="none low medium high xhigh max" e i=0 wi=0 best="" lowest=""
-  for e in $order; do i=$((i+1)); [ "$e" = "$want" ] && wi=$i; done
-  i=0
-  for e in $order; do
-    i=$((i+1))
-    case " $2 " in *" $e "*) [ -z "$lowest" ] && lowest=$e; [ $i -le $wi ] && best=$e;; esac
-  done
-  echo "${best:-$lowest}"
 }
 # 实际隔离能力（cli-worker 启动前核对）
 be_isolation() {

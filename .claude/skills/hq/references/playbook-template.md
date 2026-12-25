@@ -61,6 +61,7 @@ federated:                # 联邦多会话（F 通道，references/federated-se
   dispatch_max: 3         # 仓库同时在途的任务上限
   dispatch_max_platform: {}      # 各平台在途上限，如 {antigravity: 2}
   dispatch_interval_s: 20 # 派发器轮询间隔（秒）
+  dispatch_notify: true  # 任务有结果时，派发器叫醒主会话（Codex、Claude 云端）
   relay_max_round: 5      # 自动接力一轮最多发布几个
   relay_max_total: 20     # 自动接力累计最多发布几个（从用户上次手动发布算起）
   relay_max_failures: 3   # 最近连续几个失败或返工就停下自动接力

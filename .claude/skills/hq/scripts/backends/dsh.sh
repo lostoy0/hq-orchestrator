@@ -3,7 +3,7 @@
 #   "-"（stdin）、--patch；status 事件的 usage 字段（inputTokens 不含 cacheReadTokens，按步给出，需相加）。
 # - headless 没有 --model：用 backends/dsh.patch.yml 覆盖 agent-default-model，模型经环境变量 HQ_DSH_* 传入。
 #   --model 写 <provider>/<model>（list_subagent_models 的写法）；不带 provider 时用 deepseek-official。
-# - --effort：DeepSeek 只认 off|low|high|max，没有 medium；medium 按“宁可一次做对”映射为 high，记入 notes。
+# - --effort：DeepSeek 只认 off|low|high|max，没有 medium；写别的就拒绝启动，不就近换档。
 # - 沙箱只管文件写入，不限网络（dsh 设计如此）。workspace-write 下沙箱不能写主仓库 .git（worktree 的 git 目录在那里），
 #   由 cli-worker 在沙箱外代提交；不用 --add-dir <.git>，因为那会放开钩子和配置。
 # - 非交互没有审批通道：一律加 --approval-policy never，越权操作直接被拒，不会卡住等待。
@@ -20,8 +20,7 @@ be_argv() {
   case $MODEL in */*) prov=${MODEL%%/*}; model=${MODEL#*/};; esac
   case $eff in
     ""|off|low|high|max) ;;
-    medium) eff=high; NOTES="${NOTES}dsh/DeepSeek 没有 medium 思考深度，按 high 运行；";;
-    *) NOTES="${NOTES}dsh 不支持思考深度 ${EFFORT}（只有 off|low|high|max）；"; return 2;;
+    *) EFFORT_ERR="dsh/DeepSeek 没有思考深度 ${EFFORT}（可用：off、low、high、max）"; return 2;;
   esac
   argv=(env "HQ_DSH_PROVIDER=$prov" "HQ_DSH_MODEL=$model")
   [ -n "$eff" ] && argv+=("HQ_DSH_EFFORT=$eff")

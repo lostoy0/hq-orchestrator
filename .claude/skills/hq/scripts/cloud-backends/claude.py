@@ -6,6 +6,7 @@
 - `--model sonnet` 生效（执行端登记的是 claude-sonnet-5-6）；
 - 仓库取自当前目录的 GitHub 远程；云端推得动协同分支，但代码只能推到平台指定的 `claude/…` 分支，结果里的 code_branch 会写明。
 - `--effort low` 生效（云端会话里 CLAUDE_EFFORT=low）；
+- 叫醒云端主会话（2026-12-25，一次）：`claude -p "<话>" --cloud <会话ID> --output-format json` 3 秒返回 `{"ok":true,…}`，空闲的会话随即开始新一轮。
 没有实测过的：下面 FAILURES 的提示文字，取自官方文档的错误说明。
 官方文档：仓库没装 Claude GitHub App 时，CLI 可能改为上传本地仓库（含已跟踪文件的未提交改动）。
 """
@@ -58,6 +59,15 @@ def probe(dirs):
 def argv(job):
     out = [binary(), "--cloud", job["prompt"], "--model", job["model"]]
     return out + (["--effort", job["effort"]] if job["effort"] else [])
+
+
+def wake_argv(place, ref, text):
+    """The command that puts `text` into an existing cloud main session."""
+    return [binary(), "-p", text, "--cloud", ref, "--output-format", "json"]
+
+
+def woken(place, text, code):
+    return code == 0 and bool(re.search(r'"ok"\s*:\s*true', text))
 
 
 def created(text):

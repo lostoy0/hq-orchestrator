@@ -21,6 +21,8 @@
 #   启动前检查：brief 必须是非空的普通文件；后端要执行的命令行必须装着（PATH 上或后端给的路径可执行）；
 #           简报经命令行参数传入的后端（antigravity、kimi、cursor）不能超过系统的命令行长度上限。不满足就以退出码 2 拒绝、什么都不建。
 #           启动后确认 runner 真的起来了；没起来就撤掉本次建的 worktree、分支和状态文件，以退出码 1 报错。
+#   cli-worker.sh run <和 start 一样的参数> [--timeout <分钟>]   一条命令派一个并等它结束：start 加 wait --id <id>。本机主会话派本机任务用它，
+#           不经过 GitHub；放后台运行，命令结束就是任务结束。退出码同 wait，但任务没做成（state 不是 done）时是 1；超时（124）后任务还在跑，再 wait 就行。
 #   cli-worker.sh status|stop|usage --id <id>
 #   cli-worker.sh list
 #   cli-worker.sh wait [--id <id>[,<id>…]]… [--timeout <分钟>]   阻塞到任一 worker 结束或超时（默认 30 分钟），输出一行 JSON：
@@ -963,7 +965,7 @@ proxy_commit() {
 
 do_status() {
   local d="$WDIR/$ID" pid ec st en lb state="unknown" minutes=null
-  [ -d "$d" ] || { echo "{\"id\":\"$ID\",\"state\":\"unknown\",\"pid\":null,\"exit_code\":null,\"started_at\":null,\"ended_at\":null,\"minutes\":null,\"label\":null,\"commit\":null,\"sandbox\":null,\"main_workspace\":null,\"attempt\":null,\"idle_sec\":null,\"last_output_at\":null,\"verify\":null,\"stop\":null,\"cleaned_at\":null}"; return 0; }
+  [ -d "$d" ] || { echo "{\"id\":\"$ID\",\"state\":\"unknown\",\"pid\":null,\"exit_code\":null,\"started_at\":null,\"ended_at\":null,\"minutes\":null,\"label\":null,\"reason\":null,\"commit\":null,\"sandbox\":null,\"main_workspace\":null,\"attempt\":null,\"idle_sec\":null,\"last_output_at\":null,\"verify\":null,\"stop\":null,\"cleaned_at\":null}"; return 0; }
   pid=$(rd "$d/pid"); ec=$(rd "$d/exit_code"); st=$(rd "$d/started_at"); en=$(rd "$d/ended_at"); lb=$(rd "$d/label")
   case $pid in *[!0-9]*) pid="";; esac
   if [ -n "$ec" ]; then
@@ -996,6 +998,22 @@ if state=="done" and text("commit_mode")=="1":
     elif r not in ("committed","no_changes"):
         state="commit_failed"
         if commit is None: commit={"result":"failed","detail":"没有代提交结果记录（收尾没有正常完成），看 .hq/workers/%s/log；处理后运行 cli-worker.sh commit --id %s 重试"%(i,i)}
+# CLI 说做完了，其实操作因为没有权限被拒、什么也没改（claude 的 result.permission_denials）：不算完成
+reason=None
+if state=="done" and text("commit_mode")=="1" and commit.get("result")=="no_changes":
+    denied=[]
+    try:
+        with open(os.path.join(d,"out.jsonl"),encoding="utf-8",errors="replace") as fh:
+            for l in fh:
+                if '"permission_denials"' not in l: continue
+                try: x=json.loads(l)
+                except ValueError: continue
+                v=x.get("permission_denials") if isinstance(x,dict) and x.get("type")=="result" else None
+                if isinstance(v,list): denied=[str(k.get("tool_name") or "?") if isinstance(k,dict) else "?" for k in v]
+    except OSError: pass
+    if denied:
+        state="failed"
+        reason="没有权限，什么也没改：%d 次操作被拒（%s）。常见原因是这个目录还没被该 CLI 信任：由用户在仓库目录手工运行一次、自己决定是否信任，再重派"%(len(denied),"、".join(sorted(set(denied))))
 # 空转：运行中时距 CLI 输出（out.jsonl、log）和验证输出最后一次写入的秒数
 idle=last=None
 if state=="running":
@@ -1008,7 +1026,7 @@ if state=="running":
         last=datetime.datetime.fromtimestamp(max(ts),datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 att=text("attempt")
 o={"id":i,"state":state,"pid":int(pid) if pid else None,"exit_code":int(ec) if ec.lstrip("-").isdigit() else None,
- "started_at":st or None,"ended_at":en or None,"minutes":m,"label":lb.strip() or None,
+ "started_at":st or None,"ended_at":en or None,"minutes":m,"label":lb.strip() or None,"reason":reason,
  "commit":commit,"sandbox":load("sandbox.json"),"main_workspace":load("main_check.json"),
  "attempt":int(att) if att.isdigit() else (1 if st else None),"idle_sec":idle,"last_output_at":last,
  "verify":load("verify.json"),"stop":load("stop.json"),"cleaned_at":text("cleaned_at") or None}
@@ -1139,7 +1157,11 @@ do_start() {
   BE_COMMIT=1; [ "$SANDBOX" = read-only ] && BE_COMMIT=0
   # shellcheck source=/dev/null
   . "$BE_DIR/$CLI.sh"
-  be_argv || { echo "cli-worker: $CLI 不支持 --sandbox $SANDBOX 的组合${NOTES:+：$NOTES}" >&2; exit 2; }
+  EFFORT_ERR=""
+  be_argv || {
+    # 深度做不到就停下，不就近换档，也不悄悄用默认档：指定的和实际跑的必须一致
+    [ -z "$EFFORT_ERR" ] || { echo "cli-worker: ${EFFORT_ERR}，没有启动。换一个有的深度或模型；接受它自己的默认深度就去掉 --effort" >&2; exit 2; }
+    echo "cli-worker: $CLI 不支持 --sandbox $SANDBOX 的组合${NOTES:+：$NOTES}" >&2; exit 2; }
   NOTES="${NOTES}${env_notes}"
   preflight_cli
   # 后端做不到所请求档位的隔离（实际权限更宽）：本项目没有授权记录就拒绝，什么都不建。授权由用户按项目决定，脚本不替用户决定
@@ -1620,6 +1642,8 @@ case $CMD in
   usage) do_usage;;
   list) [ -z "$ID$CLI$MODEL$BRIEF" ] || usage; do_list;;
   wait) do_wait;;
+  run) IDS=("$ID"); do_start >&2; out=$( (do_wait) ); rc=$?; printf '%s\n' "$out"
+       if [ $rc -eq 0 ]; then case $(do_status) in *'"state": "done"'*) ;; *) rc=1;; esac; fi; exit $rc;;
   clean) do_clean;;
   commit) do_commit;;
   allow-unsandboxed) do_authz grant;;

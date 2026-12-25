@@ -5,6 +5,8 @@
 
   python3 -I exec.py start  --task <pack>/<会话ID>/a<N> --claim <K> [--branch hq/dispatch] [--remote origin] [--repo .]
                             [--executor <工具>] [--model <模型>] [--depth <思考深度>] [--code-branch <实际推送的分支>]
+  python3 -I exec.py beat   --task … --claim <K> [--step 2/4] [--background [--every 10] [--for 240]]
+                            报进展：只写时间和第几步。--background 在后台定时报“还活着”，交付、取消后自己结束
   python3 -I exec.py result --task … --claim <K> --status DONE|PARTIAL --done T-1,T-2 [--remaining "T-3：中断点"]
                             --base <OLD> --candidate <NEW> [--review …] [--ci …] [--cleanup …] [--risks …]
                             [--minutes <N>] [--code-branch …] [--note-file <说明.md>] …
@@ -402,9 +404,36 @@ def card(rec, sid):
         "用时: %s" % (rec["minutes"] if rec.get("minutes") is not None else NOT_PROVIDED)])
 
 
+def own_branch(co, a):
+    """The code branch of this attempt as published; attempts before 0.30 did not say and all used hq/<id>."""
+    _pack, sid, _n, d = attempt_dir(a.task)
+    tip = co.rev(co.track)
+    br = ((co.read_json(tip, d + "attempt.json") if tip else None) or {}).get("code_branch")
+    return br if isinstance(br, str) and BRANCH_RE.match(br) else "hq/" + sid
+
+
+def check_open(co, a, tip):
+    """The branch's files at `tip`, after making sure that this claim may still write to its attempt."""
+    pack, sid, n, d = attempt_dir(a.task)
+    if tip is None:
+        raise CoordError("no_branch", "远端没有协同分支 %s" % co.branch, 1)
+    have = co.tree(tip)
+    if d + "attempt.json" not in have:
+        raise CoordError("no_task", "协同分支上没有 %s（可能已归档或取消），停下，不要改任何文件" % a.task, 1)
+    for p, why in (("packs/%s/%s/cancel.json" % (pack, sid), "任务已取消"), ("packs/%s/%s/discard.json" % (pack, sid), "任务已作废"),
+                   (d + "verdict.json", "这次尝试已有验收结论"),
+                   ("packs/%s/%s/a%d/attempt.json" % (pack, sid, n + 1), "任务已进入下一次尝试")):
+        if p in have:
+            raise CoordError("closed", "%s：停下，不要继续" % why, 1)
+    started = co.read_json(tip, d + "start.json")
+    if started and started.get("claim") != a.claim:
+        raise CoordError("other_session", "另一个会话（认领号 %s）已经在做这个任务：停下，不要改文件、不要推送" % started.get("claim"), 1)
+    return have
+
+
 def put_record(co, a, rec, extra=None):
     """Create this executor's own file once. Returns how it was delivered: branch | code_branch."""
-    pack, sid, n, d = attempt_dir(a.task)
+    _pack, sid, n, d = attempt_dir(a.task)
     name = "start.json" if rec["kind"] == "start" else "result.json"
     text = json.dumps(rec, ensure_ascii=False) + json.dumps({k: v.decode() for k, v in (extra or {}).items()}, ensure_ascii=False)
     hit = find_secrets(text)
@@ -412,19 +441,7 @@ def put_record(co, a, rec, extra=None):
         raise CoordError("secret", "内容里有像密钥的文字（%s），没有写入：删掉后重试" % "、".join(hit), 2)
 
     def build(tip):
-        if tip is None:
-            raise CoordError("no_branch", "远端没有协同分支 %s" % co.branch, 1)
-        have = co.tree(tip)
-        if d + "attempt.json" not in have:
-            raise CoordError("no_task", "协同分支上没有 %s（可能已归档或取消），停下，不要改任何文件" % a.task, 1)
-        for p, why in (("packs/%s/%s/cancel.json" % (pack, sid), "任务已取消"), ("packs/%s/%s/discard.json" % (pack, sid), "任务已作废"),
-                       (d + "verdict.json", "这次尝试已有验收结论"),
-                       ("packs/%s/%s/a%d/attempt.json" % (pack, sid, n + 1), "任务已进入下一次尝试")):
-            if p in have:
-                raise CoordError("closed", "%s：停下，不要继续" % why, 1)
-        started = co.read_json(tip, d + "start.json")
-        if started and started.get("claim") != a.claim:
-            raise CoordError("other_session", "另一个会话（认领号 %s）已经在做这个任务：停下，不要改文件、不要推送" % started.get("claim"), 1)
+        have = check_open(co, a, tip)
         old = co.read_json(tip, d + name)
         if old:
             same = {k: v for k, v in old.items() if not k.endswith("_at") and k != "minutes"} == \
@@ -437,7 +454,7 @@ def put_record(co, a, rec, extra=None):
         if d + name in have:
             raise CoordError("exists", "%s 已存在但读不了，不覆盖" % name, 1)
         if rec["kind"] == "result" and d + "start.json" not in have:
-            files = {d + "start.json": dump(start_record(a, sid, n))}
+            files = {d + "start.json": dump(start_record(co, a, sid, n))}
         else:
             files = {}
         files[d + name] = dump(rec)
@@ -452,7 +469,7 @@ def put_record(co, a, rec, extra=None):
             raise
         why = str(e)
     # 退路：代码分支上的空提交（不改文件，审计区间不受影响）
-    br = rec.get("code_branch") or "hq/" + sid
+    br = rec["code_branch"]
     head = rec.get("candidate") or co.rev("HEAD")
     try:
         cur = co.ls_remote("refs/heads/" + br).get(br)
@@ -477,10 +494,10 @@ def put_record(co, a, rec, extra=None):
     raise CoordError("not_written", why, 3)
 
 
-def start_record(a, sid, n):
+def start_record(co, a, sid, n):
     return {"schema": SCHEMA, "kind": "start", "id": sid, "attempt": n, "claim": a.claim, "started_at": now_utc(),
             "executor": a.executor or "", "model": a.model or "", "effort": a.depth or "",
-            "code_branch": a.code_branch or "hq/" + sid}
+            "code_branch": a.code_branch or own_branch(co, a)}
 
 
 def session_id(co, sid, n):
@@ -505,7 +522,7 @@ def session_id(co, sid, n):
 
 def cmd_start(co, a):
     _p, sid, n, _d = attempt_dir(a.task)
-    return put_record(co, a, dict(start_record(a, sid, n), session=session_id(co, sid, n)))
+    return put_record(co, a, dict(start_record(co, a, sid, n), session=session_id(co, sid, n)))
 
 
 def cmd_result(co, a):
@@ -519,7 +536,7 @@ def cmd_result(co, a):
     cand, base = co.rev(a.candidate or "HEAD"), co.rev(a.base) if a.base else None
     if not cand or not base:
         raise CoordError("bad_commit", "--base / --candidate 不是本地能找到的提交", 2)
-    br = a.code_branch or "hq/" + sid
+    br = a.code_branch or own_branch(co, a)
     if not BRANCH_RE.match(br):
         raise CoordError("bad_branch", "--code-branch 不合法: %r" % br, 2)
     heads = co.ls_remote("refs/heads/" + br)
@@ -561,15 +578,61 @@ def cmd_fail(co, a):
     if not note:
         raise CoordError("bad_note", "--note 要写一句话：卡在哪、缺什么", 2)
     rec = {"schema": SCHEMA, "kind": "result", "id": sid, "attempt": n, "claim": a.claim, "status": "FAILED",
-           "reason": a.reason, "note": note, "code_branch": a.code_branch or "hq/" + sid, "executor": a.executor or "",
+           "reason": a.reason, "note": note, "code_branch": a.code_branch or own_branch(co, a), "executor": a.executor or "",
            "model": a.model or "", "effort": a.depth or "", "finished_at": now_utc()}
     return put_record(co, a, rec)
+
+
+def put_beat(co, a, step=None, auto=False):
+    """Say "still here" and which step it is on. Numbers and times only: the repository may be public.
+    `auto` counts beats sent by a timer: two of them prove that this environment lets a timer run."""
+    _p, sid, n, d = attempt_dir(a.task)
+
+    def build(tip):
+        have = check_open(co, a, tip)
+        if d + "start.json" not in have:
+            raise CoordError("not_started", "还没有登记开工，先运行 start", 1)
+        if d + "result.json" in have:
+            raise CoordError("closed", "已经交付，不用再报进展", 1)
+        old, now = co.read_json(tip, d + "progress.json") or {}, now_utc()
+        if old.get("claim") != a.claim:
+            old = {}
+        at = [step or old.get("step") or 0, a.steps or old.get("steps") or 0]
+        moved = at != [old.get("step"), old.get("steps")] or not parse_ts(old.get("step_at"))
+        return {d + "progress.json": dump({
+            "schema": SCHEMA, "kind": "progress", "id": sid, "attempt": n, "claim": a.claim, "at": now, "step": at[0], "steps": at[1],
+            "step_at": now if moved else old["step_at"], "auto": min(9999, int(old.get("auto") or 0) + bool(auto))})}
+    return {"ok": True, "commit": co.transact(build, "进展: %s\n\nHQ-Actor: executor:%s" % (a.task, sid))}
+
+
+def cmd_beat(co, a):
+    m = re.match(r"\A([1-9]\d?)/([1-9]\d?)\Z", a.step) if a.step else None
+    if a.step and (not m or int(m.group(1)) > int(m.group(2))):
+        raise CoordError("bad_step", "--step 要写成 第几步/共几步，例如 2/4", 2)
+    step, a.steps = (int(m.group(1)), int(m.group(2))) if m else (None, None)
+    if a.background:
+        argv = [sys.executable, "-I", os.path.abspath(__file__), "beat", "--timer", "--task", a.task, "--claim", str(a.claim), "--repo", os.path.abspath(a.repo),
+                "--remote", a.remote, "--branch", a.branch, "--every", str(a.every), "--for", str(a.for_min)] + (["--step", a.step] if a.step else [])
+        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, cwd=os.path.abspath(a.repo))
+        return {"ok": True, "background": True}
+    if not a.timer:
+        return put_beat(co, a, step)
+    end = time.monotonic() + a.for_min * 60
+    while time.monotonic() < end and os.path.isdir(co.common_dir):
+        try:
+            put_beat(co, a, step, True)
+            step = None                                      # 之后的步数由 --step 单独报，这里只报还活着
+        except CoordError as e:
+            if e.exit_code != 3 or e.code in ("push_denied", "history_rewritten"):
+                break                                        # 任务结束了，或这里写不了：安静结束
+        time.sleep(a.every * 60)
+    return {"ok": True}
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="执行端：在协同分支上写开工标记和结果")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("start", "result", "fail"):
+    for name in ("start", "beat", "result", "fail"):
         s = sub.add_parser(name)
         s.add_argument("--task", required=True, help="<pack>/<会话ID>/a<N>")
         s.add_argument("--claim", type=int, required=True, help="启动提示词里的认领号；手工启动写 0")
@@ -583,12 +646,18 @@ def main(argv=None):
             s.add_argument("--minutes", type=float)
             for opt in ("--done", "--remaining", "--base", "--candidate", "--review", "--ci", "--cleanup", "--risks", "--note-file"):
                 s.add_argument(opt)
+        if name == "beat":
+            s.add_argument("--step", help="第几步/共几步")
+            s.add_argument("--background", action="store_true", help="放到后台定时报")
+            s.add_argument("--timer", action="store_true", help=argparse.SUPPRESS)
+            s.add_argument("--every", type=float, default=10, help="隔几分钟报一次")
+            s.add_argument("--for", dest="for_min", type=float, default=240, help="最多报多少分钟")
         if name == "fail":
             s.add_argument("--reason", choices=("blocked", "aborted", "timeout", "paused"), required=True)
             s.add_argument("--note", required=True)
     a = ap.parse_args(argv)
     try:
-        out = {"start": cmd_start, "result": cmd_result, "fail": cmd_fail}[a.cmd](Coord(a.repo, a.remote, a.branch), a)
+        out = {"start": cmd_start, "beat": cmd_beat, "result": cmd_result, "fail": cmd_fail}[a.cmd](Coord(a.repo, a.remote, a.branch), a)
     except CoordError as e:
         print(json.dumps({"ok": False, "error": e.code, "message": str(e)}, ensure_ascii=False))
         return e.exit_code

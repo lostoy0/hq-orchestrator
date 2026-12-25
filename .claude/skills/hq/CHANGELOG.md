@@ -25,6 +25,47 @@
 
 ---
 
+## v0.30.0（2026-12-25）
+
+### 派出去的任务，断电断网也知道做到哪、出没出事
+- **改动**（`skills/hq/scripts/` 的 `coord.py`、`coord_exec.py`、`dispatch.py`、`federated-locks.py`；`references/dispatch.md` 第 3–6、8 节；`docs/design-dispatch.md`、两份 README）：
+  - 执行端每 10 分钟往协同分支报一次“还活着”，每进一步报第几步；`--watch` 的派发器有任务没结束时也报。状态据此写出疑似中断、疑似卡住、电脑可能离线、没有派发器来取，每种带下一步怎么办。只提示，不自动重派。`coord.py wait` 会为这些各返回一次。
+  - 同一个主会话标识下的两个会话不会重复验收、合入：先占住结果，1 小时没动作自动放开，`sync --take` 接手。已经合入、没来得及登记的，`premerge` 会认出来。
+  - 返工每次用新的代码分支 `hq/<会话ID>.a<N>`，上一次的会话还活着也写不进来。
+  - `publish` 输出 `patrol`：可以直接放进定时任务的话，带原来的主会话标识，云端容器重建后也能接着收。
+  - 派发器断网后的重试间隔最长 120 秒（原来 300 秒）；断网时在本机做完的任务，“已用时”按实际用时显示。
+  - `dispatch.py --plan <计划>`：主会话在本机时，一条命令发布、派发、等到都有结果。
+- **原因/假设**：用户要求云端主会话也能派任务，而且知道结果不能靠派发器。此前状态本来就只读 GitHub，但任务中途断了只会一直显示“已开工”，要等到预计用时 2 倍。改后 30 分钟左右就能看出来。
+- **验收指标**：之后 3 批云端主会话派出的任务里，执行会话中断的都在 60 分钟内被标出来；同一结果重复合入 0 次；正常任务被误标疑似中断不超过 1 次。
+- **验收判定**：不适用：要人工核对，指标报告里没有这些字段。
+- **验证方式**：观察，到期 2027-03-31（判断规则、占位、过期、返工分支、一条命令已由 `tests/test_dispatch_health.py`、`tests/test_dispatch_flow.py` 覆盖；2026-12-25 实测过派发器断网 35 分钟和 9 分钟、中间强制退出再恢复，经过见 `references/dispatch.md` 第 5 节）
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+### 指定的思考深度做不到就拒绝启动
+- **改动**（`skills/hq/scripts/cli-worker.sh`、`backends/` 的 `antigravity.sh`、`claude.sh`、`cursor.sh`、`dsh.sh`、`kimi.sh`、`opencode.sh`；`references/runtimes.md`、`hosts/` 的 `antigravity.md`、`dsh.md`、`kimi.md`；两份 README）：
+  - `--effort` 写了模型没有的档位、或 CLI 不能指定深度时，退出码 2，什么都不建，并列出可用的。以前会就近换档或忽略，只在 notes 里写一句。
+  - Claude worker 指定深度时去掉环境变量 `CLAUDE_CODE_EFFORT_LEVEL`，它会盖过 `--effort`。
+  - 新增 `cli-worker.sh run`：一条命令派一个本机任务并等它结束，不经过 GitHub。任务没做成时退出码是 1；CLI 说做完了、但操作因为没有权限被拒又什么也没改的，算失败并说明原因（实测 Claude 在没信任过的目录里会这样，原来误报成功）。
+- **原因/假设**：用户要求能指定模型档位和思考深度；悄悄换档时，用户以为的和实际跑的不一样，用量和质量都没法对比。
+- **验收指标**：之后的运行里，worker 实际深度和指定的不一致 0 次。
+- **验收判定**：不适用：指标报告里没有实际深度字段。
+- **验证方式**：回归：`tests/test_cli_worker.sh` 的 “refuses --effort” 各项和 `run:` 各项。
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+### 任务有结果时，派发器自动叫醒主会话
+- **改动**（`skills/hq/scripts/` 的 `coord.py`、`dispatch.py`、`cloud-backends/codex.py`、`cloud-backends/claude.py`；`skills/hq/references/` 的 `dispatch.md` 第 5 节、`playbook-template.md`、`hosts/codex.md`、`hosts/antigravity.md`、`hosts/claude-code.md`；`docs/design-dispatch.md`、两份 README）：
+  - 发布、返工、接管、同步时，把主会话的平台和会话 ID 登记到协同分支 `sessions/`。任务交付、失败或启动不明后，启动它的派发器给主会话发一句固定的通知，让它运行 `/hq --sync`。支持 Codex 云端和本机、Claude 云端。
+  - Antigravity 主会话从外面叫不到，改为自己在后台运行 `coord.py wait` 等结果。
+  - 写明主会话可以派同模型的任务。PLAYBOOK `federated.dispatch_notify: false` 关闭通知。
+- **原因/假设**：Codex 和 Antigravity 的主会话不能自己开独立的云端会话，并行多了只能手工开会话、来回报状态。派发 v0.29.0 已经自动，剩下的手工是“告诉主会话做完了”。改后这一步应为 0 次。
+- **验收指标**：之后 3 批 Codex 或 Antigravity 主会话派出的任务，用户手工提醒主会话收结果 0 次；同一结果重复通知 0 次。
+- **验收判定**：不适用：要人工核对，指标报告里没有这些字段。
+- **验证方式**：观察，到期 2027-03-31（登记、合并通知、不重复、补发、失败重试、关闭已由 `tests/test_dispatch_wake.py` 覆盖；三种叫醒命令 2026-12-25 在 macOS 上各实测一次，Codex 本机和云端主会话各用 1 个真实任务走通）
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ## v0.29.0（2026-12-24）
 
 ### 任务包经协同分支自动派发和回收，不用再手工贴提示词和卡片

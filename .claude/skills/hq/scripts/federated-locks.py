@@ -1855,6 +1855,10 @@ def _exec_cmd(b, d, verb, rest=""):
                 verb, d["coord"], d["pack_id"], b["id"], d["attempt"], rest)
 
 
+def _beat_cmd(b, d, rest):
+    return 'python3 -I "$TASK_TOOL" beat --branch %s --task %s/%s/a%d --claim <认领号> %s' % (d["coord"], d["pack_id"], b["id"], d["attempt"], rest)
+
+
 def _dispatch_start(b, d, target, base, br):
     """第 0 节里协同分支派发专用的几条：取基线、取登记工具、登记开工。"""
     more = list(dict.fromkeys(([br] if d.get("exists") else []) + ([d["start_branch"]] if d.get("start_branch") else [])))
@@ -1867,6 +1871,10 @@ def _dispatch_start(b, d, target, base, br):
         "- **改任何文件之前先登记开工**（认领号在启动你的那段话里，没有就写 0）：",
         "  `%s`" % _exec_cmd(b, d, "start"),
         "  退出码 1：任务已取消，或另一个会话已经在做。立刻结束，不要改文件、不要推送。退出码 3：登记没写上，可以继续做，收尾时再试。",
+        "- 登记开工后马上运行一次，它会在后台每 10 分钟报一次“还活着”，交付后自己结束：`%s`" % _beat_cmd(
+            b, d, "--step 1/4 --background --for %d" % max(240, 4 * int(b.get("est_min") or 0))),
+        "- 每进入下一步就报一次进展：开始改代码报 2/4，开始验证报 3/4，开始提交推送报 4/4，例如：`%s`。"
+        "这两条命令失败都不影响任务：不用重试，接着做。" % _beat_cmd(b, d, "--step 2/4"),
         "- 分支 %s 只存任务记录：不要切换过去，不要手工往里提交；登记工具会自己处理。不要把结果文件提交到代码分支。" % d["coord"],
         "- 密钥、令牌、登录信息不得写进代码、提交说明和登记内容。",
     ]
@@ -1881,7 +1889,7 @@ def _dispatch_finish(b, d, tasks):
                                    '--review "<独立只读审查结论，或“未独立审查”>" --ci "<运行的命令与结果摘要>" --cleanup "<worktree 是否已清理>" '
                                    '--risks "<写界外发现的问题、做的假设；没有写 none>"' % tasks),
          "```",
-         "- `<OLD>`、`<NEW>` 是写界终检里记下的两个提交。实际推送的分支不是 hq/%s 时，加 `--code-branch <实际分支>`。要附更长的说明就写成仓库外的文件，加 `--note-file <文件>`。" % b["id"],
+         "- `<OLD>`、`<NEW>` 是写界终检里记下的两个提交。实际推送的分支不是 %s 时，加 `--code-branch <实际分支>`。要附更长的说明就写成仓库外的文件，加 `--note-file <文件>`。" % d["code_branch"],
          "- 没有可交付的提交就中止时：",
          "```bash",
          _exec_cmd(b, d, "fail", ' --reason blocked --note "<一句话：卡在哪、缺什么（命令原文和报错）>"'),
@@ -1894,14 +1902,14 @@ def _dispatch_finish(b, d, tasks):
 
 def _build_prompt(b, ctx):
     sid = b["id"]
-    br = "hq/%s" % sid
+    d = ctx.get("dispatch")          # 经协同分支派发（coord.py publish）：开工和收尾改用命令登记，不贴卡片
+    br = d["code_branch"] if d else "hq/%s" % sid
     base = ctx["base_sha"]
     target = b["branch"]
-    wt = "../%s-wt-%s" % (ctx["repo_name"], sid)
+    wt = "../%s-wt-%s" % (ctx["repo_name"], br[3:])
     push = ctx["push"]
     title = b.get("title") or (", ".join(b["tasks"]) or sid)
     tasks = ", ".join(b["tasks"]) or sid
-    d = ctx.get("dispatch")          # 经协同分支派发（coord.py publish）：开工和收尾改用命令登记，不贴卡片
     start = d["start_from"] if d else base
     L = []
     L.append("# 外部任务 %s：%s" % (sid, title))
@@ -1955,7 +1963,7 @@ def _build_prompt(b, ctx):
     L.append("")
     L.append("## 5. 提交与推送")
     L.append("- 在分支 %s 上提交。提交说明：标题遵守仓库自己的提交规范（如 Conventional Commits），正文写清改了什么、怎么验证的，"
-             "正文末尾加一行 `HQ-Task: %s`。" % (br, br))
+             "正文末尾加一行 `HQ-Task: hq/%s`。" % (br, sid))
     # 写界终检放在最后一次提交和变基之后、推送之前：变基之前查的区间，变基后会把目标分支上别人的提交算进来；
     # 区间起点取“和目标的共同基点”而不是派发时的旧基线，卡片报的也是这一对提交。
     check = [

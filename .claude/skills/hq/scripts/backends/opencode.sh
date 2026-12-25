@@ -6,7 +6,7 @@
 be_argv() {
   local m=$MODEL
   if [ -n "$EFFORT" ]; then
-    case "$m" in *#*) NOTES="${NOTES}model 已带 #variant，忽略 --effort ${EFFORT}；";; *) m="$m#$EFFORT";; esac
+    case "$m" in *"#$EFFORT") ;; *#*) EFFORT_ERR="opencode 模型名 ${m} 已带深度，和 --effort ${EFFORT} 对不上"; return 2;; *) m="$m#$EFFORT";; esac
   fi
   argv=(opencode run --model "$m" --format json --title "hq/$ID")
   case $SANDBOX in

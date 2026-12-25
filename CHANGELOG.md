@@ -25,7 +25,7 @@
 
 ---
 
-## 未发布
+## v0.30.0（2026-12-25）
 
 ### 派出去的任务，断电断网也知道做到哪、出没出事
 - **改动**（`skills/hq/scripts/` 的 `coord.py`、`coord_exec.py`、`dispatch.py`、`federated-locks.py`；`references/dispatch.md` 第 3–6、8 节；`docs/design-dispatch.md`、两份 README）：

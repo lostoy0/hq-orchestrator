@@ -3,7 +3,7 @@
 # 兼容 bash 3.2（macOS 自带），不使用关联数组。
 # 一行安装：curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v<版本>/install.sh | bash -s -- --host auto
 set -u
-HQ_VERSION=0.29.0
+HQ_VERSION=0.30.0
 SKILLS=(hq hq-retro hq-plan hq-prd hq-research hq-arch hq-design hq-blueprint hq-launch)  # 安装的技能目录（skills/<名>）；新增技能加在这里
 # 已从登记表去掉、但以前装过副本的目录（key 个人范围 项目范围；- 表示该范围不适用）：--list 标为孤儿，--update 移到备份目录，--uninstall 删除
 # v0.13.0 移除 Gemini CLI：项目级 .gemini/skills 仍标孤儿；个人 ~/.gemini/skills 自 Antigravity 适配起归 gemini-skills 正式管理

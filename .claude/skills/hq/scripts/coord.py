@@ -19,6 +19,9 @@
   coord.py show     --id ID [--prompt]                     看一个任务的全部记录，或手工启动用的提示词
   coord.py archive  [--pack P]     coord.py validate      coord.py whoami
 
+发布、返工、接管、同步时顺手把“这个主会话在哪”登记到协同分支，派发器有新结果就去叫醒它（Codex、Claude 云端；见 wake_address）。
+HQ_WAKE=off 不登记，HQ_WAKE=codex:local:<线程ID> 这样写可以手工指定；PLAYBOOK federated.dispatch_notify: false 整个关掉。
+
 在哪跑（--where，默认 PLAYBOOK federated.dispatch_where，再默认 auto）：auto 走云端，只有计划里标了 must_local 的任务在本机跑；
 local 整批在本机跑。cloud 是 auto 的另一种写法。云端失败不会自动改到本机。平台不能准确指定模型和思考深度的，一律不发布。
 
@@ -81,7 +84,7 @@ WHERE = ("auto", "local")                                      # auto：走云�
 CLOUD = ("antigravity", "claude", "codex")                    # 有云端后端的平台：cloud-backends/<平台>.py
 NO_CLOUD = {"deepseek": "DeepSeek 没有云端任务入口"}
 STATES = {
-    "published": "已发布", "claimed": "已认领", "launched": "已启动", "started": "已开工", "delivered": "已交付",
+    "published": "等待派发", "claimed": "已认领", "launched": "已启动", "started": "已开工", "delivered": "已交付",
     "accepted": "已验收", "integrated": "已集成", "failed": "失败", "rework": "待返工", "cancelled": "取消",
     "abandoned": "放弃", "dispatch_unknown": "启动不明", "anomaly": "异常",
 }
@@ -89,6 +92,12 @@ TERMINAL = ("integrated", "cancelled", "abandoned")
 IN_FLIGHT = ("claimed", "launched", "started", "dispatch_unknown")
 EVENT_STATES = ("started", "delivered", "failed", "dispatch_unknown", "anomaly")
 CLAIM_STALE_MIN = 30          # 认领或启动后这么久没有下文，算启动不明
+BEAT_MIN = 10                 # 执行端和派发器隔多久报一次“还在”
+SILENT_MIN = 30               # 一直在报的，这么久没消息就算疑似出事
+SILENT_WIDE_MIN = 60          # 平台不让后台定时报的，放宽到这么久，还要超过预计用时
+LEASE_MIN = 60                # 一次验收占位的有效期；同一会话每步都会续
+ALARMS = ("lost", "offline", "stuck", "undispatched")          # wait 会为这些返回一次；都只是疑似，不自动重派
+SUSPECT = {"lost": "疑似中断", "offline": "电脑可能离线", "stuck": "疑似卡住", "slow": "比预计慢", "undispatched": "没有派发器来取"}
 RECENT_H = 72
 ERROR_CODES = ("no_cloud_channel", "untrusted_dir", "not_logged_in", "quota", "busy", "model_unavailable",
                "project_not_found", "cli_missing", "cli_failed", "start_timeout", "interrupted", "local_refused",
@@ -153,6 +162,8 @@ def _obj(v):
 ID, SHA, BR = _s(64, ID_RE, False), _s(64, SHA_RE, False), _s(200, BRANCH_RE, False)
 REPO_ID_RE = re.compile(r"\A[A-Za-z0-9._:/@~-]{1,300}\Z")
 MODEL_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,100}\Z")
+UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+WAKE = {("codex", "cloud"): UUID, ("codex", "local"): UUID, ("claude", "cloud"): r"session_[0-9A-Za-z]{8,64}"}   # 能从外面叫醒的主会话和它的 ID 写法
 TOOL_RE = re.compile(r"\Atools/exec-[0-9a-f]{16}\.py\Z")
 HEX64 = re.compile(r"\A[0-9a-f]{64}\Z")
 OPT = True
@@ -172,7 +183,7 @@ SCHEMAS = {   # kind → {字段: (检查, 可选?)}；字段清单是固定的�
     "task": {"pack_id": (ID,), "id": (ID,), "title": (_s(300),), "tasks": (_strs(),), "tier": (_s(2),), "work_kind": (_s(20),),
              "est_min": (_num,), "writes": (_paths,), "convergent": (_paths,), "code_branch": (BR,), "must_local": (_s(300),), "created_at": (_ts,)},
     "attempt": dict(_ATT, pack_id=(ID,), where=(_one(*WHERE),), platform=(_one(*MODELS),), model=(_s(100, MODEL_RE, False),), effort=(_s(20),),
-                    base_sha=(SHA,), start_from=(SHA,), start_branch=(BR, OPT), target=(BR,), prompt_sha256=(_s(64, HEX64),), brief_sha256=(_s(64, HEX64),),
+                    base_sha=(SHA,), start_from=(SHA,), start_branch=(BR, OPT), code_branch=(BR, OPT), target=(BR,), prompt_sha256=(_s(64, HEX64),), brief_sha256=(_s(64, HEX64),),
                     tool=(_s(100, TOOL_RE),), by=(ID,), reason=(_s(1000),), created_at=(_ts,)),
     "claim": dict(_ATT, pack_id=(ID,), claim=(_int(1, 99),), dispatcher=(ID,), nonce=(ID,), channel=(_one("cloud", "local"),),
                   platform=(_one(*MODELS),), model=(_s(100, MODEL_RE, False),), effort=(_s(20),), claimed_at=(_ts,)),
@@ -181,6 +192,9 @@ SCHEMAS = {   # kind → {字段: (检查, 可选?)}；字段清单是固定的�
     "start": dict(_ATT, claim=(_int(0, 99),), started_at=(_ts,), executor=(_s(100),), model=(_s(100),), effort=(_s(40),), code_branch=(BR,),
                   session=(ID, OPT)),
     "result": _RES, "card": _RES,
+    "progress": dict(_ATT, claim=(_int(0, 99),), at=(_ts,), step=(_int(0, 99),), steps=(_int(0, 99),), step_at=(_ts,), auto=(_int(0, 9999),)),
+    "lease": dict(_ATT, holder=(ID,), by=(ID,), at=(_ts,)),
+    "dispatcher": {"dispatcher": (ID,), "at": (_ts,), "state": (_one("online", "offline"),), "local": (_bool,)},
     "verdict": dict(_ATT, decision=(_one("accept", "rework", "abandon"),), by=(ID,), at=(_ts,), candidate=(SHA, OPT),
                     gate=(_obj, OPT), review=(_s(4000), OPT), note=(_s(4000),)),
     "integrated": dict(_ATT, by=(ID,), at=(_ts,), commit=(SHA,), into=(BR,), candidate=(SHA,), note=(_s(1000), OPT)),
@@ -188,6 +202,8 @@ SCHEMAS = {   # kind → {字段: (检查, 可选?)}；字段清单是固定的�
     "discard": {"id": (ID,), "by": (ID,), "at": (_ts,), "reason": (_s(1000, None, False),)},
     "hold": {"id": (ID,), "owner": (ID,), "title": (_s(300),), "writes": (_paths,), "convergent": (_paths,), "created_at": (_ts,),
              "source": (_one("manual", "lock_table"),)},
+    "session": {"owner": (ID,), "platform": (_one("codex", "claude"),), "place": (_one("cloud", "local"),), "ref": (_s(80),),
+                "at": (_ts,)},
     "pause": {"paused": (_bool,), "by": (ID,), "at": (_ts,), "reason": (_s(1000),)},
 }
 
@@ -221,6 +237,8 @@ def check_record(kind, rec):
         lack = [k for k in need if k not in rec]
         if lack:
             return "缺字段 %s" % "、".join(lack)
+    if kind == "session" and not re.fullmatch(WAKE.get((rec["platform"], rec["place"]), r"(?!)"), rec["ref"]):
+        return "主会话地址不合法"
     if kind == "attempt":
         return model_error(rec["platform"], rec["model"], rec["effort"])
     return None
@@ -259,7 +277,11 @@ FILES = (   # (路径模式, kind, 写入方, 写一次)
     (_pat(r"(?P<sid>[^/]+)/a(?P<n>\d+)/dispatch-(?P<k>\d+)\.json"), "dispatch", "dispatcher", False),
     (_pat(r"(?P<sid>[^/]+)/a(?P<n>\d+)/(?P<name>start|result)\.json"), "*", "executor", True),
     (_pat(r"(?P<sid>[^/]+)/a(?P<n>\d+)/result\.md"), None, "executor", True),
+    (_pat(r"(?P<sid>[^/]+)/a(?P<n>\d+)/progress\.json"), "progress", "executor", False),
+    (_pat(r"(?P<sid>[^/]+)/a(?P<n>\d+)/lease\.json"), "lease", "hq", False),
+    (re.compile(r"\Adispatchers/(?P<disp>[^/]+)\.json\Z"), "dispatcher", "dispatcher", False),
     (re.compile(r"\Aholds/(?P<owner>[^/]+)/(?P<hid>[^/]+)\.json\Z"), "hold", "hq", False),
+    (re.compile(r"\Asessions/(?P<owner>[^/]+)\.json\Z"), "session", "hq", False),
     (re.compile(r"\Acontrol/pause\.json\Z"), "pause", "hq", False),
     (re.compile(r"\Ameta\.json\Z"), "meta", "hq", True),
     (re.compile(r"\AREADME\.md\Z"), None, "hq", False),
@@ -324,7 +346,8 @@ class Snap:
 
     def __init__(self, co, commit, heads=None, from_branch=None):
         self.co, self.commit, self.basis = co, commit, dict(co.basis)
-        self.packs, self.holds, self.pause, self.problems = {}, {}, None, []
+        self.packs, self.holds, self.sessions, self.pause, self.problems = {}, {}, {}, None, []
+        self.dispatchers = {}
         self.tree = co.tree(commit) if commit else {}
         if commit:
             self._load()
@@ -398,7 +421,7 @@ class Snap:
 
     @staticmethod
     def _path_mismatch(kind, rec, g):
-        for key, field in (("pack", "pack_id"), ("sid", "id"), ("hid", "id"), ("owner", "owner")):
+        for key, field in (("pack", "pack_id"), ("sid", "id"), ("hid", "id"), ("owner", "owner"), ("disp", "dispatcher")):
             if g.get(key) is not None and field in SCHEMAS[kind] and rec[field] != g[key]:
                 return "%s 和路径对不上" % field
         for key, field in (("n", "attempt"), ("k", "claim"), ("seq", "seq")):
@@ -412,6 +435,21 @@ class Snap:
                 self.problems.append("%s：%s" % (path, err))
             else:
                 self.holds[(rec["owner"], rec["id"])] = rec
+            return
+        if kind == "dispatcher":
+            if err:
+                self.problems.append("%s：%s" % (path, err))
+            else:
+                self.dispatchers[rec["dispatcher"]] = rec
+            return
+        if kind in ("progress", "lease") and err:            # 只是提示用的，坏了不算任务异常
+            self.problems.append("%s：%s" % (path, err))
+            return
+        if kind == "session":
+            if err:
+                self.problems.append("%s：%s" % (path, err))
+            else:
+                self.sessions[rec["owner"]] = rec
             return
         if kind == "pause":
             if err:          # an unreadable stop sign is still a stop sign
@@ -446,12 +484,16 @@ class Snap:
             if not t["attempts"] or t["cancel"]:
                 continue
             a = t["attempts"][max(t["attempts"])]
-            br = from_branch.get(t["id"]) or "hq/" + t["id"]
+            br = from_branch.get(t["id"]) or branch_of(t["id"], a)
             head = heads.get(br)
             if a.get("result") or a.get("card") or a.get("verdict") or not head:
                 continue
             if not self.co.rev(head):
                 self.co.fetch_refs("+refs/heads/%s:refs/remotes/%s/%s" % (br, self.co.remote, br))
+            if a.get("start") and self.co.rev(head) and head != (a.get("attempt") or {}).get("start_from"):
+                when = self.co.git("show", "-s", "--format=%ct", head)[1].decode().strip()
+                if when.isdigit() and int(when) < time.time() + 300:      # 提交时间由执行端的机器说了算：离谱的、在将来的都不当消息
+                    a["code_at"] = time.strftime(cx.TS_FMT, time.gmtime(int(when)))
             for rec in self.co.fallback_records(head)[0]:
                 kind = rec.get("kind")
                 if kind in ("start", "result") and kind not in a and not check_record(kind, rec) \
@@ -474,7 +516,19 @@ class Snap:
         return self.pause if self.pause and self.pause.get("paused") else None
 
     def views(self, now=None):
-        return [derive_task(p, t, now) for p, t in self.tasks()]
+        seen = self.dispatcher_seen()
+        return [derive_task(p, t, now, seen) for p, t in self.tasks()]
+
+    def dispatcher_seen(self):
+        """{"any": rec, "local": rec}: the newest sign of life of a dispatcher, and of one that may run tasks itself.
+        One-shot dispatchers write no presence record, so claims count too, but never hide one that says it is online."""
+        recs = list(self.dispatchers.values())
+        for _p, t in self.tasks():
+            for a in t["attempts"].values():
+                recs += [{"at": c["claimed_at"], "state": "offline", "local": c["channel"] == "local"} for c in a["claims"].values()]
+        fresh = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=SILENT_MIN)).strftime(cx.TS_FMT)
+        recs.sort(key=lambda r: (r["state"] == "online" and r["at"] > fresh, r["at"]))
+        return {"any": recs[-1] if recs else None, "local": next((r for r in reversed(recs) if r["local"]), None)}
 
 
 def owner_of(p):
@@ -495,7 +549,56 @@ def minutes_since(ts, now):
     return max(0.0, (now - t).total_seconds() / 60.0) if t else None
 
 
-def derive_task(p, t, now=None):
+def branch_of(sid, a):
+    """The code branch of one attempt. Attempts published before 0.30 do not name it: they all used hq/<id>."""
+    return (a.get("attempt") or {}).get("code_branch") or "hq/" + sid
+
+
+def health(a, start, task, elapsed, local, now):
+    """(suspect, sentence) for a started task: is it alive, is it moving? Only a guess, so nothing is ever restarted because of it."""
+    pr = a.get("progress") if (a.get("progress") or {}).get("claim") == start["claim"] else None
+    ago = lambda *ts: min(minutes_since(x, now) for x in ts if x)
+    quiet, still = ago(start["started_at"], (pr or {}).get("at"), a.get("code_at")), ago(start["started_at"], (pr or {}).get("step_at"), a.get("code_at"))
+    est, auto = task.get("est_min") or 60, (pr or {}).get("auto", 0)
+    timed = auto >= (1 if local else 2)                      # 定时报真的跑起来过，之后没声音才说明问题
+    late = "已超过预计用时 2 倍" if elapsed > 2 * est else ""
+    if quiet > SILENT_MIN and timed or quiet > SILENT_WIDE_MIN and elapsed > est:
+        if local:
+            return "offline", "电脑可能关机、断网，或派发器停了：%d 分钟没有消息%s" % (quiet, "，" + late if late else "")
+        return "lost", "疑似中断：%d 分钟没有消息，也没有新提交%s" % (quiet, "，" + late if late else "")
+    if late and pr and still > SILENT_MIN:
+        return "stuck", "疑似卡住：还在运行，但 %d 分钟没有进展，%s" % (still, late)
+    return ("slow", late + ("，会话还在运行" if pr else "，这个平台没有报进展")) if late else ("", "")
+
+
+def unclaimed(att, task, local, seen, now):
+    """(suspect, attention, sentence) for a published task nobody has claimed: does a dispatcher look alive?"""
+    rec = (seen or {}).get("local" if local else "any")
+    gone = minutes_since(rec["at"], now) if rec else None
+    if rec and rec["state"] == "online" and gone <= SILENT_MIN:
+        return "", None, "等派发器来取，它 %d 分钟前还在" % gone
+    who = "能在本机执行（--allow-local）的派发器" if local else "派发器"
+    why = "%s %d 分钟没露面，任务还没开始" % (who, gone) if rec else "还没有%s露过面，任务还没开始" % who
+    waited = minutes_since(att.get("created_at"), now) or 0
+    return ("undispatched", "human", why) if waited > SILENT_MIN else ("", "human" if local else None, why)
+
+
+def next_step(v):
+    """What to do about a task, in one line."""
+    if v["state"] == "started":
+        return {"lost": "到平台上看那个会话还在不在：在就等，没了就返工（rework）或取消（cancel）",
+                "offline": "看那台电脑开着没有、派发器在不在跑：恢复后重开派发器会接着等，不用重派",
+                "stuck": "到平台上打开那个会话看卡在哪：能继续就让它继续，不行就返工（rework）",
+                "slow": "可以再等等，或到平台上看一眼"}.get(v["suspect"], "等着，不用处理")
+    return {"published": "在装了 hq 的电脑上开派发器：dispatch.py --watch%s" % (" --allow-local" if v["where"] == "local" else ""),
+            "claimed": "等着，不用处理", "launched": "等着，不用处理",
+            "dispatch_unknown": "到平台上看有没有会话在跑：有就等，没有就 dispatch.py --retry %s" % v["id"],
+            "failed": "看原因，再返工（rework）、重派（dispatch.py --retry %s）或取消（cancel）" % v["id"],
+            "delivered": "运行 /hq --sync 收结果", "accepted": "运行 /hq --sync 合入", "rework": "运行 /hq --sync 发布下一次尝试",
+            "anomaly": "coord.py show --id %s 看原始记录" % v["id"]}.get(v["state"], "")
+
+
+def derive_task(p, t, now=None, seen=None):
     """The one place that turns records into a state. Main sessions and dispatchers both use it."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     owner, ever, owner_err = owner_of(p)
@@ -583,32 +686,37 @@ def derive_task(p, t, now=None):
     if begin:
         stop = parse_ts(end) if end else now
         elapsed = round(max(0.0, (stop - parse_ts(begin)).total_seconds() / 60.0), 1)
+        elapsed = max(elapsed, (res or {}).get("minutes") or 0)      # 断网时在本机做完的，开工和交付是恢复后一起补写的
     where = "local" if task.get("must_local") else att.get("where", "")
-    attention, why = None, ""
+    attention, why, suspect = None, "", ""
     if state == "anomaly":
         attention, why = "human", "记录互相矛盾：" + "；".join(bad[:3])
     elif state == "failed":
         attention, why = "human", "%s%s" % (code, "：" + message if message else "")
     elif state == "dispatch_unknown":
         attention, why = "human", "不确定有没有启动：%s。先到平台上看有没有在跑，再决定等、--retry 还是取消" % (message or code)
-    elif state == "started" and elapsed and elapsed > 2 * (task.get("est_min") or 60):
-        attention, why = "human", "已超过预计用时 2 倍"
-    elif state == "published" and where == "local":
-        attention, why = "human", "等本机派发器来跑，它要有本机执行的权限（--allow-local）"
+    elif state == "started":
+        suspect, why = health(a, start, task, elapsed or 0, where == "local" or bool(claim and claim["channel"] == "local"), now)
+        attention = "human" if suspect else None
+    elif state == "published":
+        suspect, attention, why = unclaimed(att, task, where == "local", seen, now)
     elif state in ("delivered", "accepted", "rework"):
         attention, why = "hq", {"delivered": "等归属主会话审核", "accepted": "已验收，等合入", "rework": "等主会话发布下一次尝试"}[state]
     times = [x for x in (task.get("created_at"), begin, end, (a.get("integrated") or {}).get("at"), (t["cancel"] or t["discard"] or {}).get("at")) if x]
-    return {
+    pr = (a.get("progress") or {}) if state == "started" else {}
+    out = {
         "id": t["id"], "pack_id": p["id"], "title": task.get("title", ""), "tasks": task.get("tasks", []), "tier": task.get("tier", ""),
         "platform": att.get("platform", ""), "model": att.get("model", ""), "effort": att.get("effort", ""), "owner": owner,
         "state": state, "would_be": maybe if state != maybe else None, "attempt": a["n"], "claim": k, "code": code,
-        "elapsed_min": elapsed, "est_min": task.get("est_min"), "code_branch": (res or start or {}).get("code_branch") or task.get("code_branch", ""),
+        "elapsed_min": elapsed, "est_min": task.get("est_min"), "code_branch": (res or start or {}).get("code_branch") or branch_of(t["id"], a),
+        "step": pr.get("step") or None, "steps": pr.get("steps") or None, "beat_at": pr.get("at"), "suspect": suspect,
         "attention": attention, "why": why, "anomalies": bad, "notes": notes, "archived": p["archived"],
         "where": where, "must_local": task.get("must_local", ""),
         "holds_scope": state not in TERMINAL,
         "in_flight": maybe in IN_FLIGHT, "updated_at": max(times) if times else "", "via": a.get("via"),
         "created_at": task.get("created_at", ""), "channel": (claim or {}).get("channel"),
     }
+    return dict(out, next=next_step(out))
 
 
 # ---------- context ----------
@@ -836,6 +944,57 @@ def hold_changes(ctx, snap):
     return out
 
 
+# ---------- where to wake the main session ----------
+def notify_on(playbook):
+    return str(playbook.get("dispatch_notify", True)).strip().lower() not in ("false", "no", "off", "0")
+
+
+def wake_address(env=os.environ):
+    """(platform, place, ref) of the session this command runs in; None when nothing says; "off" when the user said no."""
+    given = (env.get("HQ_WAKE") or "").strip()
+    if given.lower() == "off":
+        return "off"
+    if given:
+        plat, _, rest = given.partition(":")
+        place, _, ref = rest.partition(":")
+        if not re.fullmatch(WAKE.get((plat, place), r"(?!)"), ref):
+            raise CoordError("bad_wake", "HQ_WAKE 写成 off，或 <平台>:<cloud|local>:<会话ID>（可用 %s）: %r" % (
+                "、".join(":".join(w) for w in WAKE), given[:120]), 2)
+        return plat, place, ref
+    ref = env.get("CODEX_THREAD_ID") or ""
+    if re.fullmatch(UUID, ref) and ref[14] in "78":                            # 实测：本机线程是 v7 UUID，云端线程是 v8；别的版本不猜
+        return "codex", "cloud" if ref[14] == "8" else "local", ref
+    ref = re.sub(r"\Acse_", "session_", env.get("CLAUDE_CODE_REMOTE_SESSION_ID") or "")      # 同一个会话的两种写法，实测过的是 session_
+    if re.fullmatch(WAKE["claude", "cloud"], ref):
+        return "claude", "cloud", ref
+    return None
+
+
+def session_changes(ctx, snap):
+    """{path: bytes} that makes the branch say where this main session can be woken; {} when it already does."""
+    me = ctx.owner
+    path, old, now = "sessions/%s.json" % me, snap.sessions.get(me), wake_address() if notify_on(ctx.playbook) else "off"
+    if now is None:                                         # 换到普通终端里跑一条命令，不等于主会话搬家了
+        return {}
+    if now == "off":
+        return {path: None} if path in snap.tree else {}
+    plat, place, ref = now
+    if old and (old["platform"], old["place"], old["ref"]) == now:
+        return {}
+    return {path: dump(record("session", owner=me, platform=plat, place=place, ref=ref, at=now_utc()))}
+
+
+def note_session(ctx, snap):
+    """Keep the address fresh while this main session still has open tasks. Never the reason a sync fails."""
+    if not any(v["owner"] == ctx.owner and v["holds_scope"] for v in snap.views()) or not session_changes(ctx, snap):
+        return
+    try:
+        ctx.co.transact(lambda tip: session_changes(ctx, Snap(ctx.co, tip, ctx.co.heads)) if tip else {}, "主会话位置\n\nHQ-Actor: hq:%s" % ctx.owner)
+    except CoordError as e:
+        if e.code == "history_rewritten":
+            raise
+
+
 def conflicts_text(conflicts):
     out = []
     for c in conflicts:
@@ -933,7 +1092,8 @@ def where_text(v):
 
 def check_sid(sid):
     low = sid.lower()
-    if not ID_RE.match(sid) or low in RESERVED or low.startswith(RESERVED_PREFIX) or low.endswith((".lock", ".")) or ".." in sid:
+    if not ID_RE.match(sid) or low in RESERVED or low.startswith(RESERVED_PREFIX) or low.endswith((".lock", ".")) or ".." in sid \
+            or re.search(r"\.a\d+$", low):                    # hq/<id>.a<N> 是返工用的代码分支
         raise CoordError("bad_id", "会话 ID %r 不合法或是保留字" % sid, 2)
 
 
@@ -962,6 +1122,8 @@ def attempt_files(ctx, st, b, info, brief, plat, model, effort, reason):
                  base_sha=info["base_sha"], start_from=info["start_from"], target=b["branch"],
                  prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(), brief_sha256=hashlib.sha256((brief + "\n").encode()).hexdigest(),
                  tool=tool, by=ctx.owner, reason=reason, created_at=now_utc())
+    if info["code_branch"] != "hq/" + b["id"]:               # 第一次尝试不写：旧版本的派发器也认得
+        att["code_branch"] = info["code_branch"]
     if info.get("start_branch"):
         att["start_branch"] = info["start_branch"]
     err = check_record("attempt", att)
@@ -1091,8 +1253,10 @@ def cmd_publish(ctx):
         if not tip:
             files = {"meta.json": dump(record("meta", branch=co.branch, created_at=now_utc())), "README.md": README.encode()}
         files.update(hold_changes(ctx, snap))
+        files.update(session_changes(ctx, snap))
+        seen["wake"] = snap.sessions.get(me)
         for b, plat, brief in items:
-            info = {"repo": repo, "where": where, "pack_id": pack_id, "base_sha": base, "start_from": base, "attempt": 1}
+            info = {"repo": repo, "where": where, "pack_id": pack_id, "base_sha": base, "start_from": base, "attempt": 1, "code_branch": "hq/" + b["id"]}
             fs, tool, data = attempt_files(ctx, st, b, info, brief, plat, b["model"], b["effort"], "")
             files.update(fs)
             if tool not in snap.tree:
@@ -1118,6 +1282,15 @@ def cmd_publish(ctx):
                       "effort": b["effort"], "code_branch": "hq/" + b["id"], "where": "local" if b.get("must_local") else where,
                       "must_local": b.get("must_local", ""), "writes": b["writes"]} for b, p, _t in items],
            "in_flight_before": counts(seen["before"]), "warnings": warnings, "paused": bool(seen["paused"])}
+    raw = seen["files"].get("sessions/%s.json" % me, b"")
+    wake = json.loads(raw) if raw else None if raw is None else seen["wake"]
+    out["notify"] = "%s %s" % (wake["platform"], wake["place"]) if wake else None
+    if not wake:
+        warnings.append("派发器叫不醒这个主会话：用 coord.py wait 在后台等结果，或定时、手动 /hq --sync（references/dispatch.md 第 5 节）")
+    # 电脑断电断网时派发器叫不了人，所以无论叫不叫得醒，都给一份能直接放进定时任务的话；不写进仓库
+    out["patrol"] = ("定时检查派出去的任务（批次 %s，仓库 %s）：按 hq 技能执行不带卡片的 /hq --sync，协同分支 %s，运行 coord.py 时都带上 --owner %s。"
+                     "没有新结果就结束这一轮，不用汇报；有结果照常审核，该问用户的照问；疑似中断、卡住或没有派发器来取的，告诉用户下一步怎么做，不自动重派。"
+                     "这批都结束后取消这个定时任务。" % (pack_id, repo, co.branch, me))
     here = [b["id"] for b, _p, _t in items if b.get("must_local") or where == "local"]
     if here:
         warnings.append("%s 会在派发器所在的电脑上跑：那台电脑要有本机执行的权限（dispatch.py --allow-local）" % "、".join(here))
@@ -1176,6 +1349,13 @@ def cell(v):
     return str(v if v not in (None, "") else "-").replace("|", "\\|").replace("\n", " ")
 
 
+def state_text(v):
+    s = STATES[v["state"]]
+    if v.get("steps"):
+        s += "（第 %d/%d 步）" % (v["step"], v["steps"])
+    return s + ("·" + SUSPECT[v["suspect"]] if v.get("suspect") else "")
+
+
 def status_text(out):
     L = []
     if out["basis"]["stale"]:
@@ -1192,15 +1372,20 @@ def status_text(out):
     if out.get("brief"):
         for v in out["tasks"]:
             if v["attention"]:
-                L.append("- %s %s：%s（%s）" % (v["id"], v["title"], STATES[v["state"]], v["why"]))
+                L.append("- %s %s：%s（%s）。%s" % (v["id"], v["title"], state_text(v), v["why"], v["next"]))
         return "\n".join(L)
+    seen = out["dispatcher"]
+    if any(v["state"] not in TERMINAL for v in out["tasks"]):
+        L.append("派发器：" + ("还没有露过面" if not seen else "%s，最后露面 %d 分钟前" % ("在线" if seen["alive"] else "没在运行或连不上", seen["minutes"])))
     if out["tasks"]:
         L += ["", "| 会话 ID | 标题 | 平台 / 模型 / 深度 | 在哪跑 | 状态 | 尝试 | 已用时 | 代码分支 | 归属 | 需要处理 |", "|---|---|---|---|---|---|---|---|---|---|"]
         for v in out["tasks"]:
             L.append("| %s |" % " | ".join(map(cell, (
-                v["id"], v["title"], " / ".join(x or "-" for x in (v["platform"], v["model"], v["effort"])), where_text(v), STATES[v["state"]],
+                v["id"], v["title"], " / ".join(x or "-" for x in (v["platform"], v["model"], v["effort"])), where_text(v), state_text(v),
                 v["attempt"], "%g 分钟" % v["elapsed_min"] if v["elapsed_min"] is not None else "-", v["code_branch"], v["owner"],
-                {"human": "是：", "hq": "主会话："}.get(v["attention"], "") + v["why"] if v["attention"] else "否"))))
+                {"human": "是：", "hq": "主会话："}.get(v["attention"], "") + v["why"] if v["attention"] else "否" + ("（%s）" % v["why"] if v["why"] else "")))))
+        todo = [v for v in out["tasks"] if v["attention"]]
+        L += ["", "下一步："] + ["- %s：%s" % (v["id"], v["next"]) for v in todo] if todo else []
     if out["holds"]:
         L += ["", "主会话自己占用的写界："] + ["- %s（%s）：%s" % (h["id"], h["owner"], ", ".join(h["writes"] + h["convergent"])) for h in out["holds"]]
     return "\n".join(L)
@@ -1217,7 +1402,10 @@ def cmd_status(ctx):
         err = str(e)
         snap = Snap(ctx.co, ctx.co.cached())
     views = snap.views(now)
-    out = {"ok": err is None, "basis": snap.basis, "branch_source": ctx.branch_source, "published": bool(snap.commit), "counts": counts(views),
+    seen = snap.dispatcher_seen()["any"]
+    gone = minutes_since(seen["at"], now) if seen else None
+    out = {"ok": err is None, "basis": snap.basis, "branch_source": ctx.branch_source,
+           "dispatcher": {"minutes": round(gone), "alive": seen["state"] == "online" and gone <= SILENT_MIN} if seen else None, "published": bool(snap.commit), "counts": counts(views),
            "paused": snap.paused(), "problems": snap.problems, "tasks": select(views, a, now), "holds": list(snap.holds.values()),
            "brief": bool(a.brief)}
     if err:
@@ -1306,7 +1494,7 @@ def write_cursor(ctx, snap, views):
     path = cursor_path(ctx)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path + ".tmp", "w", encoding="utf-8") as fh:
-        json.dump({"branch": ctx.co.branch, "commit": snap.commit, "states": {v["id"]: [v["attempt"], v["claim"], v["state"]] for v in views}}, fh)
+        json.dump({"branch": ctx.co.branch, "commit": snap.commit, "states": {v["id"]: [v["attempt"], v["claim"], v["state"], v["suspect"]] for v in views}}, fh)
     os.replace(path + ".tmp", path)
 
 
@@ -1335,22 +1523,26 @@ def cmd_sync(ctx):
             raise CoordError("bad_arg", "--from-branch 要写成 <会话ID>=<分支>: %r" % x, 2)
         given[sid] = br
     snap = ctx.need()
+    note_session(ctx, snap)
     if a.discover:
         given = dict(discover(ctx, snap), **given)
     extra = co.ls_remote(*["refs/heads/" + b for b in given.values()]) if given else {}
     if given:
         snap = Snap(co, snap.commit, dict(co.heads, **extra), given)
     snap = keep_fallback(ctx, snap, extra, given)
+    snap, busy = take_leases(ctx, snap, a.take, extra, given)
     locks = rebuild_locks(ctx, snap)
     views = snap.views()
-    out = {"ok": True, "basis": snap.basis, "owner": me, "locks": locks, "paused": snap.paused(), "problems": snap.problems,
+    out = {"ok": True, "basis": snap.basis, "owner": me, "busy": [], "locks": locks, "paused": snap.paused(), "problems": snap.problems,
            "review": [], "merge": [], "attention": [], "others": [], "running": [], "waiting": []}
     for v in sorted(views, key=sort_key):
-        brief = {k: v[k] for k in ("id", "pack_id", "title", "state", "attempt", "platform", "model", "effort", "where", "channel", "why", "code_branch", "elapsed_min", "owner")}
+        brief = {k: v[k] for k in ("id", "pack_id", "title", "state", "attempt", "platform", "model", "effort", "where", "channel", "why", "suspect", "next", "step", "steps", "code_branch", "elapsed_min", "owner")}
         if v["state"] in TERMINAL:
             continue
         if v["attention"] and v["owner"] != me:
             out["others"].append(brief)
+        elif v["id"] in busy:
+            out["busy"].append(dict(brief, minutes=round(busy[v["id"]])))
         elif v["state"] == "delivered":
             p, t = snap.find(v["id"])
             at = t["attempts"][v["attempt"]]
@@ -1396,9 +1588,11 @@ def sync_text(o):
             "" if g["ok"] else "：" + "；".join(["%s %s" % (v["reason"], v["file"]) for v in g.get("violations", [])[:5]] + g.get("errors", []) + g.get("hints", [])[:2]),
             "；要另派独立审核（%s）" % "、".join(x["independent_review"]) if x["independent_review"] else ""))
     L += ["待合入 %s：候选 %s，先 coord.py premerge" % (x["id"], x["candidate"][:12]) for x in o["merge"]]
-    L += ["要处理 %s（%s）：%s" % (x["id"], STATES[x["state"]], x["why"]) for x in o["attention"]]
+    L += ["另一个会话 %d 分钟前正在处理 %s：不用管；确认那个会话已经没了，加 --take 接过来" % (x["minutes"], x["id"]) for x in o["busy"]]
+    L += ["要处理 %s（%s）：%s。%s" % (x["id"], STATES[x["state"]], x["why"], x["next"]) for x in o["attention"]]
     L += ["别的主会话的 %s（归属 %s，%s）：只能由归属者处理，换人先 takeover" % (x["id"], x["owner"], STATES[x["state"]]) for x in o["others"]]
     L.append("在途 %d 个，待派发 %d 个" % (len(o["running"]), len(o["waiting"])))
+    L += ["- %s %s：%s" % (x["id"], state_text(x), x["why"] or x["next"]) for x in o["running"] + o["waiting"]]
     return "\n".join(L)
 
 
@@ -1414,12 +1608,13 @@ def cmd_wait(ctx):
             views = snap.views()
             events = []
             for v in views:
-                if seen.get(v["id"]) == [v["attempt"], v["claim"], v["state"]]:
-                    continue
-                if v["state"] in EVENT_STATES and (a.all or v["owner"] == me):
-                    events.append({k: v[k] for k in ("id", "pack_id", "title", "state", "attempt", "platform", "model", "code", "why", "owner")})
+                old = seen.get(v["id"]) or []
+                same = old[:3] == [v["attempt"], v["claim"], v["state"]]
+                worse = v["suspect"] in ALARMS and old[3:] != [v["suspect"]]
+                if (not same and v["state"] in EVENT_STATES or worse) and (a.all or v["owner"] == me):
+                    events.append({k: v[k] for k in ("id", "pack_id", "title", "state", "attempt", "platform", "model", "code", "why", "suspect", "next", "owner")})
             last = snap.basis
-            seen = {v["id"]: [v["attempt"], v["claim"], v["state"]] for v in views}
+            seen = {v["id"]: [v["attempt"], v["claim"], v["state"], v["suspect"]] for v in views}
             write_cursor(ctx, snap, views)
             if events:
                 return {"ok": True, "event": "changed", "basis": snap.basis, "events": events}
@@ -1435,6 +1630,69 @@ def cmd_wait(ctx):
 
 
 # ---------- owner-only decisions ----------
+def holder_id(ctx):
+    """Which session is asking. Two sessions may share one main-session id (a rebuilt container, a scheduled check);
+    only one of them may review and merge a result. Hosts that do not say which session it is fall back to one id per directory."""
+    for k in ("HQ_SESSION", "CODEX_THREAD_ID", "CLAUDE_CODE_REMOTE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        if os.environ.get(k):
+            return "s" + hashlib.sha256(os.environ[k].encode()).hexdigest()[:16]
+    path = ctx.hq_path("holder")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            v = fh.read().strip()
+        if ID_RE.match(v):
+            return v
+    except OSError:
+        pass
+    v = "s%016x" % random.SystemRandom().getrandbits(64)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(v + "\n")
+    return v
+
+
+def lease_left(ctx, a):
+    """(minutes since another session took this result, None) or (None, minutes since we did); (None, None) when free."""
+    ls = a.get("lease")
+    ago = minutes_since(ls["at"], datetime.datetime.now(datetime.timezone.utc)) if ls else None
+    if ls is None or ago >= LEASE_MIN:
+        return None, None
+    return (None, ago) if ls["holder"] == holder_id(ctx) else (ago, None)
+
+
+def lease_files(ctx, p, t, v, take=False):
+    """The file that reserves this result for this session; {} when it already is. Refuses when another session has it."""
+    other, own = lease_left(ctx, t["attempts"][v["attempt"]])
+    if other is not None and not take:
+        raise CoordError("busy", "另一个会话 %d 分钟前正在处理 %s：不要重复审核或合入。确认那个会话已经没了，运行 coord.py sync --take 接过来" % (other, t["id"]), 1)
+    if own is not None and own < LEASE_MIN / 3:
+        return {}
+    return {adir(p, t, v) + "lease.json": dump(record("lease", id=t["id"], attempt=v["attempt"], holder=holder_id(ctx), by=ctx.owner, at=now_utc()))}
+
+
+def take_leases(ctx, snap, take, extra, given):
+    """Reserve every result of ours that is waiting for review or merge. Returns (snapshot, {id: minutes} held by other sessions)."""
+    co, busy = ctx.co, {}
+
+    def build(tip):
+        busy.clear()
+        s, files = Snap(co, tip, co.heads), {}
+        for p, t in s.tasks():
+            v = derive_task(p, t)
+            if v["owner"] != ctx.owner or v["state"] not in ("delivered", "accepted"):
+                continue
+            other = lease_left(ctx, t["attempts"][v["attempt"]])[0]
+            if other is not None and not take:
+                busy[t["id"]] = other
+            else:
+                files.update(lease_files(ctx, p, t, v, take))
+        return files
+    if not any(v["owner"] == ctx.owner and v["state"] in ("delivered", "accepted") for v in snap.views()):
+        return snap, busy
+    sha = co.transact(build, "开始处理结果\n\nHQ-Actor: hq:%s" % ctx.owner)
+    return (Snap(co, sha, dict(co.heads, **extra), given) if sha != snap.commit else snap), busy
+
+
 def mine(ctx, snap, sid, *states):
     """(pack, task, view) after checking ownership and state against the newest records."""
     p, t = snap.find(sid)
@@ -1458,6 +1716,7 @@ def cmd_accept(ctx):
     at = t["attempts"][v["attempt"]]
     if v["state"] != "delivered":
         return {"ok": True, "already": v["state"], "id": a.id, "candidate": at["verdict"]["candidate"], "basis": snap.basis}
+    lease_files(ctx, p, t, v)
     res = at.get("result") or at["card"]
     _head, cand = code_candidate(co, res["code_branch"])
     if cand != res["candidate"] or (a.candidate and co.rev(a.candidate) != cand):
@@ -1483,7 +1742,7 @@ def cmd_accept(ctx):
             return {}
         if co.heads.get(res["code_branch"], _head) != _head:
             raise CoordError("candidate_changed", "验收期间 %s 又有新提交，重新 sync 审核" % res["code_branch"], 1)
-        return {adir(p2, t2, v2) + "verdict.json": dump(ver)}
+        return dict(lease_files(ctx, p2, t2, v2), **{adir(p2, t2, v2) + "verdict.json": dump(ver)})
     sha = co.transact(build, "验收 %s\n\nHQ-Actor: hq:%s" % (a.id, ctx.owner))
     return {"ok": True, "id": a.id, "candidate": cand, "commit": sha, "next": "coord.py premerge --id %s，再合入" % a.id, "basis": co.basis}
 
@@ -1497,6 +1756,21 @@ def cmd_premerge(ctx):
     _head, cand = code_candidate(co, br)
     if cand != want:
         raise CoordError("candidate_changed", "验收的是 %s，分支 %s 现在是 %s：不要合入，重新审核" % (want[:12], br, (cand or "不存在")[:12]), 1)
+
+    def build(tip):
+        return lease_files(ctx, *mine(ctx, Snap(co, tip, co.heads), a.id, "accepted"))
+    co.transact(build, "准备合入 %s\n\nHQ-Actor: hq:%s" % (a.id, ctx.owner))
+    done = already_merged(ctx, at["attempt"]["target"], cand, (at["verdict"].get("gate") or {}).get("start") or at["attempt"]["base_sha"])
+    if done == "changed":
+        raise CoordError("merged_then_changed", "候选 %s 早就合入过 %s，但那里现在的内容和它不一样：后来又改过，或者被撤销了。先看 git log。"
+                         "改动还在就直接登记 coord.py integrated；被撤销了就返工或取消，不要登记成已集成" % (cand[:12], at["attempt"]["target"]), 1)
+    if done:
+        os.makedirs(ctx.hq_path("gates"), exist_ok=True)
+        with open(ctx.hq_path("gates", a.id + ".json"), "w", encoding="utf-8") as fh:
+            json.dump({"premerge": cand}, fh)
+        return {"ok": True, "id": a.id, "already_merged": True, "merge": None, "target": at["attempt"]["target"], "basis": snap.basis,
+                "next": "候选 %s 的内容已经在 %s 上了，不要再合入。找到当时合入的提交，运行 coord.py integrated --id %s --commit <那个提交>%s" % (
+                    cand[:12], at["attempt"]["target"], a.id, "" if done == "commit" else " --squash")}
     rebuild_locks(ctx, snap)
     gate = run_gate(ctx, p, t, cand, a.allow_empty)
     if not gate["ok"]:
@@ -1505,6 +1779,24 @@ def cmd_premerge(ctx):
         json.dump(dict(gate, premerge=cand), fh, ensure_ascii=False, indent=2)
     return {"ok": True, "id": a.id, "merge": cand, "target": at["attempt"]["target"], "basis": snap.basis,
             "next": "按 merge_default 合入 %s 并推送，再 coord.py integrated --id %s --commit <合入后的提交>" % (cand[:12], a.id)}
+
+
+def already_merged(ctx, target, cand, start):
+    """'commit' when the target has the candidate itself, 'content' when it has all of its changes (squashed), 'changed' when it
+    was merged but the target's files differ now (edited later, or reverted), else None.
+    A session may have merged and died before it could say so."""
+    co = ctx.co
+    fetch_target(ctx, target)
+    track = "refs/remotes/%s/%s" % (co.remote, target)
+    merged = co.is_ancestor(cand, track)
+    if not merged:
+        rc, out, _ = co.git("merge-base", cand, track)
+        if rc != 0:
+            return None
+        start = out.decode().strip()
+    files = [x for x in co.git("diff", "--no-renames", "--name-only", "-z", start, cand)[1].decode("utf-8", "replace").split("\0") if x]
+    same = bool(files) and co.git("--literal-pathspecs", "diff", "--quiet", cand, track, "--", *files)[0] == 0
+    return ("commit" if same or not files else "changed") if merged else "content" if same else None
 
 
 def merge_doubts(ctx, sid, base, cand, commit, squash):
@@ -1652,19 +1944,22 @@ def cmd_rework(ctx):
         d, n = "packs/%s/%s/" % (p["id"], a.id), v["attempt"] + 1
         first = co.blobs([snap.tree[d + "a1/brief.md"][1]])[snap.tree[d + "a1/brief.md"][1]].decode("utf-8").strip()
         res = t["attempts"][v["attempt"]].get("result") or t["attempts"][v["attempt"]].get("card") or {}
-        head, cand = code_candidate(co, "hq/" + a.id)
+        if v["state"] == "delivered":
+            lease_files(ctx, p, t, v)
+        own, br = branch_of(a.id, t["attempts"][v["attempt"]]), "hq/%s.a%d" % (a.id, n)       # 每次尝试一个分支：上次的会话还活着也写不进来
+        _head, cand = code_candidate(co, own)
         fetch_target(ctx, att["target"])
         if cand and cand != res.get("candidate") and co.is_ancestor(cand, "refs/remotes/%s/%s" % (co.remote, att["target"])):
             cand = None                                              # 只有登记记录，没有这个任务自己的提交
-        start, sbr = cand or att["base_sha"], "hq/" + a.id if cand else ""
+        start, sbr = cand or att["base_sha"], own if cand else ""
         prev, other = att.get("start_branch") or "", None            # 有的平台只能推自己的分支，上次的代码在那里
-        if res.get("code_branch") and res["code_branch"] != "hq/" + a.id and res.get("candidate"):
+        if res.get("code_branch") and res["code_branch"] != own and res.get("candidate"):
             other = code_candidate(co, res["code_branch"])[1]
         if other:
             start, sbr = other, res["code_branch"]
-        elif not res.get("candidate") and prev not in ("", "hq/" + a.id):
+        elif not res.get("candidate") and prev not in ("", own):
             tip_ = code_candidate(co, prev)[0]                       # 上次没交出东西：退回它自己的起点，不丢更早的提交
-            # hq/<id> 有起点之外的提交，就是上次在它上面做过（可能变基过），以它为准，否则推送会分叉
+            # 自己的分支有起点之外的提交，就是上次在它上面做过（可能变基过），以它为准，否则推送会分叉
             if tip_ and co.is_ancestor(att["start_from"], tip_) and (not cand or co.is_ancestor(cand, att["start_from"])):
                 start, sbr = att["start_from"], prev
         brief = "%s\n\n## 返工说明（第 %d 次尝试）\n\n%s\n\n%s" % (
@@ -1678,16 +1973,18 @@ def cmd_rework(ctx):
         check_where(a.id, plat, where, task["must_local"])
         b = {"id": a.id, "title": task["title"], "tasks": task["tasks"], "writes": task["writes"], "convergent": task["convergent"],
              "branch": att["target"], "est_min": task["est_min"], "must_local": task["must_local"]}
-        info = {"repo": p["pack"]["repo"], "where": where, "pack_id": p["id"], "base_sha": att["base_sha"], "start_from": start, "start_branch": sbr, "attempt": n, "exists": bool(head)}
+        info = {"repo": p["pack"]["repo"], "where": where, "pack_id": p["id"], "base_sha": att["base_sha"], "start_from": start, "start_branch": sbr, "attempt": n, "code_branch": br,
+                "exists": bool(co.ls_remote("refs/heads/" + br))}
         files, tool, data = attempt_files(ctx, st, b, info, brief, plat, model, effort, " ".join(note.split())[:300])
         if tool not in snap.tree:
             files[tool] = data
         if v["state"] != "rework":
             files.update(close_changes(ctx, snap, a.id, "rework", " ".join(note.split())[:1000]))
+        files.update(session_changes(ctx, snap))
         out.update(ok=True, id=a.id, attempt=n, platform=plat, model=model, effort=effort, start_from=start,
                    where="local" if task["must_local"] else where)
         if v["in_flight"]:
-            out["warning"] = "上一次尝试的云端会话可能还在跑；它写不进新的尝试，但可能往 hq/%s 推提交，最好先到平台上停掉它" % a.id
+            out["warning"] = "上一次尝试的云端会话可能还在跑；它写不进新的尝试（这次用新分支 %s），但会继续消耗额度，最好先到平台上停掉它" % br
         return files
     co.transact(build, "返工 %s\n\nHQ-Actor: hq:%s" % (a.id, ctx.owner))
     snap = ctx.need()
@@ -1710,8 +2007,8 @@ def cmd_takeover(ctx):
         if cur == me:
             return {}
         seq = len(p["owners"]) + 1
-        return {"%s/%s/owners/%04d.json" % ("archive" if p["archived"] else "packs", a.pack, seq): dump(
-            record("owner", pack_id=a.pack, seq=seq, owner=me, previous=cur, at=now_utc(), reason=a.reason))}
+        return dict(session_changes(ctx, snap), **{"%s/%s/owners/%04d.json" % ("archive" if p["archived"] else "packs", a.pack, seq): dump(
+            record("owner", pack_id=a.pack, seq=seq, owner=me, previous=cur, at=now_utc(), reason=a.reason))})
     co.transact(build, "接管 %s\n\nHQ-Actor: hq:%s" % (a.pack, me))
     snap = ctx.need()
     return dict(out, locks=rebuild_locks(ctx, snap), basis=snap.basis)
@@ -1803,15 +2100,17 @@ def cmd_import_card(ctx):
     if cx.find_secrets(text):
         raise CoordError("secret", "卡片里有像密钥的文字，没有登记", 2)
     model, _, effort = (c.get("model") or "").partition("/")
+    t = ctx.need().find(a.id)[1]
+    own = branch_of(a.id, t["attempts"][max(t["attempts"])] if t["attempts"] else {})
     mins = re.search(r"\d+(?:\.\d+)?", c.get("minutes") or "")
     common = dict(id=a.id, executor=(c.get("executor") or "")[:100], model=model.strip()[:100], effort=effort.strip()[:40], finished_at=now_utc())
     if c["release"]:
         rec = record("card", status="FAILED", reason=c.get("reason") if c.get("reason") in ("blocked", "aborted", "timeout", "paused") else "aborted",
-                     note=(c.get("note") or "-")[:2000], code_branch="hq/" + a.id, **common)
+                     note=(c.get("note") or "-")[:2000], code_branch=own, **common)
     else:
         m = re.search(r"([0-9a-f]{7,64})\s*\.\.\s*([0-9a-f]{7,64})", c.get("where") or "")
         br = re.search(r"实际推送的分支[：:]\s*([A-Za-z0-9._/-]+)", c.get("where") or "")
-        br = br.group(1) if br else "hq/" + a.id
+        br = br.group(1) if br else own
         _head, cand = code_candidate(co, br)
         if not cand or not m or not cand.startswith(m.group(2)):
             raise CoordError("bad_card", "卡片的候选提交和远端 %s（%s）对不上" % (br, (cand or "不存在")[:12]), 1)
@@ -1849,7 +2148,7 @@ def cmd_show(ctx):
     a, co = ctx.a, ctx.co
     snap = ctx.need()
     p, t = snap.find(a.id)
-    v = derive_task(p, t)
+    v = derive_task(p, t, None, snap.dispatcher_seen())
     out = {"ok": True, "basis": snap.basis, "view": v, "pack": p["pack"], "task": t["task"], "cancel": t["cancel"], "discard": t["discard"],
            "attempts": {str(n): {k: x for k, x in at.items() if k != "n"} for n, at in t["attempts"].items()}}
     if a.prompt:
@@ -1923,7 +2222,7 @@ def parser():
     place = ("--where", {"choices": WHERE + ("cloud",), "help": "在哪跑：auto 走云端（必须本地的除外，cloud 同义），local 在本机"})
     cmd("publish", cmd_publish, ("--plan", req), place, ("--pack-id",), ("--auto", flag), ("--dry-run", flag),
         ("--push", {"choices": ("branch", "direct")}), ("--repo-id", {"help": "仓库名 owner/repo（默认从 origin 读）"}))
-    cmd("sync", cmd_sync, ("--discover", flag), ("--from-branch", {"action": "append"}))
+    cmd("sync", cmd_sync, ("--discover", flag), ("--take", flag), ("--from-branch", {"action": "append"}))
     cmd("wait", cmd_wait, ("--timeout", {"type": float, "default": 30}), ("--interval", {"type": float, "default": 20}), ("--all", flag))
     cmd("accept", cmd_accept, ("--id", req), ("--review", req), ("--candidate",), ("--note",), ("--allow-empty", flag))
     cmd("premerge", cmd_premerge, ("--id", req), ("--allow-empty", flag))
