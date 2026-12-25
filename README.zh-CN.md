@@ -553,7 +553,7 @@ assist:
 
 #### Antigravity（agy）
 
-已实机运行（agy 1.5.27；思考深度在 1.5.30 上复核）。前提：装好并登录 Antigravity CLI，`agy models` 能列出模型（`agy` 不在 PATH 时设 `HQ_AGY_BIN`；付费账号会列出 `gemini-helium-*`、`gemini-4-hydrogen-*`、`gemini-4-carbon-*`、`gemini-4-neon-*`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*` 等多个模型族）。多数模型名自带思考深度后缀（`-low`、`-medium`、`-high`、`-xhigh`），这时不要再填 effort；也可以写不带后缀的名字（如 `gemini-helium`）再填 effort。各模型族能用的思考深度（agy 1.5.30 实测，helium 为 1.6.1）：helium、hydrogen、neon 为 low–xhigh；carbon、claude-opus、claude-sonnet 为 low–high；`gemini-pro-orchestrator*` 不能设；都没有 `none` 和 `max`。填了模型族没有的档位时，后端就近取档并记进 notes，不会让任务失败。后端会自动传 `--new-project` 隔离当前 worktree 并在退出/stop 后清理临时项目 JSON。workspace-write 沙箱不联网，需要联网的任务不要交给它；服务端忙时会报 503，hq 会停用它、把剩下的任务交回主宿主。详见 `skills/hq/references/hosts/antigravity.md`。
+已实机运行（agy 1.5.27；思考深度在 1.5.30 上复核）。前提：装好并登录 Antigravity CLI，`agy models` 能列出模型（`agy` 不在 PATH 时设 `HQ_AGY_BIN`；付费账号会列出 `gemini-helium-*`、`gemini-4-hydrogen-*`、`gemini-4-carbon-*`、`gemini-4-neon-*`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*` 等多个模型族）。多数模型名自带思考深度后缀（`-low`、`-medium`、`-high`、`-xhigh`），这时不要再填 effort；也可以写不带后缀的名字（如 `gemini-helium`）再填 effort。各模型族能用的思考深度（agy 1.5.30 实测，helium 为 1.6.1）：helium、hydrogen、neon 为 low–xhigh；carbon、claude-opus、claude-sonnet 为 low–high；`gemini-pro-orchestrator*` 不能设；都没有 `none` 和 `max`。填了模型族没有的档位会被拒绝启动，不就近换档。后端会自动传 `--new-project` 隔离当前 worktree 并在退出/stop 后清理临时项目 JSON。workspace-write 沙箱不联网，需要联网的任务不要交给它；服务端忙时会报 503，hq 会停用它、把剩下的任务交回主宿主。详见 `skills/hq/references/hosts/antigravity.md`。
 
 ```
 /hq --assist antigravity --assist-models T0=gemini-helium-medium,T1=gemini-helium-high,T2=gemini-helium-xhigh --save
@@ -657,6 +657,12 @@ python3 "$D/federated-locks.py" render-prompt --file .hq/federated-locks.json --
    ```
 3. 回到主会话：`/hq --sync` 收结果，检查越界、审核、合入，和贴卡片时一样。随时用 `/hq --sync --status` 看全部任务；终端里是 `python3 "$D/coord.py" status`。
 
+主会话就开在你本机时，第 2、3 步可以并成一条命令：`python3 "$D/dispatch.py" --plan <计划.json>`，它发布、派发，等每个任务都有结果再退出。
+
+- 任务的状态只从 GitHub 上读，不经过派发器：你的电脑断电断网，云端主会话照样知道云端任务做到哪、做完没有。状态里会写第几步、多久没消息，并标出疑似中断、疑似卡住、电脑可能离线、没有派发器来取，每种都写下一步怎么办。只提示，不自动重派。
+- 主会话能自己定时检查：Codex、Claude 云端主会话实测到点会自己醒。Antigravity 云端实测没醒，它和别的醒不了的，回来发一句 `/hq --sync --status` 就能看到。
+- 同一份结果只会有一个会话在验收和合入，另一个会看到“另一个会话正在处理”。
+
 - 任务和主会话用同一个模型也能派：在 Codex 里用 `--model codex`，在 Antigravity 里用 `--model antigravity`，每个任务各开一个云端会话，不占主会话的机器。
 - 有结果时，派发器会叫醒主会话去收（Codex 云端和本机、Claude 云端）；Antigravity 主会话自己在后台等。不想要就在 PLAYBOOK 写 `dispatch_notify: false`。
 - 任务在哪跑只看命令，不看难度。`--where auto`（默认）走平台的云端，`--where local` 整批在你本机跑。计划里标明必须本地的任务（`must_local`，写明原因）总在你本机跑。
@@ -691,7 +697,7 @@ bash "$W" clean --id t2         # 合入后清理 worktree 和分支；之后可
 | `--id <id>` | worker 编号；worktree 在 `.hq/worktrees/<id>`，分支 `hq/<id>` | `--id t2` |
 | `--cli <cli>` | 用哪个 CLI：`codex`、`claude`、`opencode`、`cursor`、`dsh`、`antigravity`、`kimi` | `--cli antigravity` |
 | `--model <模型>` | 模型名，按该 CLI 的写法 | `--model gpt-6.2-sol`<br>`--model gemini-helium-high`<br>`--model sonnet` |
-| `--effort <深度>` | 思考深度；该 CLI 或模型不支持的会跳过或就近取档，并记进 `notes` | `--effort high` |
+| `--effort <深度>` | 思考深度；该 CLI 或模型不支持就拒绝启动，不就近换档；不写就用它自己的默认 | `--effort high` |
 | `--brief <文件>` | 任务说明文件（按 `brief-template.md` 写） | `--brief .hq/briefs/t2.md` |
 | `--base <分支或提交>` | 从哪里开 worktree，默认当前的 `HEAD` | `--base hq/integration` |
 | `--sandbox <模式>` | `read-only`（只读调研或审核）、`workspace-write`（默认）、`danger-full-access` | `--sandbox read-only` |

@@ -1,7 +1,15 @@
 # claude 后端：claude -p。参数已用 `claude --help`（2.1.331）核实。
 be_argv() {
   argv=(claude -p --model "$MODEL" --output-format stream-json --verbose)
-  if [ -n "$EFFORT" ]; then argv+=(--effort "$EFFORT"); fi
+  if [ -n "$EFFORT" ]; then
+    # 不支持的深度 CLI 会悄悄换成别的，所以先拒绝；和 coord.py 的 MODELS["claude"] 一致，不认识的模型名原样传
+    case "${MODEL#claude-}" in
+      opus-4-6|sonnet-4-6) [ "$EFFORT" != xhigh ] || { EFFORT_ERR="claude 模型 ${MODEL} 没有思考深度 xhigh（可用：low、medium、high、max）"; return 2; };;
+      opus-4-[0-5]|sonnet-4-[0-5]|haiku-4-*|opus-3*|sonnet-3*|haiku-3*) EFFORT_ERR="claude 模型 ${MODEL} 不能指定思考深度（--effort ${EFFORT}）"; return 2;;
+    esac
+    # 这个环境变量会盖过 --effort
+    argv=(env -uCLAUDE_CODE_EFFORT_LEVEL "${argv[@]}" --effort "$EFFORT")
+  fi
   case $SANDBOX in
     workspace-write) argv+=(--permission-mode acceptEdits);;
     read-only) argv+=(--permission-mode plan);;

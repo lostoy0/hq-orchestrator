@@ -66,13 +66,16 @@ class Flow(DispatchBase):
         self.assertEqual((v["state"], v["attempt"], v["model"]), ("published", 2, "gemini-helium"))
         text = self.show("packs/p1/p1-s1/a2/prompt.md")
         self.assertIn("少了测试，补上", text)
-        self.assertIn("不要变基", text)
+        self.assertIn("git push origin HEAD:hq/p1-s1.a2", text)          # 每次尝试一个分支，上次的会话还活着也写不进来
+        self.assertNotIn("HEAD:hq/p1-s1`", text)
+        self.assertIn("HQ-Task: hq/p1-s1`", text)
         self.assertIn(cand, text)
         self.assertTrue(self.show("packs/p1/p1-s1/a1/result.json"))
         repo = self.executor("p1-s1")                                   # 旧会话的迟到结果写不进新尝试
         self.assertIn("closed", self.tool(repo, "p1-s1", "start", rc=1))
         cand2 = self.execute("p1-s1", "src/m1/c.py", attempt=2, start=cand)
-        self.assertEqual(self.coord("sync")["review"][0]["candidate"], cand2)
+        got = self.coord("sync")["review"][0]
+        self.assertEqual((got["candidate"], got["code_branch"], got["gate"]["ok"]), (cand2, "hq/p1-s1.a2", True))
 
     def test_rework_starts_from_a_platform_branch(self):
         """The platform could only push its own branch: the next prompt must fetch that one, also in a single-branch clone."""
@@ -120,10 +123,10 @@ class Flow(DispatchBase):
         self.tool(repo, "p1-s1", "start", attempt=2)
         self.tool(repo, "p1-s1", "fail", "--reason", "blocked", "--note", "x", attempt=2)
         self.assertEqual(self.coord("rework", "--id", "p1-s1", "--note-file", note)["start_from"], cand)
-        self.assertIn("git fetch origin hq/p1-s1 && git merge --no-edit FETCH_HEAD", self.show("packs/p1/p1-s1/a3/prompt.md"))
+        self.assertIn("git push origin HEAD:hq/p1-s1.a3", self.show("packs/p1/p1-s1/a3/prompt.md"))
 
     def test_rework_keeps_a_rebased_later_attempt(self):
-        """Attempt 1 is on the platform's branch, attempt 2 rebased it onto hq/<id>: attempt 2 is the newer work."""
+        """Attempt 1 is on the platform's branch, attempt 2 rebased it onto its own branch: attempt 2 is the newer work."""
         self.publish(self.batch(1), pack="p1")
         repo = self.executor("p1-s1")
         self.tool(repo, "p1-s1", "start")
@@ -141,11 +144,12 @@ class Flow(DispatchBase):
         self.write(repo, "src/m1/c.py", "z = 1\n")
         self.git("add", "-A", cwd=repo)
         self.git("commit", "-qm", "more", cwd=repo)
-        self.git("push", "-q", "origin", "HEAD:hq/p1-s1", cwd=repo)
+        self.git("push", "-q", "origin", "HEAD:hq/p1-s1.a2", cwd=repo)
         cand2 = self.git("rev-parse", "HEAD", cwd=repo)
         self.tool(repo, "p1-s1", "fail", "--reason", "blocked", "--note", "x", attempt=2)      # 推了一半没交付，也以它为准
         self.assertEqual(self.coord("rework", "--id", "p1-s1", "--note-file", note)["start_from"], cand2)
         self.tool(repo, "p1-s1", "start", attempt=3)
+        self.git("push", "-q", "origin", "HEAD:hq/p1-s1.a3", cwd=repo)
         self.tool(repo, "p1-s1", "result", "--status", "DONE", "--done", "T-1", "--base", self.base, "--candidate", cand2, attempt=3)
         self.assertEqual(self.coord("rework", "--id", "p1-s1", "--note-file", note)["start_from"], cand2)
 

@@ -119,7 +119,7 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 
 - 显式分档模式下 A 通道 T3 与 T4 都是 `pro`（升档无效）：形态 B（本地）需要更强且无需联网时可改走 W 通道的 `gemini-4-neon-xhigh`（付费账号）或 `gemini-helium-xhigh`；形态 A（云端无 W）按 `calibration.md` 规则 5 的“升档无效”处理，由主会话接手或拆小。
 - 本地 W 列的模型名以本机 `agy models` 为准（基础账号可能只列 `gemini-4-hydrogen-*` 四档，付费账号可列出 20 个左右模型，涵盖 `gemini-helium-*`、`gemini-4-neon-*`、`gemini-4-carbon-*`、`gemini-4-hydrogen-*`、`gemini-pro-orchestrator`（Carbon）/`-neon`/`-argon`、`claude-sonnet-5-5-*`、`claude-opus-5-5-*`）。各模型族的思考深度见 7.2 的表。
-- `gemini-pro-orchestrator*` 不支持 `--effort`（后端自动跳过并记入 notes）；若本机启用了含 Perl 负向前瞻正则（如 `(?!`）的第三方 MCP 工具（实测如某些 Cloudflare MCP 工具），`gemini-4-neon-*` 构筑工具箱时可能报 Go 正则校验失败（退出码 3），此时改用 `helium`/`carbon`/`claude-*`。Helium 的模型 ID 是 `gemini-helium-*`，**不带 `4`**；`agy models` 没列出它时（旧版 agy 或账号未开放）先升级 agy，仍没有就用同名深度的 `gemini-4-hydrogen-*`。
+- `gemini-pro-orchestrator*` 不支持 `--effort`（给了就拒绝启动）；若本机启用了含 Perl 负向前瞻正则（如 `(?!`）的第三方 MCP 工具（实测如某些 Cloudflare MCP 工具），`gemini-4-neon-*` 构筑工具箱时可能报 Go 正则校验失败（退出码 3），此时改用 `helium`/`carbon`/`claude-*`。Helium 的模型 ID 是 `gemini-helium-*`，**不带 `4`**；`agy models` 没列出它时（旧版 agy 或账号未开放）先升级 agy，仍没有就用同名深度的 `gemini-4-hydrogen-*`。
 - `max` 只在用户明确要求时使用（`SKILL.md` 铁律第 7 条）。
 
 **本节映射的核实状态**（与 `calibration.md`“各宿主映射”的核实状态表同步改；不做每批探测）：
@@ -209,9 +209,9 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 
   所有模型族都**没有 `none` 和 `max`**；`agy --help` 列的 `none|low|medium|high|xhigh|max` 是所有模型的总集合，不代表每个模型都支持。
 - 思考深度有两种写法，二选一：模型名带后缀（如上表，`effort` 不填），或模型名不带后缀（如 `gemini-helium`）、在 `effort` 里填该模型族有的档位。后端的处理：
-  - 带后缀时不传 `--effort`（同名档位 agy 接受，不同的报 `conflicts with --effort`），和后缀不同时记入 notes；
-  - `gemini-pro-orchestrator*` 不传 `--effort`，记入 notes；
-  - 上表里的已知模型族，只传它有的档位：想要的没有时，取不高于它的最高一档（`max` 在 helium、hydrogen 上用 `xhigh`，`xhigh` 在 carbon/Claude 上用 `high`），都更高时取最低一档（`none` 用 `low`），记入 notes。原样传过去 agy 会报 `has no "<档>" effort`、退出码 1，worker 直接失败；
+  - 带后缀时不传 `--effort`（同名档位 agy 接受，不同的报 `conflicts with --effort`），和后缀不同时拒绝启动；
+  - `gemini-pro-orchestrator*` 给了 `--effort` 就拒绝启动；
+  - 上表里的已知模型族，只接受它有的档位，想要的没有就拒绝启动并列出可用的，不就近换档；
   - 不认识的模型族原样传，由 agy 校验。
 - 列表里只有一个模型族时，T3、T4 和 T2 的差别只有思考深度；按 `calibration.md` 规则 5，升档无效时不在这里重试，由主宿主接手。
 
@@ -261,6 +261,7 @@ assist:
 - 执行端登记的模型和思考深度可能是 `unknown`，以派发记录为准。
 - 云端权限预设读到的是 TURBO，命令没有逐条确认。
 - **Antigravity 当主会话**（2026-12-25 实测，agy 1.6.4）：本机会话的后台命令结束、`schedule` 到点都会自己醒，所以用后台的 `coord.py wait` 等结果（`../dispatch.md` 第 5 节）。从外面给打开着的本机会话发消息不行：`agy --conversation <ID> -p` 会另起一个进程回答，原界面收不到。默认沙箱不联网，`coord.py` 要申请在沙箱外运行（申请这一步没有实测）。
+- 云端会话自己用 `create_trigger` 定时（`resume_current_conversation=true`，2026-12-25 实测一次）：设置成功，10 分钟和 60 分钟两次到点都没有动静。当云端主会话时别指望它自己醒，让用户回来发 `/hq --sync --status`。
 - 云端会话能用 `agy --remote-agent --conversation <ID> -i "<话>"` 叫醒，但会话自己不知道 ID，日志里 `Created conversation` 后面的也不是能用的那个，所以派发器不叫醒 Antigravity 主会话。接回时不带 `--model` 会变成另一个模型。
 - `--project` 写错时 agy 改用默认云端项目而不报错，派发器认出提示后停下，标 `project_not_found`。
 - 未登录、额度不足、服务忙、模型不可用的识别文字取自 agy 1.6.4 程序内的字符串，**未实机触发过**；正常登录过程中界面和日志也会短暂出现“没有登录”，不算失败；认不出时按超时处理，标启动不明。

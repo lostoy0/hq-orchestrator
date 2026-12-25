@@ -98,7 +98,7 @@ grep -q -- 'run --model prov/mod#medium --format json --title hq/o1 --auto' .hq/
 grep -q '"notes"' "$T/o1.out" && grep -q 'auto' .hq/workers/o1/notes && ok "opencode workspace-write writes notes" || bad "opencode notes" "$(cat "$T/o1.out")"
 # (100+20+5+30)+(50+10+0+0)=215，cache.read 不计；cost 0.03
 u=$(W usage --id o1); [ "$(jget "$u" tokens)" = 215 ] && [ "$(jget "$u" cost_usd)" = 0.03 ] && ok "usage opencode summed over steps" || bad "usage opencode" "$u"
-W start --id o2 --cli opencode --model p/m#max --effort low --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+W start --id o2 --cli opencode --model p/m#max --effort max --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state o2 done); grep -q -- '--model p/m#max ' .hq/workers/o2/out.jsonl && grep -q -- '--agent plan' .hq/workers/o2/out.jsonl && ! grep -q -- '--auto' .hq/workers/o2/out.jsonl && ok "opencode read-only -> --agent plan, explicit variant kept" || bad "opencode ro" "$(head -1 .hq/workers/o2/out.jsonl)"
 
 
@@ -129,10 +129,10 @@ grep -q -- 'headless --patch .*/backends/dsh.patch.yml --json --permission-mode 
 grep -q '"provider":"deepseek-official","model":"deepseek-flash","effort":"low"' .hq/workers/ds1/out.jsonl && ok "dsh model via HQ_DSH_* (default provider)" || bad "dsh env" "$(sed -n 2p .hq/workers/ds1/out.jsonl)"
 # (600+40+10)+(200+50+0)=900，cacheRead 不计
 u=$(W usage --id ds1); [ "$(jget "$u" tokens)" = 900 ] && [ "$(jget "$u" cost_usd)" = null ] && ok "usage dsh summed over steps (cache read excluded)" || bad "usage dsh" "$u"
-FAKE_WRITE=out.txt W start --id ds2 --cli dsh --model myprov/v4-pro --effort medium --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
-s=$(wait_state ds2 done); grep -q '"provider":"myprov","model":"v4-pro","effort":"high"' .hq/workers/ds2/out.jsonl && grep -q -- '--permission-mode read-only' .hq/workers/ds2/out.jsonl && grep -q 'medium' .hq/workers/ds2/notes && no_proxy_commit ds2 out.txt && ok "dsh provider/model split, medium->high noted, read-only no proxy commit" || bad "dsh ro" "$(sed -n 2p .hq/workers/ds2/out.jsonl) $(cat .hq/workers/ds2/notes 2>&1)"
-W start --id ds3 --cli dsh --model m --effort xhigh --brief "$T/brief.md" >/dev/null 2>&1; rc=$?
-[ $rc -eq 2 ] && [ ! -e .hq/worktrees/ds3 ] && ok "dsh unsupported effort -> exit 2, nothing created" || bad "dsh effort" "rc=$rc"
+FAKE_WRITE=out.txt W start --id ds2 --cli dsh --model myprov/v4-pro --effort high --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ds2 done); grep -q '"provider":"myprov","model":"v4-pro","effort":"high"' .hq/workers/ds2/out.jsonl && grep -q -- '--permission-mode read-only' .hq/workers/ds2/out.jsonl && no_proxy_commit ds2 out.txt && ok "dsh provider/model split, read-only no proxy commit" || bad "dsh ro" "$(sed -n 2p .hq/workers/ds2/out.jsonl) $(cat .hq/workers/ds2/notes 2>&1)"
+W start --id ds3 --cli dsh --model m --effort medium --brief "$T/brief.md" >"$T/ds3.err" 2>&1; rc=$?
+[ $rc -eq 2 ] && [ ! -e .hq/worktrees/ds3 ] && grep -q '没有思考深度 medium' "$T/ds3.err" && ok "dsh unsupported effort -> exit 2, nothing created" || bad "dsh effort" "rc=$rc"
 FAKE_WRITE=out.txt W start --id ds4 --cli dsh --model m --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state ds4 done); [ "$s" = done ] && git show hq/ds4:out.txt >/dev/null 2>&1 && ! grep -q '"effort":"[a-z]' .hq/workers/ds4/out.jsonl && ok "dsh workspace-write proxy commit, no effort env when omitted" || bad "dsh commit" "$s"
 W start --id ds5 --cli dsh --model m --brief "$T/brief.md" --sandbox danger-full-access >/dev/null 2>&1; rc=$?
@@ -157,8 +157,8 @@ grep -q -- '--output-format stream-json --new-project --model gemini-x --sandbox
 git show hq/ag1:out.txt >/dev/null 2>&1 && grep -q 'cli-worker' .hq/workers/ag1/notes && ok "antigravity workspace-write proxy commit" || bad "antigravity commit" "$(cat .hq/workers/ag1/notes 2>&1)"
 # result.usage：1200+120=1320，cache_read 不计
 u=$(W usage --id ag1); [ "$(jget "$u" tokens)" = 1320 ] && [ "$(jget "$u" cost_usd)" = null ] && [ "$(jget "$u" source)" = antigravity:result.usage ] && ok "usage antigravity from result (cache read excluded)" || bad "usage antigravity" "$u"
-FAKE_WRITE=out.txt W start --id ag2 --cli antigravity --model gemini-x-low --effort high --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
-s=$(wait_state ag2 done); grep -q -- '--mode plan' .hq/workers/ag2/out.jsonl && ! grep -q -- '--sandbox' .hq/workers/ag2/out.jsonl && ! grep -q -- '--effort' .hq/workers/ag2/out.jsonl && grep -q '忽略 --effort high' .hq/workers/ag2/notes && no_proxy_commit ag2 out.txt && ok "antigravity read-only -> --mode plan; suffixed model drops --effort" || bad "antigravity ro" "$(head -1 .hq/workers/ag2/out.jsonl) $(cat .hq/workers/ag2/notes 2>&1)"
+FAKE_WRITE=out.txt W start --id ag2 --cli antigravity --model gemini-x-low --effort low --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+s=$(wait_state ag2 done); grep -q -- '--mode plan' .hq/workers/ag2/out.jsonl && ! grep -q -- '--sandbox' .hq/workers/ag2/out.jsonl && ! grep -q -- '--effort' .hq/workers/ag2/out.jsonl && no_proxy_commit ag2 out.txt && ok "antigravity read-only -> --mode plan; suffixed model drops --effort" || bad "antigravity ro" "$(head -1 .hq/workers/ag2/out.jsonl) $(cat .hq/workers/ag2/notes 2>&1)"
 FAKE_NO_RESULT=1 W start --id ag3 --cli antigravity --model m --effort low --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state ag3 done); u=$(W usage --id ag3); [ "$(jget "$u" tokens)" = 1320 ] && [ "$(jget "$u" source)" = antigravity:step_update.usage ] && ok "usage antigravity summed over steps without result" || bad "usage antigravity steps" "$u"
 W start --id ag4 --cli antigravity --model m --brief "$T/brief.md" --sandbox danger-full-access >/dev/null 2>&1; rc=$?
@@ -167,21 +167,32 @@ W start --id ag5 --cli antigravity --model m --brief "$T/brief.md" --sandbox dan
 s=$(wait_state ag5 done); grep -q -- '--dangerously-skip-permissions' .hq/workers/ag5/out.jsonl && ! grep -q -- '--effort' .hq/workers/ag5/out.jsonl && ok "antigravity danger with --allow-dangerous, no effort when omitted" || bad "antigravity danger" "$s"
 FAKE_NO_USAGE=1 FAKE_EXIT=3 W start --id ag6 --cli antigravity --model m --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state ag6 failed); u=$(W usage --id ag6); [ "$s" = failed ] && [ "$(jget "$u" tokens)" = null ] && ! git log --oneline hq/ag6 | grep -q 'cli-worker' && ok "antigravity failure -> failed, usage null, no proxy commit" || bad "antigravity fail" "$s $u"
-W start --id ag7 --cli antigravity --model gemini-pro-orchestrator-neon --effort low --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
-s=$(wait_state ag7 done); [ "$s" = done ] && ! grep -q -- '--effort' .hq/workers/ag7/out.jsonl && grep -q '不支持 --effort' .hq/workers/ag7/notes && ok "antigravity orchestrator model drops --effort" || bad "antigravity orchestrator effort" "$(head -1 .hq/workers/ag7/out.jsonl) $(cat .hq/workers/ag7/notes 2>&1)"
 W start --id ag8 --cli antigravity --model gemini-x --effort none --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state ag8 done); [ "$s" = done ] && grep -q -- '--effort none' .hq/workers/ag8/out.jsonl && ok "antigravity accepts --effort none" || bad "antigravity effort none" "$(head -1 .hq/workers/ag8/out.jsonl)"
-# 已知模型族只传它有的档位（agy 1.5.30 实测，helium 为 1.6.1：helium/hydrogen/neon low–xhigh，carbon/claude low–high），就近取档并记 notes
-W start --id ag8b --cli antigravity --model gemini-4-hydrogen --effort max --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
-W start --id ag8c --cli antigravity --model claude-opus-5-5 --effort xhigh --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
+# 指定的深度做不到就拒绝，什么都不建：不就近换档，也不悄悄用默认档
+refuse() { # <id> <cli> <模型> <深度>
+  W start --id "$1" --cli "$2" --model "$3" --effort "$4" --brief "$T/brief.md" >"$T/$1.err" 2>&1
+  [ $? -eq 2 ] && [ ! -e ".hq/worktrees/$1" ] && [ ! -e ".hq/workers/$1" ] && grep -q '没有启动。换一个有的深度' "$T/$1.err" && ok "$2 $3 refuses --effort $4" || bad "effort refusal $1" "$(cat "$T/$1.err")"
+}
+refuse ag7 antigravity gemini-pro-orchestrator-neon low
+refuse ag8b antigravity gemini-4-hydrogen max
+refuse ag8c antigravity claude-opus-5-5 xhigh
+refuse ag8f antigravity gemini-x-low high
+refuse ki8 kimi kimi-code/k3 high
+refuse cu8 cursor m high
+refuse oc8 opencode p/m#max low
+refuse cl8 claude claude-opus-4-6 xhigh
 W start --id ag8d --cli antigravity --model gemini-4-carbon --effort medium --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
-W start --id ag8e --cli antigravity --model gemini-helium --effort max --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
-wait_state ag8b done >/dev/null; wait_state ag8e done >/dev/null; wait_state ag8c done >/dev/null; s=$(wait_state ag8d done)
-grep -q -- '--effort xhigh -p' .hq/workers/ag8b/out.jsonl && grep -q 'effort max 改用 xhigh' .hq/workers/ag8b/notes \
-  && grep -q -- '--effort xhigh -p' .hq/workers/ag8e/out.jsonl && grep -q 'effort max 改用 xhigh' .hq/workers/ag8e/notes \
-  && grep -q -- '--effort high -p' .hq/workers/ag8c/out.jsonl && grep -q 'low|medium|high，--effort xhigh 改用 high' .hq/workers/ag8c/notes \
-  && grep -q -- '--effort medium -p' .hq/workers/ag8d/out.jsonl && ! grep -q '改用' .hq/workers/ag8d/notes 2>/dev/null \
-  && ok "antigravity fits --effort to the model family" || bad "antigravity effort fit" "$(cat .hq/workers/ag8b/notes .hq/workers/ag8c/notes 2>&1)"
+s=$(wait_state ag8d done); grep -q -- '--effort medium -p' .hq/workers/ag8d/out.jsonl && ok "antigravity passes a supported effort" || bad "antigravity effort" "$s"
+# run：一条命令派一个并等它结束
+out=$(FAKE_WRITE=out.txt W run --id run1 --cli codex --model m1 --effort low --brief "$T/brief.md" --timeout 1 2>/dev/null); rc=$?
+[ $rc -eq 0 ] && [ "$(jget "$out" event)" = finished ] && git show hq/run1:out.txt >/dev/null 2>&1 && ok "run starts one worker and waits for it" || bad "run" "rc=$rc $out"
+out=$(FAKE_DENIED=1 W run --id run3 --cli claude --model m1 --brief "$T/brief.md" --timeout 1 2>/dev/null); rc=$?
+[ $rc -eq 1 ] && [ "$(jget "$(W status --id run3)" state)" = failed ] && printf %s "$out" | grep -q '2 次操作被拒（Bash、Write）' && ok "run: permission denied and nothing changed is a failure" || bad "run denied" "rc=$rc $out"
+out=$(FAKE_DENIED=1 FAKE_WRITE=out.txt W run --id run4 --cli claude --model m1 --brief "$T/brief.md" --timeout 1 2>/dev/null); rc=$?
+[ $rc -eq 0 ] && [ "$(jget "$(W status --id run4)" state)" = done ] && ok "run: a denied step with real changes still counts" || bad "run denied with changes" "rc=$rc $out"
+FAKE_EXIT=3 W run --id run5 --cli codex --model m1 --brief "$T/brief.md" --timeout 1 >/dev/null 2>&1; [ $? -eq 1 ] && ok "run: a failed worker gives exit 1" || bad "run failed worker" "rc"
+W run --id run2 --cli dsh --model m --effort medium --brief "$T/brief.md" >/dev/null 2>&1; [ $? -eq 2 ] && ok "run: a refused start does not wait" || bad "run refused" "rc"
 FAKE_INTERRUPTED=1 FAKE_NO_USAGE=1 FAKE_EXIT=143 W start --id ag9 --cli antigravity --model m --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state ag9 failed); u=$(W usage --id ag9); [ "$s" = failed ] && [ "$(jget "$u" tokens)" = null ] && [ "$(jget "$u" source)" = null ] && ok "antigravity interrupted 0-usage ERROR -> usage null" || bad "antigravity interrupted null" "$s $u"
 FAKE_INTERRUPTED=1 FAKE_EXIT=143 W start --id ag10 --cli antigravity --model m --sandbox read-only --brief "$T/brief.md" >/dev/null 2>&1
@@ -193,10 +204,10 @@ unset HQ_AGY_PROJECTS_DIR
 
 # 8d kimi 后端（Kimi Code CLI）：提示词是 -p 的值；没有沙箱，read-only 拒绝；用量读会话 wire.jsonl
 export KIMI_CODE_HOME="$T/kimihome"
-FAKE_WRITE=out.txt W start --id ki1 --cli kimi --model kimi-code/k3 --effort high --brief "$T/brief.md" >/dev/null 2>&1
+FAKE_WRITE=out.txt W start --id ki1 --cli kimi --model kimi-code/k3 --brief "$T/brief.md" >/dev/null 2>&1
 s=$(wait_state ki1 done); [ "$s" = done ] && ok "kimi worker done" || bad "kimi done" "$s"
 grep -q -- '--output-format stream-json -m kimi-code/k3 -p do the task' .hq/workers/ki1/out.jsonl && grep -q '"prompt","text":"do the task' .hq/workers/ki1/out.jsonl && grep -q '"stdin","text":""' .hq/workers/ki1/out.jsonl && ! grep -q -- '--effort\|--yolo\|--auto' .hq/workers/ki1/out.jsonl && ok "kimi args, brief as -p value, no effort/mode flags" || bad "kimi args" "$(head -3 .hq/workers/ki1/out.jsonl)"
-grep -q '没有沙箱' .hq/workers/ki1/notes && grep -q '忽略 --effort high' .hq/workers/ki1/notes && git show hq/ki1:out.txt >/dev/null 2>&1 && ok "kimi notes: no sandbox, effort ignored; leftover changes proxy-committed" || bad "kimi notes" "$(cat .hq/workers/ki1/notes 2>&1)"
+grep -q '没有沙箱' .hq/workers/ki1/notes && git show hq/ki1:out.txt >/dev/null 2>&1 && ok "kimi notes: no sandbox; leftover changes proxy-committed" || bad "kimi notes" "$(cat .hq/workers/ki1/notes 2>&1)"
 # (1000+50+20)+(300+30)+(100+10)=1510，inputCacheRead 不计，token_counting 不计，子 agent 计入
 u=$(W usage --id ki1); [ "$(jget "$u" tokens)" = 1510 ] && [ "$(jget "$u" source)" = kimi:wire.usage.record ] && ok "usage kimi from session wire (all agents, cache read excluded)" || bad "usage kimi" "$u"
 W start --id ki2 --cli kimi --model m --sandbox read-only --brief "$T/brief.md" >"$T/ki2.out" 2>&1; rc=$?

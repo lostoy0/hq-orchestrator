@@ -2,6 +2,8 @@
 """任务包派发器：在用户本机运行，从协同分支认领任务，调用各平台的 CLI 启动云端会话，或在本机执行。不依赖大模型，只用标准库。
 
   dispatch.py                 派发一轮：并发上限内能派的都派出去，等到都交付（或启动失败、超时）后退出（同 --once）；加 --detach 则开工就退出
+  dispatch.py --plan <计划.json>   一条命令：发布这份计划、派发、等到每个任务都有结果（或停住了）再退出。主会话就在这台电脑上时用，
+                              放后台运行，命令结束就去 /hq --sync。最后一行是 JSON；全部交付退出码 0，否则 1
   dispatch.py --watch         常驻：轮询协同分支，有新任务就派；Ctrl-C 或 --stop 结束
   dispatch.py --dry-run       只看会派什么、用什么命令，不认领、不启动
   dispatch.py --status        本机派发器和协同分支的情况
@@ -60,7 +62,9 @@ from coord_exec import CoordError, dump, now_utc, scrub     # noqa: E402
 LOCAL_CLI = {"claude": "claude", "codex": "codex", "antigravity": "antigravity", "deepseek": "dsh"}
 PLATFORM_WIDE = ("cli_missing", "cli_outdated", "untrusted_dir", "not_logged_in", "quota", "project_not_found", "busy", "cloud_disabled")
 BUSY_WAIT_S = 600
+BEAT_S = float(os.environ.get("HQ_BEAT_S", hq.BEAT_MIN * 60))      # 隔多久报一次“派发器还在、本机任务还在跑”
 MAX_FAILS = 3
+PLAN_MAX_MIN = 720           # --plan 最多等这么久，兜底
 HOLD_MAX_MIN = 120           # 开工后最多连这么久，之后断开，云端自己跑
 ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[\[(][0-9;?>=]*[ -/]*[@-~]|\x1b[=>78cDEHM]|[\x00-\x08\x0b-\x1f\x7f]")
 
@@ -283,7 +287,7 @@ class Nudger:
     TIMEOUT_S = 1800
 
     def __init__(self, d):
-        self.d, self.on = d, hq.notify_on(d.ctx.playbook)
+        self.d, self.on = d, hq.notify_on(d.ctx.playbook) and not d.a.plan      # --plan：主会话自己在等这条命令，不用再叫
         self.watching = {}       # 这次运行派出去、还没做完的任务：等到有结果，好去通知
         self.due, self.jobs, self.turns, self.after, self.tries, self.dead = {}, {}, {}, {}, {}, {}
 
@@ -460,6 +464,10 @@ class Dispatcher:
         self.launched = self.fails = self.bad = 0
         self.unsent = {}                                     # dispatch records the network has not taken yet
         self.nudger = Nudger(self)
+        self.deadline = float("inf")
+        self.settled = False                                 # --plan：这批任务都有结果了，或者等也没用了
+        self.online = False                                  # 上一次联网成功
+        self.present = None                                  # 上次在协同分支上报“还在”的时间
         self.dirs = list(dict.fromkeys([ctx.top, os.path.dirname(os.path.realpath(self.co.common_dir))]))
 
     # ---------- bookkeeping ----------
@@ -505,6 +513,20 @@ class Dispatcher:
                 return
             self.unsent.pop(key, None)
             self.notes.pop("unsent", None)
+
+    def presence(self, snap, state="online"):
+        """Tell main sessions, wherever they run, that a dispatcher is alive. Only a resident dispatcher, and only while
+        something is unfinished, so that an idle branch does not fill up with commits."""
+        if not self.a.watch or state == "online" and (
+                self.present and time.monotonic() - self.present < BEAT_S or not any(v["state"] not in hq.TERMINAL for v in snap.views())):
+            return
+        rec = hq.record("dispatcher", dispatcher=self.me, at=now_utc(), state=state, local=self.home.local_ok(self.a.allow_local))
+        self.present = time.monotonic()
+        try:
+            self.co.transact(lambda tip: {"dispatchers/%s.json" % self.me: dump(rec)} if tip else {}, "派发器%s\n\nHQ-Actor: dispatcher:%s" % (
+                "在线" if state == "online" else "退出", self.me))
+        except CoordError as e:                              # 报不上不影响派发
+            self.note_once("presence", "没报上派发器在线状态：%s" % e)
 
     # ---------- choosing ----------
     def candidates(self, snap):
@@ -620,7 +642,7 @@ class Dispatcher:
                 raise CoordError("tampered", "%s 的提示词、任务说明或登记工具和发布时的哈希对不上，不派发" % sid, 1)
             k = now["claim"] + 1
             job.update(id=sid, pack_id=p["id"], attempt=now["attempt"], claim=k, platform=att["platform"], model=att["model"], effort=att["effort"],
-                       channel=channel, title=now["title"], key="%s/a%d/%d" % (sid, now["attempt"], k), nonce=nonce, start_from=att["start_from"], start_branch=att.get("start_branch") or "hq/" + sid,
+                       channel=channel, title=now["title"], key="%s/a%d/%d" % (sid, now["attempt"], k), nonce=nonce, start_from=att["start_from"], start_branch=att.get("start_branch") or "hq/" + sid, code_branch=hq.branch_of(sid, t["attempts"][now["attempt"]]),
                        worker=sid if now["attempt"] == k == 1 else "%s-a%dc%d" % (sid, now["attempt"], k),      # 上次的目录和分支留着，不删也不撞
                        base=att["base_sha"], target=att["target"], owns=t["task"]["writes"] + t["task"]["convergent"], tasks=t["task"]["tasks"],
                        brief=(files[s.tree[d + "brief.md"][1]] or b"").decode("utf-8"))
@@ -801,15 +823,19 @@ class Dispatcher:
         self.worker("stop", "--id", wid)
         return not running()
 
+    @staticmethod
+    def branch(job):
+        return job.get("code_branch") or "hq/" + job["id"]   # 旧版本留下的日志没有这一项
+
     def exec_ns(self, job):
         return argparse.Namespace(task="%s/%s/a%d" % (job["pack_id"], job["id"], job["attempt"]), claim=job["claim"], executor="cli-worker（本机）",
-                                  model=job["model"], depth=job["effort"], code_branch=None)
+                                  model=job["model"], depth=job["effort"], code_branch=job.get("code_branch"), steps=None)
 
     def local_start(self, job):
         """The commit a local worker starts from: the attempt's start, plus record-only commits already on hq/<id>,
         so that its work can be pushed there without force."""
         co, start = self.co, job["start_from"]
-        head, cand = hq.code_candidate(co, "hq/" + job["id"])
+        head, cand = hq.code_candidate(co, self.branch(job))
         if not co.rev(start):
             co.fetch_refs("+refs/heads/%s:refs/remotes/%s/%s" % (job["start_branch"], co.remote, job["start_branch"]))
         if not head or co.is_ancestor(head, start):
@@ -820,7 +846,7 @@ class Dispatcher:
         hq.fetch_target(self.ctx, job["target"])             # 登记记录下面只有目标分支自己的提交，也可以接着用
         if co.is_ancestor(start, cand) and co.is_ancestor(cand, "refs/remotes/%s/%s" % (co.remote, job["target"])):
             return head
-        raise CoordError("diverged", "远端 hq/%s 上有起点里没有的提交，做完也推不上去" % job["id"], 1)
+        raise CoordError("diverged", "远端 %s 上有起点里没有的提交，做完也推不上去" % self.branch(job), 1)
 
     def launch_local(self, job):
         brief = self.home.path(os.path.join("logs", job["key"].replace("/", "-") + ".brief.md"))
@@ -852,7 +878,7 @@ class Dispatcher:
         say("已在本机启动 %s（%s · %s · %s）" % (job["id"], job["platform"], job["model"], job["effort"]))
         ns, self.fails = self.exec_ns(job), 0
         try:
-            cx.put_record(self.co, ns, cx.start_record(ns, job["id"], job["attempt"]))
+            cx.put_record(self.co, ns, cx.start_record(self.co, ns, job["id"], job["attempt"]))
         except CoordError as e:                              # 收尾时会再写一次
             say("%s 的开工标记没写上：%s" % (job["id"], e))
         return job
@@ -887,8 +913,14 @@ class Dispatcher:
         except ValueError:
             st = {"state": "unknown"}
         if st.get("state") == "running":
+            if time.monotonic() >= job.setdefault("beat", time.monotonic() + BEAT_S):
+                job["beat"] = time.monotonic() + BEAT_S
+                try:
+                    cx.put_beat(self.co, self.exec_ns(job), None, True)
+                except CoordError as e:                      # 只是报个平安：写不上下次再报
+                    self.note_once("beat:" + job["id"], "%s 的进展没报上：%s" % (job["id"], e))
             return
-        ns, co, br = self.exec_ns(job), self.co, "hq/" + job["id"]
+        ns, co, br = self.exec_ns(job), self.co, self.branch(job)
         commit = st.get("commit") or {}
         head = co.rev("refs/heads/hq/" + wid)
         rec = {"schema": cx.SCHEMA, "id": job["id"], "attempt": job["attempt"], "claim": job["claim"], "kind": "result", "code_branch": br,
@@ -1027,6 +1059,8 @@ class Dispatcher:
             return self.loop()
         finally:
             self.nudger.close()
+            if self.present and self.online:
+                self.presence(None, "offline")
             for key in list(self.held):
                 self.drop(key, "不再跟踪")
             if self.home.lock_fh:
@@ -1045,8 +1079,17 @@ class Dispatcher:
         last, delay, next_poll, again = None, self.interval, 0, True
         while True:
             if stop:
-                for job in [j for j in self.active.values() if j.get("term")]:
-                    self.finish(job, "unknown", "interrupted", "派发器被中断，还没等到开工标记")
+                left, views = [j for j in self.active.values() if j.get("term")], {}
+                if left and self.online:                     # 可能刚刚开工，还没来得及看到
+                    try:
+                        views = self.views(self.ctx.snap())
+                    except CoordError:
+                        pass
+                for job in left:
+                    if (views.get((job["id"], job["attempt"])) or {}).get("started"):
+                        self.finish(job, "started")
+                    else:
+                        self.finish(job, "unknown", "interrupted", "派发器被中断，还没等到开工标记")
                 say("派发器退出；已在云端跑的任务不受影响")
                 return 1 if self.bad else 0
             if time.monotonic() < next_poll:
@@ -1060,12 +1103,12 @@ class Dispatcher:
                     last, again = heads, self.look()
                 if delay != self.interval:
                     say("远端恢复")
-                delay = self.interval
+                delay, self.online = self.interval, True
             except CoordError as e:
                 if e.exit_code != 3 or e.code == "history_rewritten" or not (
                         self.a.watch or self.active or self.held or self.unsent or self.nudger.pending() or e.code == "push_unknown"):
                     raise
-                delay, again = min(300, max(delay, 0.01) * 2), True
+                delay, again, self.online = min(120, max(delay, 0.01) * 2), True, False
                 say("取不到或写不上远端，%g 秒后再试，期间不派发：%s" % (delay, e))
             if self.done(again):
                 return 1 if self.bad else 0
@@ -1084,6 +1127,9 @@ class Dispatcher:
         views = self.views(snap)
         self.release(views)
         self.nudger.step(snap, views)
+        self.presence(snap)
+        if self.a.plan:
+            self.settle(snap, views)
         for job in list(self.active.values()):
             view = views.get((job["id"], job["attempt"]))
             if job["channel"] == "cloud":
@@ -1105,13 +1151,92 @@ class Dispatcher:
             self.start_some(snap)
         return self.co.basis["commit"] != snap.commit
 
+    def settle(self, snap, views, following=False):
+        """--plan: nothing of this pack can still change by waiting here."""
+        now, quiet = hq.datetime.datetime.now(hq.datetime.timezone.utc), ("lost", "offline", "stuck")
+        mine = {j["id"] for j in self.active.values()}
+        silent = all(v["suspect"] in quiet or v["state"] == "dispatch_unknown" for v in views.values() if v["in_flight"])
+
+        def over(v):
+            if v["state"] not in ("published", "claimed", "launched", "started"):
+                return True
+            if v["id"] in mine:                              # 还在这台机器上跑、由这里盯着：电脑刚睡醒时看着像没消息，也不能丢下
+                return False
+            if v["suspect"] in quiet:
+                return True
+            if v["state"] != "published":
+                return False
+            if following:                                    # 那个派发器可能带着筛选，永远不会来取这个任务
+                return bool(snap.paused()) or hq.minutes_since(v["created_at"], now) > hq.SILENT_MIN
+            return bool(snap.paused()) or self.fails >= MAX_FAILS or v["id"] in self.gaps or self.launched >= self.a.limit or (
+                silent and bool(self.room(list(views.values()), v["platform"]))) or (      # 名额全被没消息的任务占着
+                self.where(v) == "local" and not self.home.local_ok(self.a.allow_local)) or (
+                self.where(v) == "cloud" and v["platform"] in self.blocked and self.blocked[v["platform"]][0] is None)
+        self.settled = time.monotonic() > self.deadline or all(over(v) for v in views.values() if v["pack_id"] == self.a.pack)
+
+    def report(self):
+        """The last line of --plan: what became of each task."""
+        try:
+            snap = self.ctx.snap()
+        except CoordError as e:
+            print(json.dumps({"ok": False, "pack_id": self.a.pack, "error": str(e), "next": "/hq --sync --status"}, ensure_ascii=False), flush=True)
+            return 3
+        views = sorted((v for v in snap.views() if v["pack_id"] == self.a.pack), key=lambda v: v["id"])
+        ok = all(v["state"] in ("delivered", "accepted", "integrated") for v in views)
+        print(json.dumps({"ok": ok, "pack_id": self.a.pack, "tasks": [{k: v[k] for k in ("id", "state", "suspect", "why", "next")} for v in views],
+                          "next": "/hq --sync"}, ensure_ascii=False), flush=True)
+        return 0 if ok else 1
+
+    def follow_only(self):
+        """Another dispatcher of this machine is running and will take the pack: just wait for the results."""
+        say("这台机器上已有派发器在跑，由它来派；这里只等结果")
+        fails = 0
+        while not self.settled and not self.home.stopped():
+            time.sleep(self.interval * min(8, 2 ** fails))
+            try:
+                snap = self.ctx.snap()
+                self.settle(snap, self.views(snap), True)
+                fails = 0
+            except CoordError as e:
+                if e.exit_code != 3 or e.code == "history_rewritten":
+                    raise
+                fails += 1
+
+    def run_plan(self):
+        """Publish a plan, run it, wait for it: one command for a main session on this machine."""
+        a = self.a
+        if a.only or a.task or a.pack or a.retry:
+            raise CoordError("bad_arg", "--plan 只管这份计划里的任务，不能和 --only、--task、--pack、--retry 一起用", 2)
+        if self.home.stopped():                              # 先确认能派，再发布
+            raise CoordError("stopped", "这台机器上的派发已停止，没有发布。先运行 dispatch.py --resume", 2)
+        self.authorize()
+        argv = ["publish", "--plan", a.plan, "--repo", a.repo, "--remote", a.remote] + (["--branch", a.branch] if a.branch else []) + (["--where", a.where] if a.where else [])
+        out = hq.cmd_publish(hq.Ctx(hq.parser().parse_args(argv)))
+        a.pack, a.watch, a.where = out["pack_id"], True, None
+        self.deadline = time.monotonic() + PLAN_MAX_MIN * 60
+        say("已发布 %s：%s" % (a.pack, "、".join("%s（%s · %s · %s）" % (t["id"], t["platform"], t["model"], t["effort"]) for t in out["tasks"])))
+        for w in out["warnings"]:
+            say(w)
+        try:
+            if self.home.running():
+                self.follow_only()
+            else:
+                self.run()
+        except CoordError as e:                              # 已经发布了：照样说清批次号和每个任务的状态
+            say(str(e))
+        return self.report()
+
     def done(self, again):
+        if self.a.plan and self.settled and not self.unsent:
+            return True
         if self.active or self.unsent:
             return False
         if self.home.stopped():
             say("收到停止，派发器退出；已在云端跑的任务不受影响")
             return True
         if self.held or self.nudger.pending():
+            return False
+        if self.a.plan:
             return False
         if self.a.watch:
             return self.fails >= MAX_FAILS or self.launched >= self.a.limit
@@ -1246,6 +1371,7 @@ def main(argv=None):
     for name, h in (("--once", "派发一轮后退出（默认）"), ("--watch", "常驻"), ("--dry-run", "只看不做"), ("--status", "本机派发器情况"),
                     ("--stop", "停止继续派发"), ("--resume", "解除停止"), ("--authorize", "允许在这个仓库派发")):
         mode.add_argument(name, action="store_true", help=h)
+    mode.add_argument("--plan", help="发布这份计划、派发并等到都有结果")
     ap.add_argument("--repo", default=".")
     ap.add_argument("--remote", default="origin")
     ap.add_argument("--branch", help="协同分支名（默认和 coord.py 一样从 PLAYBOOK 取）")
@@ -1276,7 +1402,7 @@ def main(argv=None):
         for name in ("dry_run", "status", "stop", "resume"):
             if getattr(a, name):
                 return getattr(d, name)()
-        return d.run()
+        return d.run_plan() if a.plan else d.run()
     except CoordError as e:
         print("dispatch: " + str(e), file=sys.stderr)
         if a.stop:

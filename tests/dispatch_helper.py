@@ -40,7 +40,7 @@ class DispatchBase(unittest.TestCase):
         with open(os.path.join(self.home, ".gitconfig"), "w") as fh:
             fh.write("[user]\n\tname = t\n\temail = t@example.invalid\n[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n"
                      "[protocol \"file\"]\n\tallow = always\n[gc]\n\tauto = 0\n[advice]\n\tdetachedHead = false\n")
-        keep = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "HQ_", "CODEX_", "CLAUDE_CODE_REMOTE"))}
+        keep = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "HQ_", "CODEX_", "CLAUDE_CODE_"))}
         env = dict(keep, HOME=self.home, HQ_COORD_PAUSE="0", HQ_REPO_VISIBILITY="private", GIT_CONFIG_NOSYSTEM="1",
                    HQ_DISPATCH_HOME=os.path.join(self.home, "dispatch"))
         old = dict(os.environ)
@@ -159,21 +159,25 @@ class DispatchBase(unittest.TestCase):
         self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
         return r.stdout
 
-    def work(self, repo, sid, rel, text="y = 1\n", start=None, push=None):
-        """Commit one change on hq/<sid> and push it."""
+    @staticmethod
+    def branch(sid, attempt=1):
+        return "hq/" + sid + (".a%d" % attempt if attempt > 1 else "")
+
+    def work(self, repo, sid, rel, text="y = 1\n", start=None, push=None, attempt=1):
+        """Commit one change on the attempt's code branch and push it."""
         self.git("switch", "-q", "-c", "hq/" + sid, *([start] if start else []), cwd=repo)
         self.write(repo, rel, text)
         self.git("add", "-A", cwd=repo)
         self.git("commit", "-qm", "work " + sid, cwd=repo)
-        self.git("push", "-q", "origin", "HEAD:" + (push or "hq/" + sid), cwd=repo)
+        self.git("push", "-q", "origin", "HEAD:" + (push or self.branch(sid, attempt)), cwd=repo)
         return self.git("rev-parse", "HEAD", cwd=repo)
 
     def execute(self, sid, rel, claim=0, attempt=1, start=None, status=("--status", "DONE", "--done", "T-1")):
         repo = self.executor(sid)
         if start:
-            self.git("fetch", "-q", "origin", "hq/" + sid, cwd=repo)
+            self.git("fetch", "-q", "origin", self.branch(sid, attempt - 1), cwd=repo)
         self.tool(repo, sid, "start", claim=claim, attempt=attempt)
-        cand = self.work(repo, sid, rel, start=start)
+        cand = self.work(repo, sid, rel, start=start, attempt=attempt)
         self.tool(repo, sid, "result", *status, "--base", self.base, "--candidate", cand, claim=claim, attempt=attempt)
         return cand
 

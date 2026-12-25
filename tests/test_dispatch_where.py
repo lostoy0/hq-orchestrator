@@ -116,7 +116,8 @@ class Where(RunBase):
         self.rework("p1-s1")
         self.run_d("--once", "--allow-local")
         self.assertEqual(self.states()["p1-s1"], ("delivered", ""))
-        second = self.git("ls-remote", self.origin, "refs/heads/hq/p1-s1").split()[0]
+        self.assertEqual(self.git("ls-remote", self.origin, "refs/heads/hq/p1-s1").split()[0], first)
+        second = self.git("ls-remote", self.origin, "refs/heads/hq/p1-s1.a2").split()[0]
         self.git("merge-base", "--is-ancestor", first, second)
         self.assertNotEqual(first, second)
         for d in ("p1-s1", "p1-s1-a2c1"):

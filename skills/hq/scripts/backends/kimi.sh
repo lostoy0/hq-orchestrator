@@ -19,7 +19,7 @@ be_argv() {
       NOTES="${NOTES}kimi 没有沙箱：打印模式按 auto 放行全部文件和命令（含工作区以外、联网、git），隔离只靠 worktree 和任务说明；退出码 0 时未提交的改动由 cli-worker 代提交；";;
     danger-full-access) ;;
   esac
-  [ -n "$EFFORT" ] && NOTES="${NOTES}kimi 命令行不支持思考深度，忽略 --effort ${EFFORT}（在 ~/.kimi-code/config.toml 的 [thinking] effort 设置）；"
+  [ -z "$EFFORT" ] || { EFFORT_ERR="kimi 命令行不能指定思考深度（--effort ${EFFORT}），只能在 ~/.kimi-code/config.toml 的 [thinking] effort 里设"; return 2; }
   argv+=(-p "$(cat "$BRIEF")")
   STDIN_SRC=null
 }

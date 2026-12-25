@@ -553,7 +553,7 @@ assist:
 
 #### Antigravity (agy)
 
-Run on a real machine (agy 1.5.27; efforts rechecked on 1.5.30). Needs: the Antigravity CLI installed and logged in, with `agy models` listing models (set `HQ_AGY_BIN` if `agy` is not on PATH; paid accounts list multiple model families such as `gemini-helium-*`, `gemini-4-hydrogen-*`, `gemini-4-carbon-*`, `gemini-4-neon-*`, `claude-sonnet-5-5-*`, `claude-opus-5-5-*`). Most model names carry their effort as a suffix (`-low`, `-medium`, `-high`, `-xhigh`), so leave effort out; or use a bare name (such as `gemini-helium`) and set effort. Efforts per model family (checked on agy 1.5.30, helium on 1.6.1): helium, hydrogen and neon low–xhigh; carbon, claude-opus and claude-sonnet low–high; `gemini-pro-orchestrator*` none; no family has `none` or `max`. An effort the family lacks is moved to the nearest level and noted, so the task does not fail. The backend passes `--new-project` to isolate the worktree and cleans up the temporary project JSON on exit/stop. The workspace-write sandbox has no network, so do not hand it tasks that need the network; when the service is busy it returns 503, and hq disables it and gives the remaining tasks back to the host. Details in `skills/hq/references/hosts/antigravity.md`.
+Run on a real machine (agy 1.5.27; efforts rechecked on 1.5.30). Needs: the Antigravity CLI installed and logged in, with `agy models` listing models (set `HQ_AGY_BIN` if `agy` is not on PATH; paid accounts list multiple model families such as `gemini-helium-*`, `gemini-4-hydrogen-*`, `gemini-4-carbon-*`, `gemini-4-neon-*`, `claude-sonnet-5-5-*`, `claude-opus-5-5-*`). Most model names carry their effort as a suffix (`-low`, `-medium`, `-high`, `-xhigh`), so leave effort out; or use a bare name (such as `gemini-helium`) and set effort. Efforts per model family (checked on agy 1.5.30, helium on 1.6.1): helium, hydrogen and neon low–xhigh; carbon, claude-opus and claude-sonnet low–high; `gemini-pro-orchestrator*` none; no family has `none` or `max`. An effort the family lacks is refused before anything starts; it is never moved to another level. The backend passes `--new-project` to isolate the worktree and cleans up the temporary project JSON on exit/stop. The workspace-write sandbox has no network, so do not hand it tasks that need the network; when the service is busy it returns 503, and hq disables it and gives the remaining tasks back to the host. Details in `skills/hq/references/hosts/antigravity.md`.
 
 ```
 /hq --assist antigravity --assist-models T0=gemini-helium-medium,T1=gemini-helium-high,T2=gemini-helium-xhigh --save
@@ -657,6 +657,12 @@ Pasting prompts and cards by hand can be replaced by a coordination branch in th
    ```
 3. Back in HQ: `/hq --sync` collects results, checks scope, reviews and merges, exactly as with cards. `/hq --sync --status` shows every pack at any time; in a terminal it is `python3 "$D/coord.py" status`.
 
+When the HQ session itself runs on your machine, steps 2 and 3 can be one command: `python3 "$D/dispatch.py" --plan <plan.json>` publishes, dispatches, and exits once every task has a result.
+
+- Task state is read from GitHub only, never through the dispatcher. If your computer loses power or network, a cloud HQ session still sees how far each cloud task is and whether it finished. The status shows the current step and the time since the last sign of life, and flags tasks that look interrupted, stuck, on an offline computer, or not picked up by any dispatcher, each with what to do next. These are hints only; nothing is restarted by itself.
+- An HQ session can check on a timer: Codex and Claude cloud sessions woke up by themselves in our test. Antigravity cloud did not, so there, and wherever else it is not possible, send `/hq --sync --status` when you come back.
+- Only one session reviews and merges a given result; a second one is told that another session is handling it.
+
 - Tasks may use the same model as the HQ session: `--model codex` inside Codex, `--model antigravity` inside Antigravity. Each task gets its own cloud session and takes nothing from the HQ machine.
 - When there are results, the dispatcher wakes the HQ session to collect them (Codex cloud and local, Claude cloud); an Antigravity HQ session waits in the background by itself. Set `dispatch_notify: false` in the PLAYBOOK to turn this off.
 - Where a task runs depends on the command, not on its difficulty. `--where auto` (default) uses the platform's cloud; `--where local` runs the whole batch on your machine. A task the plan marks as local-only (`must_local`, with the reason) always runs on your machine.
@@ -691,7 +697,7 @@ bash "$W" clean --id t2         # after merging, remove the worktree and branch;
 | `--id <id>` | Worker id; worktree `.hq/worktrees/<id>`, branch `hq/<id>` | `--id t2` |
 | `--cli <cli>` | Which CLI: `codex`, `claude`, `opencode`, `cursor`, `dsh`, `antigravity`, `kimi` | `--cli antigravity` |
 | `--model <model>` | Model name, as that CLI spells it | `--model gpt-6.2-sol`<br>`--model gemini-helium-high`<br>`--model sonnet` |
-| `--effort <effort>` | Reasoning effort; a value the CLI or model lacks is skipped or moved to the nearest level, noted in `notes` | `--effort high` |
+| `--effort <effort>` | Reasoning effort; a value the CLI or model lacks is refused, never moved to another level; leave it out to use the default | `--effort high` |
 | `--brief <file>` | The task brief (written from `brief-template.md`) | `--brief .hq/briefs/t2.md` |
 | `--base <branch or commit>` | Where the worktree starts, default the current `HEAD` | `--base hq/integration` |
 | `--sandbox <mode>` | `read-only` (research or review), `workspace-write` (default), `danger-full-access` | `--sandbox read-only` |
