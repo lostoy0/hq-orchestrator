@@ -16,14 +16,22 @@ class Address(unittest.TestCase):
         at = coord.wake_address
         self.assertEqual(at({"CODEX_THREAD_ID": CLOUD}), ("codex", "cloud", CLOUD))
         self.assertEqual(at({"CODEX_THREAD_ID": LOCAL}), ("codex", "local", LOCAL))
-        self.assertEqual(at({"CLAUDE_CODE_REMOTE_SESSION_ID": "cse_01J4v8fayTsVhr4f"}), ("claude", "cloud", "cse_01J4v8fayTsVhr4f"))
+        self.assertEqual(at({"CLAUDE_CODE_REMOTE_SESSION_ID": "cse_01J4v8fayTsVhr4f"}), ("claude", "cloud", "session_01J4v8fayTsVhr4f"))
         self.assertIsNone(at({}))
         self.assertIsNone(at({"CODEX_THREAD_ID": LOCAL.replace("-7d83", "-4d83")}))       # 不认识的编号不猜
         self.assertIsNone(at({"CLAUDE_CODE_REMOTE_SESSION_ID": "--model"}))
         self.assertEqual(at({"HQ_WAKE": "off", "CODEX_THREAD_ID": LOCAL}), "off")
         self.assertEqual(at({"HQ_WAKE": "codex:cloud:" + LOCAL}), ("codex", "cloud", LOCAL))
-        for bad in ("codex", "claude:local:abcdefgh1", "antigravity:cloud:abcdefgh1", "codex:local:--message", "codex:local:a b c d e f"):
+        for bad in ("codex", "claude:local:abcdefgh1", "antigravity:cloud:abcdefgh1", "codex:local:--message", "codex:local:a b c d e f", "claude:cloud:do something", "claude:cloud:" + LOCAL):
             self.assertRaises(cx.CoordError, at, {"HQ_WAKE": bad})
+
+
+    def test_record_on_the_branch_follows_the_same_rules(self):
+        def bad(plat, place, ref):
+            return coord.check_record("session", coord.record("session", owner="hq-1", platform=plat, place=place, ref=ref, at="2026-12-25T00:00:00Z"))
+        self.assertIsNone(bad("codex", "local", LOCAL))
+        for x in (("claude", "local", LOCAL), ("claude", "cloud", LOCAL), ("codex", "cloud", "session_0123456789"), ("claude", "cloud", "write a poem")):
+            self.assertTrue(bad(*x), x)
 
 
 class Wake(RunBase):
@@ -81,6 +89,33 @@ class Wake(RunBase):
         self.run_d("--once")
         self.assertEqual(self.wakes(), got)
 
+    def test_one_round_waits_for_codex_tasks_too(self):
+        self.publish(self.batch(1, model="gpt-6.2-sol", effort="low"), pack="p1")
+        self.assertIn("已通知主会话", self.run_d("--once", "--hold", env={"FAKE_CLOUD_WORK": "1"}))
+        self.assertEqual(["p1-s1 已交付" in w[-1] for w in self.wakes()], [True])
+
+    def test_next_message_waits_until_the_main_session_is_done_with_the_last(self):
+        self.mode("shortturn")
+        w = subprocess.Popen(self.cmd("--watch"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                             env=dict(os.environ, FAKE_CLOUD_WORK="1"))
+        self.addCleanup(lambda: (w.poll() is None and w.kill(), w.wait()))
+        for n in (1, 2):
+            self.publish(self.batch(n, model="gpt-6.2-sol", effort="low"), pack="p%d" % n)
+            self.until(lambda: len(self.wakes()) == n, "第 %d 句" % n, 40)
+        self.assertIn("p2-s2", self.wakes()[1][-1])
+        self.assertNotIn("p1-s1", self.wakes()[1][-1])
+        self.run_d("--stop")
+        self.assertEqual(w.wait(30), 0)
+
+    def test_a_turn_that_fails_right_away_is_not_a_delivery(self):
+        self.publish(self.batch(1), pack="p1")
+        self.run_d("--once", env={"FAKE_CLOUD_WORK": "1"})
+        self.until(lambda: self.states()["p1-s1"][0] == "delivered", "交付")
+        self.mode("wakefail")
+        self.assertIn("没通知到主会话", self.run_d("--once"))
+        self.mode("ok")
+        self.assertIn("已通知主会话", self.run_d("--once"))
+
     def test_missed_message_is_sent_by_the_next_run(self):
         self.publish(self.batch(1), pack="p1")
         self.run_d("--once", env={"FAKE_CLOUD_WORK": "1"})                     # 开工就退出
@@ -121,7 +156,7 @@ class Wake(RunBase):
         self.assertEqual(self.publish(self.batch(1), pack="p1")["notify"], "claude cloud")
         self.assertIn("已通知主会话", self.run_d("--once", "--hold", env={"FAKE_CLOUD_WORK": "1"}))
         w, = [c for c in self.calls() if c["sid"] == "wake"]
-        self.assertEqual((w["argv"][0], w["argv"][2:], w["nested"]), ("-p", ["--cloud", "cse_01J4v8fayTsVhr4f", "--output-format", "json"], False))
+        self.assertEqual((w["argv"][0], w["argv"][2:], w["nested"]), ("-p", ["--cloud", "session_01J4v8fayTsVhr4f", "--output-format", "json"], False))
 
     def test_only_the_machine_that_launched_it_sends(self):
         self.publish(self.batch(1), pack="p1")

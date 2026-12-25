@@ -156,8 +156,8 @@ def _obj(v):
 ID, SHA, BR = _s(64, ID_RE, False), _s(64, SHA_RE, False), _s(200, BRANCH_RE, False)
 REPO_ID_RE = re.compile(r"\A[A-Za-z0-9._:/@~-]{1,300}\Z")
 MODEL_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,100}\Z")
-WAKE_REF = r"[0-9A-Za-z][0-9A-Za-z_-]{7,79}"
-WAKE = (("codex", "cloud"), ("codex", "local"), ("claude", "cloud"))      # 能从外面叫醒的主会话，做法在 cloud-backends/<平台>.py
+UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+WAKE = {("codex", "cloud"): UUID, ("codex", "local"): UUID, ("claude", "cloud"): r"session_[0-9A-Za-z]{8,64}"}   # 能从外面叫醒的主会话和它的 ID 写法
 TOOL_RE = re.compile(r"\Atools/exec-[0-9a-f]{16}\.py\Z")
 HEX64 = re.compile(r"\A[0-9a-f]{64}\Z")
 OPT = True
@@ -193,7 +193,7 @@ SCHEMAS = {   # kind → {字段: (检查, 可选?)}；字段清单是固定的�
     "discard": {"id": (ID,), "by": (ID,), "at": (_ts,), "reason": (_s(1000, None, False),)},
     "hold": {"id": (ID,), "owner": (ID,), "title": (_s(300),), "writes": (_paths,), "convergent": (_paths,), "created_at": (_ts,),
              "source": (_one("manual", "lock_table"),)},
-    "session": {"owner": (ID,), "platform": (_one("codex", "claude"),), "place": (_one("cloud", "local"),), "ref": (_s(80, re.compile(r"\A%s\Z" % WAKE_REF), False),),
+    "session": {"owner": (ID,), "platform": (_one("codex", "claude"),), "place": (_one("cloud", "local"),), "ref": (_s(80),),
                 "at": (_ts,)},
     "pause": {"paused": (_bool,), "by": (ID,), "at": (_ts,), "reason": (_s(1000),)},
 }
@@ -228,6 +228,8 @@ def check_record(kind, rec):
         lack = [k for k in need if k not in rec]
         if lack:
             return "缺字段 %s" % "、".join(lack)
+    if kind == "session" and not re.fullmatch(WAKE.get((rec["platform"], rec["place"]), r"(?!)"), rec["ref"]):
+        return "主会话地址不合法"
     if kind == "attempt":
         return model_error(rec["platform"], rec["model"], rec["effort"])
     return None
@@ -863,16 +865,15 @@ def wake_address(env=os.environ):
     if given:
         plat, _, rest = given.partition(":")
         place, _, ref = rest.partition(":")
-        if (plat, place) not in WAKE or not re.fullmatch(WAKE_REF, ref):
+        if not re.fullmatch(WAKE.get((plat, place), r"(?!)"), ref):
             raise CoordError("bad_wake", "HQ_WAKE 写成 off，或 <平台>:<cloud|local>:<会话ID>（可用 %s）: %r" % (
                 "、".join(":".join(w) for w in WAKE), given[:120]), 2)
         return plat, place, ref
     ref = env.get("CODEX_THREAD_ID") or ""
-    m = re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-([0-9a-f])[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}", ref)
-    if m and m.group(1) in "78":                            # 实测：本机线程是 v7 UUID，云端线程是 v8；别的版本不猜
-        return "codex", "cloud" if m.group(1) == "8" else "local", ref
-    ref = env.get("CLAUDE_CODE_REMOTE_SESSION_ID") or ""
-    if re.fullmatch(r"(?:cse|session)_[0-9A-Za-z]{8,64}", ref):
+    if re.fullmatch(UUID, ref) and ref[14] in "78":                            # 实测：本机线程是 v7 UUID，云端线程是 v8；别的版本不猜
+        return "codex", "cloud" if ref[14] == "8" else "local", ref
+    ref = re.sub(r"\Acse_", "session_", env.get("CLAUDE_CODE_REMOTE_SESSION_ID") or "")      # 同一个会话的两种写法，实测过的是 session_
+    if re.fullmatch(WAKE["claude", "cloud"], ref):
         return "claude", "cloud", ref
     return None
 

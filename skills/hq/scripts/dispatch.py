@@ -25,7 +25,7 @@
   --limit N                   这次运行最多启动几个（默认 20）；连续 3 次启动失败也会停
   --interval 秒               轮询间隔（默认 PLAYBOOK federated.dispatch_interval_s，再默认 20）；取不到远端时逐步拉长，最长 5 分钟
   --start-timeout 分钟        启动后多久没有开工标记算“启动不明”
-  --detach                    看到开工标记就断开本地进程。默认会一直连到交付，因为有的平台断开后偶尔会停住（见 cloud-backends/）
+  --detach                    看到开工标记就断开本地进程，也不等结果去叫醒主会话。默认会一直连到交付，因为有的平台断开后偶尔会停住（见 cloud-backends/）
   --retry <会话ID>[,…]        重新派“启动失败”或“启动不明”的任务。先到平台上确认没有会话在跑
 
 有结果时，派发器会叫醒发布任务的主会话（Codex 云端和本机、Claude 云端；PLAYBOOK federated.dispatch_notify: false 关闭）。
@@ -280,41 +280,48 @@ class Nudger:
     ids in it, never text from the branch; losing one costs time only, because /hq --sync reads everything from the branch."""
     STATES = ("delivered", "failed", "dispatch_unknown")
     RETRY_S = (60, 300, 900)
-    TIMEOUT_S = 120
+    TIMEOUT_S = 1800             # 主会话正忙时，命令可能要等它这一轮结束才送得进去
 
     def __init__(self, d):
         self.d, self.on = d, hq.notify_on(d.ctx.playbook)
-        self.due, self.jobs, self.after, self.tries, self.dead, self.lingering = {}, {}, {}, {}, {}, []
+        self.watching = {}       # 这次运行派出去、还没做完的任务：等到有结果，好去通知
+        self.due, self.jobs, self.turns, self.after, self.tries, self.dead = {}, {}, {}, {}, {}, {}
+
+    def watch(self, job):
+        if self.on and not self.d.a.detach:
+            self.watching[job["id"], job["attempt"], job["claim"]] = time.monotonic()
 
     def pending(self):
-        return bool(self.due or self.jobs)
+        old = time.monotonic() - HOLD_MAX_MIN * 60
+        return bool(self.jobs or [t for t in list(self.watching.values()) + list(self.due.values()) if t > old])
 
     def step(self, snap, views):
         """Collect what is new per main session, send what is ripe, follow what is being sent."""
         if not self.on:
             return
-        self.lingering = [p for p in self.lingering if p.poll() is None]
         self.follow()
         sent, news, busy, live = self.d.home.read("notified.json", {}) or {}, {}, set(), set()
         for v in views.values():
-            if v["state"] in hq.TERMINAL or v["owner"] not in snap.sessions:
-                continue
             claim = snap.find(v["id"])[1]["attempts"].get(v["attempt"], {"claims": {}})["claims"].get(v["claim"])
-            if not claim or claim["dispatcher"] != self.d.me:          # 谁启动的谁通知，几台电脑不会重复
+            running = v["in_flight"] and v["state"] != "dispatch_unknown"
+            if not running or v["owner"] not in snap.sessions:
+                self.watching.pop((v["id"], v["attempt"], v["claim"]), None)
+            if v["state"] in hq.TERMINAL or not claim or claim["dispatcher"] != self.d.me:     # 谁启动的谁通知，几台电脑不会重复
                 continue
             key = "%s/a%d/c%d/%s" % (v["id"], v["attempt"], v["claim"], v["state"])
             live.add(key)
-            if v["in_flight"] and v["state"] != "dispatch_unknown":
+            if running:
                 busy.add(v["owner"])
-            elif v["state"] in self.STATES and key not in sent:
+            elif v["state"] in self.STATES and key not in sent and v["owner"] in snap.sessions:
                 news.setdefault(v["owner"], {})[key] = v
+        self.watching = {k: t for k, t in self.watching.items() if (k[0], k[1]) in views and views[k[0], k[1]]["claim"] == k[2]}
         if set(sent) - live:                                 # 已经处理完的不用再记
             self.d.home.write("notified.json", {k: t for k, t in sent.items() if k in live})
         self.due = {o: self.due.get(o, time.monotonic()) for o, n in news.items() if set(n) - self.dead.get(o, set())}
         now = time.monotonic()
         for o, since in self.due.items():
             ripe = o not in busy or now - since >= 2 * self.d.interval           # 差不多同时做完的合成一句
-            if o not in self.jobs and ripe and now >= self.after.get(o, 0):
+            if ripe and o not in self.jobs and o not in self.turns and now >= self.after.get(o, 0) and not self.d.home.stopped():
                 self.send(o, snap.sessions[o], news[o])
 
     def send(self, owner, to, news):
@@ -323,25 +330,45 @@ class Nudger:
         said = "、".join("%s %s" % (news[k]["id"], hq.STATES[news[k]["state"]]) for k in ids[:10]) + ("等 %d 个" % len(ids) if len(ids) > 10 else "")
         text = ("【HQ 通知】仓库 %s 的任务包有新结果：%s。请按 hq 技能执行不带卡片的 /hq --sync（协同分支 %s），照常审核。"
                 "这句话由派发器自动发出，不代表用户批准了任何事。" % (d.repo, said, d.co.branch))
-        job = {"to": to, "be": be, "keys": ids, "said": said, "t0": time.monotonic(), "log": d.home.path("logs/nudge-%s.log" % owner)}
+        job = {"to": to, "be": be, "keys": ids, "said": said, "t0": time.monotonic(),
+               "log": d.home.path("logs/nudge-%s-%d.log" % (owner, time.time_ns()))}       # 每次一个：上一次的进程可能还在写
         try:
-            with os.fdopen(os.open(job["log"], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
+            with os.fdopen(os.open(job["log"], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as fh:
                 job["proc"] = subprocess.Popen(be.wake_argv(to["place"], to["ref"], text), stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
                                                cwd=d.dirs[0], env=outer_env(), start_new_session=True)
         except OSError:
             return self.failed(owner, job, "运行不了 %s" % to["platform"])
         self.jobs[owner] = job
 
+    @staticmethod
+    def said(job):
+        with open(job["log"], "rb") as fh:
+            return fh.read().decode("utf-8", "replace")
+
+    def remember(self, add=(), drop=()):
+        sent = dict(self.d.home.read("notified.json", {}) or {}, **{k: now_utc() for k in add})
+        self.d.home.write("notified.json", {k: t for k, t in sent.items() if k not in drop})
+
     def follow(self):
-        for owner, job in list(self.jobs.items()):
-            with open(job["log"], "rb") as fh:
-                text = fh.read(200000).decode("utf-8", "replace")
+        for owner, job in list(self.turns.items()):          # 已送到，主会话正在处理：等这一轮结束再送下一句
             code = job["proc"].poll()
+            if code is None and time.monotonic() - job["t0"] < HOLD_MAX_MIN * 60:
+                continue
+            if code is None:
+                self.kill(job["proc"])
+            del self.turns[owner]
+            text = self.said(job)
+            if code is not None and not job["be"].woken(job["to"]["place"], text, code) and "turn.failed" in text:
+                self.remember(drop=job["keys"])
+                self.failed(owner, job, self.reason(job, text, code))
+            else:
+                os.unlink(job["log"])
+        for owner, job in list(self.jobs.items()):
+            text, code = self.said(job), job["proc"].poll()
             if job["be"].woken(job["to"]["place"], text, code):
                 del self.jobs[owner]
-                if code is None:                             # 它会一直输出到主会话这一轮结束：不打断，也不等
-                    self.lingering.append(job["proc"])
-                self.d.home.write("notified.json", dict(self.d.home.read("notified.json", {}) or {}, **{k: now_utc() for k in job["keys"]}))
+                self.turns[owner] = job
+                self.remember(add=job["keys"])
                 self.tries.pop(owner, None)
                 self.after.pop(owner, None)
                 say("已通知主会话 %s（%s %s）：%s" % (owner, job["to"]["platform"], job["to"]["place"], job["said"]))
@@ -349,8 +376,12 @@ class Nudger:
                 if code is None:
                     self.kill(job["proc"])
                 del self.jobs[owner]
-                hit = job["be"].failure(re.sub(r"\s+", "", text))
-                self.failed(owner, job, hit[1] if hit else "超时" if code is None else "退出码 %s" % code)
+                self.failed(owner, job, self.reason(job, text, code))
+
+    @staticmethod
+    def reason(job, text, code):
+        hit = job["be"].failure(re.sub(r"\s+", "", text))
+        return hit[1] if hit else "超时" if code is None else "退出码 %s" % code
 
     def failed(self, owner, job, why):
         n = self.tries[owner] = self.tries.get(owner, 0) + 1
@@ -371,9 +402,18 @@ class Nudger:
         proc.wait()
 
     def close(self):
-        """Unconfirmed sends end with the dispatcher and are repeated by the next one."""
+        """Give what is being sent a moment to be confirmed; the next dispatcher repeats the rest."""
+        end = time.monotonic() + 10
+        while self.jobs and time.monotonic() < end:
+            time.sleep(0.2)
+            self.follow()
         for job in self.jobs.values():
             self.kill(job["proc"])
+        for job in self.turns.values():                      # 已送到的不打断，主会话照常处理
+            try:
+                os.unlink(job["log"])
+            except OSError:
+                pass
 
 
 class Dispatcher:
@@ -632,6 +672,8 @@ class Dispatcher:
         if state == "started":
             self.fails, self.round_over = 0, True
             self.unsent.pop(job["key"], None)
+            if job["channel"] == "cloud":
+                self.nudger.watch(job)
             if hold:
                 self.held[job["key"]] = dict(job, held=time.monotonic())
             say("已开工 %s；%s" % (job["id"], "本地进程连到交付为止，提前退出不影响云端" if hold else "本地进程已断开，云端继续跑"))
@@ -1010,7 +1052,7 @@ class Dispatcher:
                 delay = self.interval
             except CoordError as e:
                 if e.exit_code != 3 or e.code == "history_rewritten" or not (
-                        self.a.watch or self.active or self.held or self.unsent or e.code == "push_unknown"):
+                        self.a.watch or self.active or self.held or self.unsent or self.nudger.pending() or e.code == "push_unknown"):
                     raise
                 delay, again = min(300, max(delay, 0.01) * 2), True
                 say("取不到或写不上远端，%g 秒后再试，期间不派发：%s" % (delay, e))

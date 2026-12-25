@@ -70,6 +70,8 @@ def wake_argv(place, ref, text):
 
 def woken(place, text, code):
     """True once the session has the message. The cloud command keeps printing until the main session's turn ends."""
+    if code or place == "cloud" and re.search(r'"type"\s*:\s*"turn\.failed"', text):
+        return False
     return code == 0 or place == "cloud" and bool(re.search(r'"type"\s*:\s*"(?:turn\.started|item\.)', text))
 
 
