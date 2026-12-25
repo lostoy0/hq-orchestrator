@@ -158,6 +158,19 @@ class Wake(RunBase):
         w, = [c for c in self.calls() if c["sid"] == "wake"]
         self.assertEqual((w["argv"][0], w["argv"][2:], w["nested"]), ("-p", ["--cloud", "session_01J4v8fayTsVhr4f", "--output-format", "json"], False))
 
+    def test_a_busy_main_session_is_told_when_it_is_free(self):
+        self.publish(self.batch(1), pack="p1")
+        self.run_d("--once", env={"FAKE_CLOUD_WORK": "1"})
+        self.until(lambda: self.states()["p1-s1"][0] == "delivered", "交付")
+        self.mode("wakebusy")
+        d = subprocess.Popen(self.cmd("--once"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True)
+        self.addCleanup(lambda: (d.poll() is None and d.kill(), d.stdout.close(), d.wait()))
+        self.until(lambda: len(self.wakes()) >= 5, "忙的时候一直再试")          # 比普通失败的次数上限多
+        self.mode("ok")
+        self.assertEqual(d.wait(20), 0)
+        out = d.stdout.read()
+        self.assertEqual((out.count("正忙"), out.count("已通知主会话"), out.count("没通知到")), (1, 1, 0))
+
     def test_only_the_machine_that_launched_it_sends(self):
         self.publish(self.batch(1), pack="p1")
         self.run_d("--once", env={"FAKE_CLOUD_WORK": "1"})

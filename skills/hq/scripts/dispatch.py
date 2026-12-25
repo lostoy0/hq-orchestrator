@@ -280,7 +280,7 @@ class Nudger:
     ids in it, never text from the branch; losing one costs time only, because /hq --sync reads everything from the branch."""
     STATES = ("delivered", "failed", "dispatch_unknown")
     RETRY_S = (60, 300, 900)
-    TIMEOUT_S = 1800             # 主会话正忙时，命令可能要等它这一轮结束才送得进去
+    TIMEOUT_S = 1800
 
     def __init__(self, d):
         self.d, self.on = d, hq.notify_on(d.ctx.playbook)
@@ -376,6 +376,12 @@ class Nudger:
                 if code is None:
                     self.kill(job["proc"])
                 del self.jobs[owner]
+                rx = getattr(job["be"], "WAKE_BUSY", None)
+                if rx and re.search(rx, re.sub(r"\s+", "", text), re.I):          # 主会话正忙不算失败：等它这一轮结束
+                    self.after[owner] = time.monotonic() + min(60, 3 * self.d.interval)
+                    os.unlink(job["log"])
+                    self.d.note_once("busy:" + owner, "主会话 %s 正忙，等它空下来再通知：%s" % (owner, job["said"]))
+                    continue
                 self.failed(owner, job, self.reason(job, text, code))
 
     @staticmethod
@@ -409,6 +415,9 @@ class Nudger:
             self.follow()
         for job in self.jobs.values():
             self.kill(job["proc"])
+        for owner in self.due:
+            if owner not in self.dead and owner not in self.turns:
+                say("还没通知到主会话 %s：下次启动派发器会补发，也可以在主会话里发 /hq --sync" % owner)
         for job in self.turns.values():                      # 已送到的不打断，主会话照常处理
             try:
                 os.unlink(job["log"])
