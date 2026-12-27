@@ -9,6 +9,10 @@
 - 日志里 `Created conversation <id>` 的 ID 接不回会话，只记录，不使用。
 实机端到端（agy 1.6.4，2026-12-23，4 个小任务，开工前后断开本地进程）：都真实推回了代码和结果；其中 2 个断开后停在“编辑文件”约
 20 分钟，用 /resume 打开那个会话就立刻接着跑完。原因没查明：单独做的 2 个断开试验没有复现，2 个一直连着的正常。所以默认连到交付。
+改文件的授权（agy 1.6.4，2026-12-27，每种情况各 1 次）：云端会话默认每次改文件都要批准，权限预设是 TURBO 也一样；平时由连着的本地 agy 代批，
+代批没发出去（网络断一下）就停在授权框 “Allow write access to this path?”。上面的“停在编辑文件”多半也是它，没有直接证实。
+带 `--mode accept-edits` 启动后授权请求 0 次，仓库外的路径也一样；改文件前断开本地进程也照常跑完。它不放开别的：命令本来就由 TURBO 放行。
+日志里 `Read the global remote settings` 那行加不加参数都一样，不能用来判断是否生效。没测过：`.env`、`.git` 这类路径；事后在 app 里追加消息。
 没有实测过的：下面 FAILURES 里除信任确认框以外的提示文字，取自 agy 1.6.4 程序里的字符串。
 """
 import json
@@ -18,6 +22,7 @@ import subprocess
 
 NAME = "antigravity"
 START_TIMEOUT_MIN = 15
+MODE = "accept-edits"              # 云端改文件不逐个弹授权；只对这次启动的会话生效
 HOLD = True                        # 开工后继续连着，直到交付
 # (代码, 去掉空白后的正则, 说明, 确定没有启动成)；终端界面会用光标移动代替空格，所以按去空白的文本找
 FAILURES = (
@@ -62,7 +67,7 @@ def probe(dirs):
 
 
 def argv(job):
-    out = [binary(), "--remote-agent", "--project", job["slug"], "--model", job["model"]]
+    out = [binary(), "--remote-agent", "--project", job["slug"], "--model", job["model"], "--mode", MODE]
     if job["effort"]:
         out += ["--effort", job["effort"]]
     return out + ["--log-file", job["cli_log"], "-i", job["prompt"]]

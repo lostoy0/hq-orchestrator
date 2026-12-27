@@ -169,6 +169,7 @@
 - 仓库取自当前目录的 GitHub 远程；不在仓库里启动会得到空工作区。
 - 建好会话先输出带 `thread_id` 的 `thread.started`，之后一直输出到这一轮结束。中途杀掉本地进程，云端照常跑完，所以开工后派发器就断开。
 - **云端默认只读**，连 `.git` 也写不了；写文件、联网要在会话里申请权限，由平台自动审批。派发器在启动提示词最前面写明这一点，并让它先克隆到临时目录，在克隆里做、提交、推送。
+- 云端权限由平台决定，本地改不了：0.180.0 程序里写着 `--cloud uses server-managed permissions and web search`、`--cloud cannot apply local provider, profile, permission, or worktree options`，所以派发器不加 `--sandbox` 之类的参数（2026-12-27 只查了程序里的文字，没有实跑）。
 - 经派发器真实推送：sol·high 约 1.5 分钟开工，正常交付。**luna·medium 3 次都没开工**（两次遇到只读没申请权限就结束，一次说云端环境不可用），按“启动不明”登记；云端代码任务不要用 luna。
 - 报 `request outcome may be unknown` 时会话可能已经建了，按“启动不明”处理，不自动重派。
 - **叫醒 Codex 主会话**（2026-12-25 实测，各一次）：云端 `codex exec resume --cloud --json <线程ID> "<话>"`，约 13 秒回复，线程 ID、模型和深度不变；本机 `codex queue --thread <线程ID> --message "<话>"`，打开着的界面 5 秒内自己开始新一轮。会话里 `CODEX_THREAD_ID` 就是自己的线程 ID，本机是 v7 UUID，云端是 v8，脚本据此分辨。

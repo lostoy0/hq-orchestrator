@@ -73,6 +73,7 @@ class Cloud(RunBase):
         argv = c["p1-s2"]["argv"]
         self.assertEqual(argv[0], "--remote-agent")
         self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]), ("gemini-helium", "medium"))
+        self.assertEqual(argv[argv.index("--mode") + 1], "accept-edits")              # 云端改文件不逐个弹授权
         self.assertEqual((c["p1-s1"]["tty"], c["p1-s1"]["cols"], c["p1-s1"]["answers"]), (True, 160, {"[6n": "[1;1R", "[c": "[?62;c"}))
         self.assertNotIn("\n", argv[-1])
         self.assertFalse(os.path.exists(os.path.join(self.fake, "cancelled")))       # 从不发 Ctrl-C
