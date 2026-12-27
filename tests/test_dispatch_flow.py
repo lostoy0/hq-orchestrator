@@ -184,6 +184,20 @@ class Flow(DispatchBase):
         self.coord("accept", "--id", "p1-s1", "--review", "VERDICT: FAIL 有问题", rc=1)
         self.coord("accept", "--id", "p1-s1", "--review", "VERDICT: PASS")
 
+    def test_review_required_for_high_risk_even_when_small(self):
+        out = self.publish(self.batch(1, risk=2), self.batch(2, risk=1), self.batch(3), pack="p1")
+        self.assertEqual([w.split("：")[0] for w in out["warnings"] if "risk" in w], ["s3"])
+        self.assertEqual(json.loads(self.show("packs/p1/p1-s1/task.json"))["risk"], 2)
+        for n in (1, 2):
+            self.assertNotIn("risk", json.loads(self.show("packs/p1/p1-s%d/task.json" % (n + 1))))
+            self.execute("p1-s%d" % n, "src/m%d/b.py" % n)
+        review = {x["id"]: x["independent_review"] for x in self.coord("sync")["review"]}
+        self.assertEqual(review, {"p1-s1": ["风险 2"], "p1-s2": []})
+        self.coord("accept", "--id", "p1-s1", "--review", "none", rc=1)
+        self.assertIn("独立审核", self.err)
+        self.coord("accept", "--id", "p1-s2", "--review", "none")
+        self.coord("accept", "--id", "p1-s1", "--review", "VERDICT: PASS")
+
     def test_only_owner_may_decide_and_takeover_leaves_a_record(self):
         self.publish(self.batch(1), pack="p1")
         cand = self.execute("p1-s1", "src/m1/b.py")

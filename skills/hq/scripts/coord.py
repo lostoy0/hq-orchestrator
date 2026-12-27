@@ -181,7 +181,7 @@ SCHEMAS = {   # kind → {字段: (检查, 可选?)}；字段清单是固定的�
              "convergent_files": (_paths,)},
     "owner": {"pack_id": (ID,), "seq": (_int(1, 9999),), "owner": (ID,), "previous": (ID,), "at": (_ts,), "reason": (_s(1000, None, False),)},
     "task": {"pack_id": (ID,), "id": (ID,), "title": (_s(300),), "tasks": (_strs(),), "tier": (_s(2),), "work_kind": (_s(20),),
-             "est_min": (_num,), "writes": (_paths,), "convergent": (_paths,), "code_branch": (BR,), "must_local": (_s(300),), "created_at": (_ts,)},
+             "est_min": (_num,), "writes": (_paths,), "convergent": (_paths,), "code_branch": (BR,), "must_local": (_s(300),), "created_at": (_ts,), "risk": (_int(2, 2), OPT)},
     "attempt": dict(_ATT, pack_id=(ID,), where=(_one(*WHERE),), platform=(_one(*MODELS),), model=(_s(100, MODEL_RE, False),), effort=(_s(20),),
                     base_sha=(SHA,), start_from=(SHA,), start_branch=(BR, OPT), code_branch=(BR, OPT), target=(BR,), prompt_sha256=(_s(64, HEX64),), brief_sha256=(_s(64, HEX64),),
                     tool=(_s(100, TOOL_RE),), by=(ID,), reason=(_s(1000),), created_at=(_ts,)),
@@ -1209,6 +1209,8 @@ def cmd_publish(ctx):
             short, {"model_or_vendor_name": "模型或厂商名", "host_specific_tool": "宿主专有写法", "effort_setting": "思考深度设置"}[w["kind"]],
             ", ".join(w["matches"])) for w in fl.lint_pack_text(brief)]
         warnings += ["%s：%s" % (short, w) for w in fl.cold_start_hints(brief)]
+        if b.get("risk") is None:
+            warnings.append("%s：计划里没写 risk（风险分 0–2），高风险任务验收时不会要求独立审核" % short)
         if b.get("tier"):
             warnings += ["%s：%s" % (short, w) for w in fl.tier_warnings(b)]
         items.append((b, plat, brief))
@@ -1264,7 +1266,9 @@ def cmd_publish(ctx):
             files["packs/%s/%s/task.json" % (pack_id, b["id"])] = dump(record(
                 "task", pack_id=pack_id, id=b["id"], title=b.get("title", "")[:300], tasks=b["tasks"], tier=b.get("tier", ""),
                 work_kind=b.get("kind", "code"), est_min=b.get("est_min"), writes=b["writes"], convergent=b["convergent"],
-                code_branch="hq/" + b["id"], must_local=b.get("must_local", ""), created_at=now_utc()))
+                code_branch="hq/" + b["id"], must_local=b.get("must_local", ""), created_at=now_utc(),
+                # 只记高风险：旧版 hq 不认识这个字段，这样只有高风险任务会要求它先升级
+                **({"risk": 2} if b.get("risk") == 2 else {})))
         files["packs/%s/pack.json" % pack_id] = dump(record(
             "pack", pack_id=pack_id, owner=me, repo=repo, base_sha=base, target=target, created_at=now_utc(), auto=bool(a.auto),
             tasks=[b["id"] for b, _p, _t in items], hq_exclusive_files=ex, convergent_files=cv))
@@ -1472,6 +1476,8 @@ def needs_review(task, gate):
     why = []
     if task["tier"] in ("T3", "T4"):
         why.append("档位 " + task["tier"])
+    if task.get("risk") == 2:
+        why.append("风险 2")
     if (gate.get("lines") or 0) > 150:
         why.append("改动 %d 行" % gate["lines"])
     return why

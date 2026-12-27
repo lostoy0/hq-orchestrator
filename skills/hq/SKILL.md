@@ -1,6 +1,6 @@
 ---
 name: hq
-description: 司令部模式（HQ）：当前会话当总指挥，把较大目标拆成任务图，按难度给子会话选“能一次做对前提下最省”的模型和思考深度、选云端或本地、按资源控并发，自主派发、监控、审核归并并记录用量供复盘。用户输入 /hq、说“司令部模式”“总指挥”“帮我统筹/编排/并行推进”，或给出要拆成多个子任务的较大目标时使用。模式与命令：--stay 常驻；--fed 联邦、--pack 外部任务包、--lock/--sync/--unlock/--handoff 及粘贴的【HQ …】卡片；--report 出汇报；--stop 安全停下；--backlog 按计划执行；--assist 辅助执行者；--update 升级。一两步就能做完的小事不要用。
+description: 司令部模式（HQ）：当前会话当总指挥，把较大目标拆成任务图，按难度给子会话选“能一次做对前提下最省”的模型和思考深度、选云端或本地、按资源控并发，自主派发、监控、审核归并并记录用量供复盘。用户输入 /hq、说“司令部模式”“总指挥”“帮我统筹/编排/并行推进”，或给出要拆成多个子任务的较大目标时使用。模式与命令：--stay 常驻；--fed 联邦、--pack 外部任务包、--lock/--sync/--unlock/--handoff 及粘贴的【HQ …】卡片；--report 出汇报；--stop 安全停下；--backlog 按计划执行；--assist 辅助执行者；--coordinate 只统筹；--update 升级。一两步就能做完的小事不要用。
 license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orchestrator/blob/main/LICENSE)"
 ---
 
@@ -14,7 +14,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 ## 铁律
 
-1. **主会话上下文保持精简**：编排时不亲自做重活（大面积读代码、长时间调试、跑长构建），交给子会话；主会话只做规划、派发、审核、归并、记录和顺手的小修。第 0 步判定直接做的小任务和降级模式（见第 1 步）不受这条限制。
+1. **主会话上下文保持精简**：编排时不亲自做重活（大面积读代码、长时间调试、跑长构建），交给子会话；主会话只做规划、派发、审核、归并、记录和顺手的小修。第 0 步判定直接做的小任务和降级模式（见第 1 步）不受这条限制。发布任务包（`--publish`）不改变这里的分工；只有用户手动开了只统筹模式（`/hq --coordinate`）才收紧。
 2. **默认自动执行**：计划作为通知发给用户，不等确认。技术方案、模型、拆分、重试都自主决定；只有“自主决策与停止条件”一节列出的情况才停下来找用户。
 3. **派发前必须有验收标准**：每个子任务写清目标、文件归属、验收标准、验证级别和验证命令。
 4. **子会话的结果不能直接信**：按第 8 步审核通过后才归并。
@@ -35,6 +35,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
    | `/hq --update`、“升级 hq”（`/hq update …` 不带 `--` 是普通目标） | `references/update.md` |
    | `/hq --dispatch …`、`/hq --sync --status`、`/hq --sync --watch`、不带卡片的 `/hq --sync` | `references/dispatch.md` |
    | `/hq --lock`、`/hq --sync`、`/hq --unlock <id>`、`/hq --handoff`；粘贴的【HQ 开工报备】【HQ 同步汇报卡片】【HQ 释放锁报备】 | `references/modes/federated.md` |
+   | `/hq --coordinate [off]`（不带目标）；“主会话只做统筹”“退出只统筹” | `references/modes/coordinate.md` |
    | `/hq --assist-show`；不带目标的 `/hq --assist … --save` 或 `--save-project` | `references/modes/assist.md` |
 
 2. **小任务直接做**：预计总工作量不到约 30 分钟，或各部分高度耦合、拆开后接口协调比干活还费事，就**不编排**，在当前会话直接做（最多派 1 个子代理）。直接做的任务**不受“3 次工具调用”这类编排时的限制**，该读就读、该改就改、该测就测；验证不打折：按第 8 步“验证分级”的风险等级验证（high 级照样补回归用例、跑验收命令，并按第 8 步第 3 条另派只读独立审核，不占“最多 1 个子代理”的名额），权限按授权表，停止条件照常。理由：每开一个子会话都有固定开销，实测一个翻译 56 行文档的子代理消耗约 7.3 万 token，大部分花在熟悉项目上。
@@ -46,11 +47,12 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
    | `--stay`、“常驻司令部”“常驻 HQ”；台账头部是 `mode: standing` 的恢复 | `references/modes/standing.md` |
    | `--backlog [清单] [版本或任务]`、“执行 R1” | `references/modes/backlog.md` |
    | `--fed`、`--pack [N]`、“联邦模式”“拉一批并行任务” | `references/modes/federated.md`（带 `--publish` 再读 `references/dispatch.md`） |
+   | `--coordinate`（带目标），或台账头部是 `coordinate: on` | `references/modes/coordinate.md` |
    | `--assist …`，或用户级 / PLAYBOOK 开启了 `assist` | `references/modes/assist.md` |
 
    **按变更类型追加验收**：目标属于下面几类时另读对应的一份，可以组合（如换框架又换视觉就读两份）；第 2 条直接做的小修不读。视觉改动（换肤、改版、换设计变量或公共组件）`references/recipes/visual.md`；重构（对外行为不变的结构改动）`references/recipes/refactor.md`；要编排的修 bug（含难复现的线上问题）`references/recipes/bugfix.md`；需求升级（给已有产品加一块较大的能力）`references/recipes/upgrade.md`。
 
-**压缩或恢复后**：每个用户回合开始时，若台账头部是 `mode: standing`、而你已不记得流程细节，先重读本文件（台账头部的 `skill_path`）和 `references/modes/standing.md`，再读台账，然后继续。
+**压缩或恢复后**：台账头部有 `coordinate: on` 时，重读 `references/modes/coordinate.md` 照做。每个用户回合开始时，若台账头部是 `mode: standing`、而你已不记得流程细节，先重读本文件（台账头部的 `skill_path`）和 `references/modes/standing.md`，再读台账，然后继续。
 
 ## 第 1 步：侦察（启动时做一次，结果写进台账头部）
 

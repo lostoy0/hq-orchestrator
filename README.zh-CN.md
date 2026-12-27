@@ -56,6 +56,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.30.1/ins
 | `/hq --stay [目标]` | 常驻模式：本会话一批接一批地统筹，直到你说“退出常驻”；不给目标时先探索项目、给出推荐再等你选 | `/hq --stay`<br>`/hq --stay 先把导出 CSV 做完` |
 | `/hq --backlog [清单路径] [版本或任务]` | 按 `/hq-plan` 产出的计划清单执行；不给版本时取第一个还有待办的版本 | `/hq --backlog R1`<br>`/hq --backlog B-003,B-004`<br>`/hq --backlog docs/plan/backlog.json R2` |
 | `/hq --pack [N] [--model <平台名,…\|auto\|模型名>] [--push branch\|direct] [--sop lite\|full] [目标]` | 任意宿主可用：拉出一批可并行的外部任务包（默认最多 5 个），每包 = 模型中立的启动提示词 + 开工报备；你手动发给任意模型的会话执行，完工卡片贴回 HQ 审核归并。没开工的包会预留写界，下次打包不重叠。详见[跨模型外部任务包](#跨模型外部任务包一个主会话任意模型并行干活) | `/hq --pack`<br>`/hq --pack 3 --model auto`<br>`/hq --pack 2 --model codex,antigravity 给 api 加导出 CSV` |
+| `/hq --coordinate [目标]` / `--coordinate off` | 只统筹模式，默认不开：主会话只规划、派发、审核、合并（合并小冲突和几行的小修除外），直到你关掉。发布任务包不会自动打开 | `/hq --coordinate`<br>`/hq --coordinate off` |
 | `/hq --fed` | 联邦多会话模式（F 通道）：开启全局写锁、成对启动包与收口自动接力；可和 `--stay`、`--backlog` 组合 | `/hq --stay --fed`<br>`/hq --fed --backlog R1` |
 | `/hq --lock` | 登记外部会话的写锁；直接粘贴 `【HQ 开工报备】` 也会自动触发 | `/hq --lock` 后粘贴开工报备 |
 | `/hq --pack [N] --publish [--where auto\|local]` | 和 `--pack` 一样选任务，但推到协同分支 `hq/dispatch`，不用手工贴。详见[自动派发和回收](#自动派发和回收) | `/hq --pack 3 --model antigravity --publish` |
