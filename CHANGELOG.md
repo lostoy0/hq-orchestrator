@@ -25,7 +25,7 @@
 
 ---
 
-## 未发布
+## v0.31.0（2026-12-27）
 
 ### 高风险任务派出去也要独立审核；新增只统筹模式 `/hq --coordinate`
 - **改动**（`skills/hq/scripts/coord.py` 的 `cmd_publish`、`needs_review`、`task` 记录；`skills/hq/references/dispatch.md` 第 2、4、5 节；`SKILL.md` 第 0 步和铁律 1；新增 `references/modes/coordinate.md`；两份 README）：

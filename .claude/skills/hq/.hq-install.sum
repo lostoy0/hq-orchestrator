@@ -1,12 +1,12 @@
-2577976820 458351 ./CHANGELOG.md
-96156420 53654 ./SKILL.md
-2732750496 7 ./VERSION
+1150198884 459920 ./CHANGELOG.md
+4224840634 54147 ./SKILL.md
+3929521578 7 ./VERSION
 1777261918 32501 ./calibration.md
 1973095633 13000 ./references/backlog-schema.md
 3228154395 12598 ./references/blockers.md
 1675921765 11447 ./references/brief-template.md
-1077215020 19812 ./references/dispatch.md
-1387045199 47368 ./references/federated-sessions.md
+3325059813 20714 ./references/dispatch.md
+3956332671 47419 ./references/federated-sessions.md
 3600468705 8712 ./references/handoff-template.md
 1701842540 37392 ./references/hosts/antigravity.md
 1457061561 24213 ./references/hosts/claude-code.md
@@ -20,6 +20,7 @@
 1965093760 8456 ./references/model-data.md
 3311212020 5879 ./references/modes/assist.md
 381149772 3879 ./references/modes/backlog.md
+1042902366 1696 ./references/modes/coordinate.md
 352724898 8270 ./references/modes/federated.md
 2335681611 8735 ./references/modes/report-stop.md
 3337807685 7895 ./references/modes/standing.md
@@ -62,7 +63,7 @@
 3879045047 5024 ./scripts/cloud-backends/antigravity.py
 3357301866 4459 ./scripts/cloud-backends/claude.py
 1785025075 6135 ./scripts/cloud-backends/codex.py
-2792775296 127902 ./scripts/coord.py
+70625695 128343 ./scripts/coord.py
 3227843938 34704 ./scripts/coord_exec.py
 2048994690 78968 ./scripts/dispatch.py
 1605430959 52267 ./scripts/doc-check.py
