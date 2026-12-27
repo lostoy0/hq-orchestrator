@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
-# 把 .hq/runs/*.jsonl（运行记录）保存进项目仓库，让云端容器回收后数据不丢；复盘时再取回来。
+# 把 .hq/runs/*.jsonl（运行记录）和同级 retro/ 下的复盘报告（<YYYY-MM-DD>[-N].md）保存进项目仓库，让云端容器
+# 回收后数据不丢；复盘时再取回来。复盘报告只跟着运行记录一起存，规则相同（分支上放在 retro/ 下）。
 # 用法:
 #   runs-persist.sh save branch [--dir .hq/runs] [--branch hq/runs] [--remote origin] [--no-push] [--overwrite <文件名>]...
 #       写进专用分支（默认 hq/runs，文件放在 runs/ 下），并推送。不碰工作区和当前分支。
 #       分支上已有同名文件时不盲目覆盖：内容相同不动；分支上的是本目录以前保存过的版本，或者是本地内容的开头
 #       （本地只追加了行）时用本地内容更新；本地内容是分支上的开头（本地较旧）时保留分支上的；其余是分叉，
-#       不覆盖、报冲突（退出码 5）。--overwrite <文件名>：问过用户后用本地版本覆盖分叉的那个文件（旧版本仍在分支历史里）。
+#       不覆盖、报冲突（退出码 5）。--overwrite <文件名>：问过用户后用本地版本覆盖分叉的那个文件（旧版本仍在分支历史里）；
+#       复盘报告写 retro/<文件名>。
 #   runs-persist.sh save commit [--dir .hq/runs] [--no-push]
 #       提交到当前分支（git add -f，只提交运行记录文件），不推送，跟本批改动一起推。
 #   runs-persist.sh fetch [--dir .hq/runs-archive] [--branch hq/runs] [--remote origin]
-#       把专用分支上的记录取到本地目录，供 metrics.py / hq-retro 读取（文件名含中文等非 ASCII 字符也照常取回）。
+#       把专用分支上的记录取到本地目录，供 metrics.py / hq-retro 读取（文件名含中文等非 ASCII 字符也照常取回）；
+#       复盘报告取回到同级的 retro/，本地已有的同名报告不覆盖。
 # 禁推：带 --no-push，或环境变量 HQ_NO_PUSH 非空且不是 0/false/no。save 只写本地（branch 模式只更新本地
 #   分支），不向远程写任何东西，输出 pushed=no，退出码 0。用户说了不推送（如 /hq --stop --no-push）时必须禁推。
 # git 身份：配置或环境变量给全了姓名和邮箱就用；缺姓名或缺邮箱时整个用 hq-orchestrator <hq@localhost>。
@@ -46,7 +49,7 @@ while [ $# -gt 0 ]; do
     --dir) DIR=$2;; --branch) BRANCH=$2;; --remote) REMOTE=$2;;
     --overwrite)
       [ "$MODE" = branch ] || usage
-      case $2 in ""|*/*) usage;; esac
+      case ${2#retro/} in ""|*/*) usage;; esac
       OVERWRITE="$OVERWRITE$2
 ";;
     *) usage;;
@@ -69,6 +72,12 @@ fetch_remote() {
 list_files() {
   local f
   for f in "$DIR"/*.jsonl; do [ -s "$f" ] && printf '%s\n' "$f"; done
+}
+
+# 输出要一起保存的复盘报告：只认日期命名的，export-*.json 和别的文件不存
+list_retro() {
+  local f
+  for f in "$(dirname "$DIR")"/retro/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*.md; do [ -s "$f" ] && printf '%s\n' "$f"; done
 }
 
 # 姓名和邮箱都能从配置或环境变量确定（不让 git 猜）就用；缺任何一个就整个用兜底身份，不拼半个
@@ -127,7 +136,7 @@ wants_overwrite() { printf '%s' "$OVERWRITE" | grep -qxF -- "$1"; }
 # 每个同名文件按开头的规则决定用本地还是保留分支上的；分叉的写进 $WORK/conflicts，保留分支较新版本的写进
 # $WORK/kept，本目录这次保存（或与分支相同）的版本写进 $WORK/record。
 build_commit() {
-  local parent=$1 idx=$WORK/index f name b r tree
+  local parent=$1 idx=$WORK/index f name dest b r tree
   rm -f "$idx"; : >"$WORK/record"; : >"$WORK/conflicts"; : >"$WORK/kept"
   if [ -n "$parent" ]; then GIT_INDEX_FILE=$idx git read-tree "$parent" || die "read-tree 失败"
   else GIT_INDEX_FILE=$idx git read-tree --empty; fi
@@ -139,10 +148,11 @@ build_commit() {
     GIT_INDEX_FILE=$idx git update-index --add --cacheinfo "100644,$b,README.md"
   fi
   while IFS= read -r f; do
-    name=$(basename "$f")
+    name=$(basename "$f"); dest=runs/$name
+    case $name in *.md) name=retro/$name; dest=$name;; esac
     b=$(git hash-object -w "$f") || die "hash-object 失败: $f"
     r=""
-    [ -n "$parent" ] && r=$(git rev-parse -q --verify "$parent:runs/$name" 2>/dev/null)
+    [ -n "$parent" ] && r=$(git rev-parse -q --verify "$parent:$dest" 2>/dev/null)
     if [ "$r" = "$b" ]; then
       printf '%s %s\n' "$b" "$name" >>"$WORK/record"; continue
     fi
@@ -150,9 +160,9 @@ build_commit() {
       if is_file_prefix "$f" "$r"; then printf '%s\n' "$name" >>"$WORK/kept"; continue; fi
       if ! wants_overwrite "$name"; then printf '%s\n' "$name" >>"$WORK/conflicts"; continue; fi
     fi
-    GIT_INDEX_FILE=$idx git update-index --add --cacheinfo "100644,$b,runs/$name" || die "update-index 失败: $name"
+    GIT_INDEX_FILE=$idx git update-index --add --cacheinfo "100644,$b,$dest" || die "update-index 失败: $name"
     printf '%s %s\n' "$b" "$name" >>"$WORK/record"
-  done < <(list_files)
+  done < <(list_files; list_retro)
   tree=$(GIT_INDEX_FILE=$idx git write-tree) || die "write-tree 失败"
   if [ -n "$parent" ] && [ "$(git rev-parse "$parent^{tree}")" = "$tree" ]; then return 0; fi
   local n; n=$(list_files | wc -l | tr -d ' ')
@@ -231,11 +241,11 @@ save_branch() {
 
 save_commit() {
   local files=() f
-  while IFS= read -r f; do files+=("$f"); done < <(list_files)
+  while IFS= read -r f; do files+=("$f"); done < <(list_files; list_retro)
   git add -f -- "${files[@]}" || die "git add 失败"
   if git diff --cached --quiet -- "${files[@]}"; then echo "NOCHANGE mode=commit"; return 0; fi
   ensure_identity
-  git commit -q -m "hq runs: 保存 ${#files[@]} 个运行记录文件" --only -- "${files[@]}" || die "git commit 失败"
+  git commit -q -m "hq runs: 保存 ${#files[@]} 个文件（运行记录、复盘报告）" --only -- "${files[@]}" || die "git commit 失败"
   echo "SAVED mode=commit commit=$(git rev-parse HEAD) files=${#files[@]} pushed=no$([ "$NO_PUSH" = 1 ] && echo ' reason=no-push')"
 }
 
@@ -263,4 +273,12 @@ while IFS= read -r -d '' p; do
   git cat-file blob "$REF:$p" >"$DIR/${p#runs/}" || die "读取失败: $p"
   n=$((n + 1))
 done < <(git ls-tree -r -z --name-only "$REF" -- runs/)
-echo "FETCHED branch=$BRANCH files=$n dir=$DIR"
+RETRO=$(dirname "$DIR")/retro; m=0
+while IFS= read -r -d '' p; do
+  case $p in retro/*/*) continue;; retro/*.md) ;; *) continue;; esac
+  [ -e "$RETRO/${p#retro/}" ] && continue
+  mkdir -p "$RETRO" || die "无法创建目录 $RETRO"
+  git cat-file blob "$REF:$p" >"$RETRO/${p#retro/}" || die "读取失败: $p"
+  m=$((m + 1))
+done < <(git ls-tree -r -z --name-only "$REF" -- retro/)
+echo "FETCHED branch=$BRANCH files=$n dir=$DIR$([ "$m" -gt 0 ] && echo " retro=$m")"

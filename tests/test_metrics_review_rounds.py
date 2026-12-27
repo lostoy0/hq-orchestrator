@@ -100,7 +100,11 @@ class ReviewRoundsTest(Base):
         after = [task(i, run_id="b", review_rounds=2) for i in range(5)] + [run("b", tasks=5)]
         runs, _ = metrics.load([self.write(before + after)])
         self.assertIsNone(metrics.quality_guard(runs, "0.24.6", None))  # the old side never recorded rounds
-        before[0]["review_rounds"] = 1
+        before[0]["review_rounds"] = 1  # one of five is still not "recorded": the others' rounds stay unknown
+        runs, _ = metrics.load([self.write(before + after)])
+        self.assertIsNone(metrics.quality_guard(runs, "0.24.6", None))
+        for t in before[:3]:
+            t["review_rounds"] = 1
         runs, _ = metrics.load([self.write(before + after)])
         self.assertIsNotNone(metrics.quality_guard(runs, "0.24.6", None))
 

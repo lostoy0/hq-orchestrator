@@ -9,6 +9,8 @@
   record.py ready    --run <run_id> [--repo .] [--integration hq/integration]
   record.py status   --run <run_id> [--repo .] [--integration hq/integration]
   record.py finish   --run <run_id> --file <判断.json|-> [--repo .] [--integration hq/integration]
+  record.py late     --run <run_id> --task <任务号> [--stage integration|user --severity major|minor] [--correction]
+                     --note <一句话>
   record.py close    --run <run_id> --file <run 判断.json|->
   record.py ledger   --run <run_id> [--write .hq/LEDGER.md]
   record.py show     --run <run_id> [--task <任务号>]
@@ -25,8 +27,11 @@
 
 收尾（finish）：每个任务合入或放弃的同一回合就收尾它（也接受一次传多个）。主会话只填判断类字段（见 JUDGEMENT）；事实字段（档位、通道、用时、尝试次数、
 越界、审核轮数、交付状态、时间戳……）由脚本从登记表、worker 目录、门禁输出（gate：merge-gate.py check 的 JSON）、
-审核记录（review，格式见 references/review-protocol.md）补，主会话传了就拒绝。写入前用 metrics.py 的同一套规则校验，
+审核记录（review，格式见 references/review-protocol.md；没传而 .hq/reviews/<任务号>.json 存在就直接读，手填的比它少就拒绝）
+补，主会话传了就拒绝。写入前用 metrics.py 的同一套规则校验，
 有问题整批不写。同一任务再收尾时写一条带全部字段的完整修订。顺带返回运行中告警（alerts）。
+
+事后（late）：收尾之后（包括以前的 run）才发现的问题记到引入它的任务头上，用户事后的纠正同样；追加完整修订，不改旧行。
 
 收口（close）：主会话只填 run 的判断类字段；run_id、project、host、起止时间、wall_min、tasks、起始版本由脚本填，
 写完按登记表里的任务号跑 metrics.py --check-run。capability_gaps 必须写（没有缺口写 []），缺了退出码 1。
@@ -352,12 +357,15 @@ def cmd_register(a):
     if no_score:
         warnings.append("%s 缺 score（5 维打分 %s，各 0–2，至少一维有效）：已照常登记，但打分维度表（3i）用不上这些任务，下次登记时带上"
                         % ("、".join(no_score), "/".join(metrics.SCORE_DIMS)))
+    no_model = [t["task_id"] for t in doc["tasks"] if not (metrics.VALID["model"](t) and metrics.VALID["effort"](t))]
+    if no_model:
+        warnings.append("%s 没写实际模型或思考深度（inherit 不算）：写派发时实际用的模型和深度，沿用主会话的就写主会话的；"
+                        "不写就没法复盘选档对不对、省不省" % "、".join(no_model))
     started = None
     if not os.path.exists(jsonl_path(a)) or os.path.getsize(jsonl_path(a)) == 0:
         res = metrics.start_run(a.runs, a.run)
         started = res.get("ok")
-        if not res.get("ok"):
-            warnings += res.get("problems") or []
+        warnings += (res.get("warnings") or []) if res.get("ok") else (res.get("problems") or [])
     save_reg(a, reg)
     out = {"ok": True, "run_id": a.run, "registered": [t["task_id"] for t in doc["tasks"]], "file": reg_path(a),
            "start_run": started}
@@ -395,6 +403,18 @@ def worker_facts(t):
     return f
 
 
+DEFAULT_INTEGRATION = "hq/integration"
+
+
+def integration_tip(repo, integration):
+    """The commit a delivered commit must be an ancestor of. A project that never made hq/integration merges straight
+    into its default branch; without the fallback its merged tasks all stay "not integrated"."""
+    tip = resolve(repo, integration)
+    if tip or integration != DEFAULT_INTEGRATION:
+        return [tip] if tip else []
+    return [x for x in (resolve(repo, b) for b in ("origin/HEAD", "origin/main", "origin/master", "main", "master")) if x]
+
+
 def facts(t, repo, integration):
     """Delivery state of one task: the five separate facts, plus the derived state."""
     d = dict(new_delivery(), **(t.get("delivery") or {}))
@@ -412,9 +432,9 @@ def facts(t, repo, integration):
     if committed == "none":
         integrated = True
     elif isinstance(committed, str) and committed:
-        tip = resolve(repo, integration)
         sha = resolve(repo, committed) or committed
-        integrated = bool(tip) and git(repo, "merge-base", "--is-ancestor", sha, tip)[0] == 0
+        integrated = any(git(repo, "merge-base", "--is-ancestor", sha, tip)[0] == 0
+                         for tip in integration_tip(repo, integration))
     else:
         integrated = False
     if d["blocked"]:
@@ -641,6 +661,19 @@ def review_facts(path):
     return out
 
 
+def understated(e, fact):
+    """Hand-filled review fields of one finish entry that claim less than the review record holds."""
+    out = []
+    n = e.get("review_rounds")
+    if isinstance(n, int) and n < fact["review_rounds"]:
+        out.append("review_rounds=%d（记录里 %d 轮）" % (n, fact["review_rounds"]))
+    ir, fi = e.get("independent_review"), fact.get("independent_review")
+    if isinstance(ir, dict) and fi:
+        out += ["independent_review.%s=%s（记录里各轮合计 %d）" % (k, ir[k], fi[k]) for k in ("findings", "major")
+                if isinstance(ir.get(k), int) and ir[k] < fi[k]]
+    return out
+
+
 def auto_review_wait(reg, tid, prev_rows=None, batch_entries=None):
     """Auto-compute review_wait_min from claimed_at and mark --review-start or associated review task's dispatched_at."""
     t = reg["tasks"][tid]
@@ -785,8 +818,17 @@ def cmd_finish(a):
     prev_rows, _ = recorded_rows(a)
     fs = all_facts(reg, a.repo, a.integration)
     rows, problems, warnings = [], [], []
-    for e in entries:
+    for i, e in enumerate(entries):
         tid = e["task_id"]
+        rp = review_path(a, tid)
+        if not e.get("review") and os.path.isfile(rp):
+            by_hand = [k for k in ("review_rounds", "severity_by_round", "independent_review") if e.get(k) is not None]
+            if not by_hand:
+                e = entries[i] = dict(e, review=rp)
+                warnings.append("%s 没传 review，已直接读审核记录 %s（不是这个任务的就移走它再收尾）" % (tid, rp))
+            else:
+                problems += ["[task %s] 手填的 %s，比审核记录 %s 少：改成传 review，由脚本读（记录不是这个任务的就移走它）"
+                             % (tid, x, rp) for x in understated(e, review_facts(rp))]
         row = build_row(a, reg, tid, e, prev_rows.get(tid), fs, prev_rows, entries)
         problems += metrics.check_task(row)
         # the same rule for facts read from a review record and for hand-filled ones; check_task already reports
@@ -798,9 +840,9 @@ def cmd_finish(a):
                 and metrics.pass_conflict(dict(row, review_outcome="pass"), any_rounds=True):
             warnings.append("%s 审核记录显示多轮退修或检出 major 但 attempts=1：退回修复重交付请记 register --retry %s 使 attempts 累加"
                             % (tid, tid))
-        if not e.get("review") and os.path.isfile(review_path(a, tid)):
+        if not e.get("review") and os.path.isfile(rp):
             warnings.append("%s 有审核记录 %s 但 finish 没传 review：传该文件，审核轮数和严重度由脚本读，不要手抄"
-                            % (tid, review_path(a, tid)))
+                            % (tid, rp))
         ir = row.get("independent_review")
         if isinstance(ir, dict) and ir.get("ran") is True and not e.get("review") and metrics.rounds_of(row) is None:
             warnings.append("%s 做了独立审核（independent_review.ran=true）但未传 review 文件且缺 review_rounds："
@@ -835,7 +877,64 @@ def cmd_finish(a):
     return 0 if res["ok"] else 1
 
 
+# ---------- late: found after the task was finished ----------
+def cmd_late(a):
+    """Append a complete revision of a finished task's row with a problem found later, or a user correction. The
+    origin task gets it, so escaped problems count where they were introduced. Works without the registry; a run
+    that is only in runs-archive (rebuilt container) is copied back first, so the file only ever grows."""
+    if not a.correction and not (a.stage and a.severity):
+        die("late 要写 --stage integration|user 和 --severity major|minor（事后发现的问题），或 --correction（用户纠正）")
+    p = jsonl_path(a)
+    arch = os.path.join(os.path.dirname(os.path.normpath(a.runs)), "runs-archive", a.run + ".jsonl")
+    src = p if os.path.exists(p) else arch
+    if not os.path.exists(src):
+        die("找不到 run %s 的记录（%s、%s）：先 runs-persist.sh fetch" % (a.run, p, arch))
+    runs, _ = metrics.load([src])
+    row = next((t for r in runs.values() if r["rid"] == a.run for t in r["tasks"] if t.get("task_id") == a.task), None)
+    if row is None:
+        die("run %s 里没有任务 %s 的记录" % (a.run, a.task))
+    row, what = json.loads(json.dumps(row)), []
+    if a.correction:
+        row["user_corrections"] = int(metrics.num(row.get("user_corrections")) or 0) + 1
+        what.append("用户纠正")
+    if a.stage:
+        iss = row["issues"] = row["issues"] if isinstance(row.get("issues"), dict) else {}
+        by = iss["severity_by_stage"] = dict(iss["severity_by_stage"]) if isinstance(iss.get("severity_by_stage"), dict) else {}
+        worse = lambda old: max((x for x in (old, a.severity) if x in metrics.SEV_RANK), key=metrics.SEV_RANK.get)
+        iss[a.stage] = metrics.issue(row, a.stage) + 1
+        by[a.stage], iss["severity_max"] = worse(by.get(a.stage)), worse(iss.get("severity_max"))
+        what.append("%s/%s" % (a.stage, a.severity))
+    text = "[事后 %s %s] %s" % (now()[:10], "、".join(what), a.note)
+    row["notes"] = "%s；%s" % (row["notes"], text) if row.get("notes") else text
+    os.makedirs(a.runs, exist_ok=True)
+    if src != p:
+        with open(src, encoding="utf-8") as fh:
+            atomic_write(p, fh.read())
+    with open(p, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    print(json.dumps({"ok": True, "run_id": a.run, "task_id": a.task, "issues": row.get("issues"),
+                      "user_corrections": row.get("user_corrections"), "note": text}, ensure_ascii=False))
+    return 0
+
+
 # ---------- close ----------
+def unsaved_runs(a):
+    """Record files that the project's records branch (hq/runs) does not hold in their current form; [] when the
+    project does not keep one. Reads local refs only."""
+    repo = os.path.dirname(os.path.abspath(a.runs))
+    refs = [r for r in ("refs/heads/hq/runs", "refs/remotes/origin/hq/runs") if resolve(repo, r)]
+    if not refs:
+        return []
+    out = []
+    for fn in sorted(os.listdir(a.runs)):
+        p = os.path.abspath(os.path.join(a.runs, fn))
+        if fn.endswith(".jsonl") and os.path.getsize(p):
+            rc, here = git(repo, "hash-object", p)
+            if rc == 0 and here not in [git(repo, "rev-parse", "-q", "--verify", "%s:runs/%s" % (r, fn))[1] for r in refs]:
+                out.append(fn[:-len(".jsonl")])
+    return out
+
+
 def cmd_close(a):
     reg = load_reg(a)
     doc = read_input(a.file)
@@ -867,6 +966,10 @@ def cmd_close(a):
     problems = list(res["problems"])
     if not isinstance(run.get("capability_gaps"), list):
         problems.append("[run] 没写 capability_gaps（列表）：没有能力缺口也要显式写 \"capability_gaps\": []，补上后重跑 close")
+    unsaved = unsaved_runs(a)
+    if unsaved:
+        res["warnings"].append("%d 个 run 的记录还没存进 hq/runs 分支（%s）：现在运行 runs-persist.sh save branch，"
+                               "云端容器回收后没存的就没了" % (len(unsaved), "、".join(unsaved[-5:])))
     out = {"ok": not problems, "run_id": a.run, "problems": problems, "warnings": res["warnings"],
            "records": res.get("records")}
     print(json.dumps(out, ensure_ascii=False, indent=2))
@@ -965,7 +1068,7 @@ def main(argv=None):
         if repo:
             s.add_argument("--repo", default=None, help="主仓库（默认登记时的仓库）")
         if integration:
-            s.add_argument("--integration", default="hq/integration", help="集成分支（默认 hq/integration）")
+            s.add_argument("--integration", default=DEFAULT_INTEGRATION, help="集成分支（默认 hq/integration；没有这个分支时看默认分支）")
 
     s = sub.add_parser("register", help="派发时整批登记（或 --retry 一个任务）")
     common(s, repo=True)
@@ -996,6 +1099,13 @@ def main(argv=None):
     s = sub.add_parser("finish", help="收尾：一批任务的判断类字段，脚本补事实、校验后写入")
     common(s, repo=True, integration=True)
     s.add_argument("--file", required=True)
+    s = sub.add_parser("late", help="收尾之后才发现的问题、用户事后的纠正：记到引入它的任务头上")
+    common(s)
+    s.add_argument("--task", required=True)
+    s.add_argument("--stage", choices=("integration", "user"), help="在哪发现的：合并后（含主干、CI、别的任务） / 用户")
+    s.add_argument("--severity", choices=("major", "minor"))
+    s.add_argument("--correction", action="store_true", help="用户纠正一次（user_corrections 加 1）")
+    s.add_argument("--note", required=True, help="一句话：什么问题、哪里看到的")
     s = sub.add_parser("close", help="收口：写 run 行并按登记表核对")
     common(s)
     s.add_argument("--file", required=True)
@@ -1007,7 +1117,7 @@ def main(argv=None):
     s.add_argument("--task")
     a = ap.parse_args(argv)
     return {"register": cmd_register, "mark": cmd_mark, "ready": cmd_ready, "status": cmd_status,
-            "finish": cmd_finish, "close": cmd_close, "ledger": cmd_ledger, "show": cmd_show}[a.cmd](a)
+            "finish": cmd_finish, "late": cmd_late, "close": cmd_close, "ledger": cmd_ledger, "show": cmd_show}[a.cmd](a)
 
 
 if __name__ == "__main__":

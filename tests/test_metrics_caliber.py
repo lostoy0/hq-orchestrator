@@ -30,7 +30,7 @@ def task(tid="t1", run_id="r1", **kw):
     t = {"type": "task", "run_id": run_id, "task_id": tid, "kind": "code", "risk": "low", "tier": "T2",
          "model": "sonnet", "effort": "medium", "channel": "A", "verify_level": "code", "verify_evidence": "ok",
          "verify_pass": True, "issues": {"review": 0, "integration": 0, "user": 0, "severity_max": "none"},
-         "review_outcome": "pass", "attempts": 1}
+         "review_outcome": "pass", "attempts": 1, "drift": False}
     t.update(kw)
     return {k: v for k, v in t.items() if v != "__DEL__"}
 

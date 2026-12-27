@@ -22,7 +22,7 @@ def full(i, **kw):
     """A task with every key field filled."""
     base = dict(tier="T2", model="sonnet", effort="medium", kind="code", verify_level="code",
                 verify_evidence="unittest ok", verify_pass=True, issues={"review": 0, "integration": 0, "user": 0},
-                attempts=1, review_outcome="pass")
+                attempts=1, review_outcome="pass", drift=False)
     base.update(kw)
     return task(i, **base)
 

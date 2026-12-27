@@ -241,5 +241,35 @@ out=$(run "$T/r1" save branch 2>/dev/null); rc=$?
 check "远程恢复后重试把本地分支上的记录推上去" "$rc|$(rshow rt rt.jsonl)" '0|{"type":"run","run_id":"rt"}'
 out=$(run "$T/r1" save branch 2>/dev/null); check "推上去之后再存是 NOCHANGE" "${out%% *}" NOCHANGE
 
+# 复盘报告跟着运行记录一起存、一起取（云端容器回收后，下次复盘还读得到“被否决的建议”和“未决证据”）
+git init -q --bare "$T/rr.git"
+rmk() { git clone -q "$T/rr.git" "$1" 2>/dev/null; ( cd "$1" && git config user.email t@t && git config user.name t
+  git rev-parse -q --verify HEAD >/dev/null || { echo ".hq/" >.gitignore; git add .gitignore; git commit -qm init; git push -q origin HEAD:main; }
+  mkdir -p .hq/runs .hq/retro ); }
+rmk "$T/v1"
+echo '{"type":"run","run_id":"v"}' >"$T/v1/.hq/runs/v.jsonl"
+echo '报告一' >"$T/v1/.hq/retro/2026-12-27.md"
+echo '{}' >"$T/v1/.hq/retro/export-2026-12-27.json"
+echo '别的评审' >"$T/v1/.hq/retro/notes.md"
+run "$T/v1" save branch >/dev/null 2>&1; rc=$?
+check "复盘报告随记录保存，其他文件不存" "$rc|$(git --git-dir="$T/rr.git" ls-tree -r --name-only hq/runs | tr '\n' ' ')" \
+  "0|README.md retro/2026-12-27.md runs/v.jsonl "
+rmk "$T/v2"
+out=$(run "$T/v2" fetch 2>/dev/null)
+check "取回时复盘报告放回 .hq/retro" "$(cat "$T/v2/.hq/retro/2026-12-27.md" 2>/dev/null)" "报告一"
+case $out in "FETCHED branch=hq/runs files=1 "*"retro=1"*) ok "fetch 分开报记录数和报告数";; *) bad "fetch 分开报记录数和报告数" "$out";; esac
+echo '本地改过' >"$T/v2/.hq/retro/2026-12-27.md"
+run "$T/v2" fetch >/dev/null 2>&1
+check "本地已有的报告不被取回的覆盖" "$(cat "$T/v2/.hq/retro/2026-12-27.md")" "本地改过"
+echo '{"type":"run","run_id":"v2"}' >"$T/v2/.hq/runs/v2.jsonl"
+err=$(run "$T/v2" save branch 2>&1 >/dev/null); rc=$?
+check "同名报告分叉时不覆盖，退出码 5" "$rc|$(git --git-dir="$T/rr.git" show hq/runs:retro/2026-12-27.md)" "5|报告一"
+case $err in *retro/2026-12-27.md*) ok "分叉的报告列出路径";; *) bad "分叉的报告列出路径" "$err";; esac
+run "$T/v2" save branch --overwrite retro/2026-12-27.md >/dev/null 2>&1; rc=$?
+check "--overwrite retro/<文件名> 用本地的" "$rc|$(git --git-dir="$T/rr.git" show hq/runs:retro/2026-12-27.md)" "0|本地改过"
+run "$T/v1" save commit >/dev/null 2>&1
+check "commit 方式也带上复盘报告" "$(cd "$T/v1" && git show --name-only --format= HEAD | tr '\n' ' ')" \
+  ".hq/retro/2026-12-27.md .hq/runs/v.jsonl "
+
 echo "passed=$pass failed=$fail"
 [ $fail -eq 0 ]

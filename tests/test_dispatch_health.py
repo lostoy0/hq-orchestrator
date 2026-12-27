@@ -181,7 +181,7 @@ class Health(RunBase):
         os.environ["PATH"] = os.path.dirname(os.environ["HQ_AGY_BIN"]) + os.pathsep + os.environ["PATH"]
         self.publish(self.batch(1, model="gpt-6.2-sol", platform="codex"), pack="p1", where="local")
         w = subprocess.Popen(self.cmd("--watch", "--allow-local"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                             env=dict(os.environ, HQ_BEAT_S="1"))
+                             env=dict(os.environ, HQ_BEAT_S="1", HQ_FAKE_LOAD1="0"))
         self.addCleanup(lambda: (w.poll() is None and w.kill(), w.wait()))
         self.until(lambda: self.state("p1-s1")["beat_at"], "本机任务的心跳", 40)
         self.assertEqual(self.later(35)["suspect"], "offline")

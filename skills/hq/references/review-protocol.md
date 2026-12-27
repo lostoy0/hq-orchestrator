@@ -72,4 +72,5 @@
 - `severity` 取 `Critical`/`High`/`Medium`/`Low`（阶段评审的 `blocker`/`major`/`minor` 分别按 Critical、High、Low 计；也接受单字母 `C`/`H`/`M`/`L`，大小写均可）。映射到 `metrics-schema.md` 的二级严重度（`found_issues[].severity`、`issues.severity_max`、`independent_review.major`）时统一为：`Critical`/`High` → `major`，`Medium`/`Low` → `minor`（与 `record.py review_facts()` 一致；阻断级 `Medium` 退修通过 `review_outcome: "rework"` 与 `severity_by_round` 的 `M` 体现，不新增 `medium` 枚举）。
 - `independent`：是否做了独立审核（`context: "same"` 的同上下文复核写 `false`）；`trigger` 取 `high`/`tier`/`lines`/`assist_lines`/`other`。
 - `triage` 取 `accept`/`reject`/`defer`；`reject` 带 `reason`，`defer` 带 `to`（待办去处）。迟到发现加 `"late": true`。
+- `finish` 没传 `review` 时，`.hq/reviews/<任务号>.json` 存在就直接读它；手填的轮数或问题数比它少就拒绝写入。文件不是这个任务的（任务号重名），先移走。
 - 每轮一项，没有问题的轮写空数组。不论审核事实来自这个文件还是手填，轮数 `≥ 2` 或检出 `Critical`/`High`（`major`），`record.py finish` 都拒绝写入 `review_outcome: "pass"` 或 `"pass_with_fixes"`（须记 `"rework"` 或 `"failed"`，退修重交付须用 `register --retry` 使 `attempts ≥ 2`）。
