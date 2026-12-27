@@ -414,6 +414,49 @@ def medium_streak(t):
     return best
 
 
+def pass_conflict(t, any_rounds=False):
+    """Why review_outcome=pass / pass_with_fixes contradicts the review facts of the task, or None. A Critical/High
+    (independent_review.major or severity_by_round), or two and more cold rounds with a Medium-or-above finding.
+    any_rounds: two and more rounds are enough by themselves (record.py finish, which writes new records; an old
+    record is only reported when it shows what the extra round was for)."""
+    if t.get("review_outcome") not in ("pass", "pass_with_fixes"):
+        return None
+    sbr = parse_sbr(t.get("severity_by_round")) or []
+    ir = t.get("independent_review") if isinstance(t.get("independent_review"), dict) else {}
+    if (num(ir.get("major")) or 0) > 0 or any(d["C"] + d["H"] > 0 for d in sbr):
+        return "检出 Critical/High（major）缺陷"
+    n = rounds_of(t) or 0
+    if n >= 2 and (any_rounds or any(d["M"] > 0 for d in sbr)):
+        return "经过 %d 轮审核退修" % n
+    return None
+
+
+def pass_conflict_text(t, why):
+    return ("审核记录显示%s，禁止记 review_outcome=%s：按口径须记 rework（或 failed），退修重交付须用 register --retry "
+            "使 attempts >= 2" % (why, json.dumps(t.get("review_outcome"))))
+
+
+def review_conflicts(t):
+    """[(field, text)]: contradictions between severity_by_round and the hand-written review fields of one task."""
+    out = []
+    sbr = parse_sbr(t.get("severity_by_round")) or []
+    ch, total = sum(d["C"] + d["H"] for d in sbr), sum(sum(d.values()) for d in sbr)
+    sm = t["issues"].get("severity_max") if isinstance(t.get("issues"), dict) else None
+    if ch and sm != "major":
+        out.append(("issues.severity_max", "severity_by_round 有 %d 个 Critical/High，issues.severity_max 却是 %s（应为 major）"
+                    % (ch, json.dumps(sm, ensure_ascii=False))))
+    ir = t.get("independent_review")
+    if isinstance(ir, dict) and ir.get("ran") is True:
+        for k, need, what in (("major", ch, "Critical/High 数"), ("findings", total, "问题总数")):
+            if (num(ir.get(k)) or 0) < need:
+                out.append(("independent_review." + k, "independent_review.%s=%s 小于 severity_by_round 的%s %d"
+                            % (k, json.dumps(ir.get(k), ensure_ascii=False), what, need)))
+    why = pass_conflict(t)
+    if why:
+        out.append(("review_outcome", pass_conflict_text(t, why)))
+    return out
+
+
 def verified_unreviewed(t):
     """No review outcome, but verified: verify_pass true and attempts <= 1 (a numeric attempts is required)."""
     a = num(t.get("attempts"))
@@ -1794,8 +1837,10 @@ def manual_conditions(parts):
 
 
 def rework_k(runs, rounds=True):
-    """(reworked, reviewed, all tasks) over the runs: the guard's rate is over reviewed tasks (rework_base)."""
-    ts = [t for r in runs.values() for t in r["tasks"]]
+    """(reworked, reviewed, all tasks) over the runs' non-review tasks: the guard's rate is over reviewed tasks
+    (rework_base). Review tasks are left out as in nonreview_stats: they are hardly ever reworked, so a change in
+    their share alone moved the rate."""
+    ts = [t for r in runs.values() for t in r["tasks"] if not is_review(t)]
     base = [t for t in ts if rework_base(t, rounds)]
     return sum(1 for t in base if is_rework(t, rounds)), len(base), len(ts)
 
@@ -1812,16 +1857,23 @@ def fisher_greater(k1, n1, k2, n2):
 
 
 def has_rounds(runs):
-    return any(rounds_of(t) is not None for r in runs.values() for t in r["tasks"])
+    return any(rounds_of(t) is not None for r in runs.values() for t in r["tasks"] if not is_review(t))
+
+
+def hosts_of(runs):
+    """Hosts of the runs' non-review tasks (the run line's host when the task has none)."""
+    hs = {t.get("host") or (r["run"] or {}).get("host") for r in runs.values() for t in r["tasks"] if not is_review(t)}
+    return {h for h in hs if isinstance(h, str) and h.strip()}
 
 
 def quality_guard(runs, since, before):
-    """Rework rate of runs in [since, before) vs runs < since, over reviewed tasks on both sides (rework_base: an
+    """Rework rate of runs in [since, before) vs runs < since, over reviewed non-review tasks on both sides (rework_base: an
     unreviewed task says nothing about rework, and counting it as "no rework" made more reviewing look like worse
     quality, A-03). None unless both sides have >= 5 reviewed tasks and the rate rose by MORE than 5 percentage
     points (exactly +5pp does not fire; compared in integers). Otherwise {"text", "strong", "p", ...}: strong when
     the one-sided Fisher exact p < GUARD_ALPHA (the rise is unlikely to be chance: the entry is 未达到); a weaker
-    rise (1 rework in 5 against 0 in 5, AG-08) only keeps the entry from 达到.
+    rise (1 rework in 5 against 0 in 5, AG-08) only keeps the entry from 达到. Never strong when both sides name
+    their hosts and share none: the difference may be the host's, a person has to compare.
     review_rounds >= 2 counts as rework only when both sides recorded review_rounds: a side without the field
     would otherwise look better only because its multi-round fixes were not recorded."""
     pre, post = filter_versions(runs, None, since), filter_versions(runs, since, before)
@@ -1830,9 +1882,13 @@ def quality_guard(runs, since, before):
     qk, qn, qall = rework_k(post, both)
     if pn >= 5 and qn >= 5 and (qk * pn - pk * qn) * 100 > 5 * pn * qn:
         p = fisher_greater(pk, pn, qk, qn)
-        return {"text": "返工率 %.0f%% → %.0f%%（已审 %d/%d → %d/%d，单侧 Fisher p=%.2f）"
-                        % (pk / pn * 100, qk / qn * 100, pn, pall, qn, qall, p),
-                "strong": p < GUARD_ALPHA, "p": p, "before": [pk, pn, pall], "after": [qk, qn, qall]}
+        ha, hb = hosts_of(pre), hosts_of(post)
+        cross = bool(ha and hb and not ha & hb)
+        return {"text": "返工率 %.0f%% → %.0f%%（已审 %d/%d → %d/%d，单侧 Fisher p=%.2f%s）"
+                        % (pk / pn * 100, qk / qn * 100, pn, pall, qn, qall, p,
+                           "；宿主 %s → %s，跨宿主基线不可直接对比，请人工核对" % ("、".join(sorted(ha)), "、".join(sorted(hb)))
+                           if cross else ""),
+                "strong": p < GUARD_ALPHA and not cross, "p": p, "before": [pk, pn, pall], "after": [qk, qn, qall]}
     return None
 
 
@@ -1986,7 +2042,7 @@ def render_check(res, unmarked=0):
                        c.get("n") if c.get("n") is not None else "-", c.get("since") or "-",
                        "；" + c["note"] if c.get("note") else "") for c in r["criteria"])
              + ("；质量变差：" + r["quality_guard"] if r["quality_guard"] else "")
-             + ("；返工率上升（样本不足以判定变差，不判“达到”）：" + r["quality_watch"] if r.get("quality_watch") else "")
+             + ("；返工率上升（证据不足以判定变差，不判“达到”）：" + r["quality_watch"] if r.get("quality_watch") else "")
              + ("；" + r["note"] if r.get("note") else "")).lstrip("；") or "-",
         r.get("method") or "未标", r.get("proposed_status", "-") + ("" if r.get("status_changed") else "（不变）")]
         for r in res])
@@ -3276,7 +3332,9 @@ def check_task(t):
         elif rv is not None and float(rv).is_integer() and rv >= 0 and len(p) != int(rv):
             out.append("%s severity_by_round 有 %d 轮，review_rounds=%d" % (where, len(p), int(rv)))
     major = num(ir.get("major"))
-    if major and major > 0 and i.get("severity_max") != "major":
+    conflicts = review_conflicts(t)
+    out += ["%s %s" % (where, text) for _, text in conflicts]
+    if major and major > 0 and i.get("severity_max") != "major" and "issues.severity_max" not in dict(conflicts):
         out.append("%s independent_review.major=%s，issues.severity_max 却是 %s（应为 major）"
                    % (where, f(major), json.dumps(i.get("severity_max"), ensure_ascii=False)))
     # C4: types and ranges, nested counts, and cross-field rules
@@ -3572,7 +3630,7 @@ def render_check_run(res):
 # ---------- --lint: cross-run data-hygiene warnings (read-only) ----------
 LINT_TASK_ENUMS = ("risk", "kind", "verify_level", "review_outcome")
 LINT_KINDS = ("corrupt_lines", "key_sparse", "missing_score", "invalid_enum", "unknown_key",
-              "review_mismatch", "missing_review_rounds", "missing_run_meta")
+              "review_mismatch", "review_conflict", "missing_review_rounds", "missing_run_meta")
 MULTI_ROUND_REV_RE = re.compile(r"(?:^|[-_])R[2-9]\d*(?:$|[-_])", re.I)
 
 
@@ -3584,7 +3642,8 @@ def lint_runs(runs, corrupt):
        and run.capability_gaps.{kind,remedy,resolved_by}, plus unknown keys on run.capability_gaps[] (e.g. status);
     4. origin_task_id referenced by found_issues lacking independent_review (ran=true) or mismatching findings/major counts;
     5. missing review_rounds on non-review tasks that had rework, independent_review.ran=true, or multi-round review tasks;
-    6. missing run.project or task.host metadata.
+    6. missing run.project or task.host metadata;
+    7. hand-written review fields that contradict severity_by_round (review_conflicts).
     """
     all_tasks = [t for r in runs.values() for t in r["tasks"]]
     cov = coverage(all_tasks)
@@ -3614,6 +3673,8 @@ def lint_runs(runs, corrupt):
             if ts_ is not None and not VALID["score"](t):
                 add_w("missing_score", "%s 有 tier_score=%s 但缺少 score（5 维打分）" % (where, f(ts_, "d")),
                       rid, tid, "score")
+            for fld, text in review_conflicts(t):
+                add_w("review_conflict", "%s %s" % (where, text), rid, tid, fld)
             for k in LINT_TASK_ENUMS:
                 v = t.get(k)
                 if v is not None and not (isinstance(v, str) and v in ENUMS[k]):

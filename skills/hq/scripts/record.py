@@ -13,7 +13,7 @@
   record.py ledger   --run <run_id> [--write .hq/LEDGER.md]
   record.py show     --run <run_id> [--task <任务号>]
 
-登记（register）：一批任务一次登记，任务号含主会话自己做的（channel main）、派生的审核和重试。每项写归属（owns）、
+登记（register）：批次顶层必须写 project 和 host（同一 run 后面的批次可省略）。一批任务一次登记，任务号含主会话自己做的（channel main）、派生的审核和重试。每项写归属（owns）、
 授权（auth）、基线（base）、验收引用（acceptance）、依赖（deps），F 会话或打包任务可写 items（逐项交付的子项编号）。
 每项还要写 score（5 维打分），缺了只告警、照常登记。
 登记表在 <runs>/<run_id>.tasks.json（不进复盘统计，中断后用 show 按任务号读回）。没有前置依赖的任务登记时打派发
@@ -29,11 +29,11 @@
 有问题整批不写。同一任务再收尾时写一条带全部字段的完整修订。顺带返回运行中告警（alerts）。
 
 收口（close）：主会话只填 run 的判断类字段；run_id、project、host、起止时间、wall_min、tasks、起始版本由脚本填，
-写完按登记表里的任务号跑 metrics.py --check-run。
+写完按登记表里的任务号跑 metrics.py --check-run。capability_gaps 必须写（没有缺口写 []），缺了退出码 1。
 
 台账（ledger）：任务表由登记表和记录渲染，写在台账的 <!-- hq:tasks --> 与 <!-- /hq:tasks --> 之间，其余手写区不动。
 
-只用标准库。退出码：0 成功；1 校验没通过（finish 什么都没写；close 已写入但 --check-run 有问题）；2 输入错误。
+只用标准库。退出码：0 成功；1 校验没通过（finish 什么都没写；close 已写入但 --check-run 有问题或缺 capability_gaps）；2 输入错误。
 """
 import argparse
 import importlib.util
@@ -75,7 +75,8 @@ RUN_JUDGEMENT = {"goal", "integration_pass", "decisions", "autonomy_stops", "thr
                  "critical_path_min", "capability_gaps", "plugin_version", "standing_seq", "from_recommendation",
                  "recommended_next", "concurrency_limit", "target_shard_min", "reserved_slots", "max_overhead_ratio",
                  "assist_disabled", "notes", "stage", "stage_mode", "stages_run", "open_assumptions"}
-SEV_LETTER = {"critical": "C", "blocker": "C", "high": "H", "major": "H", "medium": "M", "low": "L", "minor": "L"}
+SEV_LETTER = {"critical": "C", "blocker": "C", "high": "H", "major": "H", "medium": "M", "low": "L", "minor": "L",
+              "c": "C", "h": "H", "m": "M", "l": "L"}
 STATES = ("PLANNED", "READY", "RUNNING", "REVIEW", "PARTIAL", "DONE", "FAILED", "BLOCKED")
 
 
@@ -304,6 +305,10 @@ def cmd_register(a):
             if k == "host" and doc[k] not in metrics.ENUMS["host"]:
                 die("host=%s 不在 %s 里" % (doc[k], "/".join(sorted(metrics.ENUMS["host"]))))
             reg[k] = doc[k]
+    missing = [k for k in ("project", "host") if not (isinstance(reg.get(k), str) and reg[k].strip())]
+    if missing:
+        die("批次顶层缺 %s，什么都没写：project 写项目名，host 取 %s（同一 run 后面的批次可省略，沿用首批）"
+            % ("、".join(missing), "/".join(sorted(metrics.ENUMS["host"]))))
     repo = os.path.abspath(a.repo) if a.repo else reg.get("repo")
     reg["repo"] = repo
     ids_now = [t.get("task_id") for t in doc["tasks"] if isinstance(t, dict)]
@@ -574,6 +579,11 @@ def alerts(reg, rows):
         if isinstance(rr, int) and rr >= limit:
             out.append({"kind": "review_rounds", "task_id": tid, "value": rr, "limit": limit,
                         "text": "%s 审核已 %d 轮（上限 %d）：仍有未决阻断就停下走根因复核或问用户，不自动通过（review-protocol.md）" % (tid, rr, limit)})
+        streak = metrics.medium_streak(r)
+        if streak >= metrics.DIVERGE_ROUNDS:
+            out.append({"kind": "review_divergence", "task_id": tid, "value": streak,
+                        "text": "%s 连续 %d 轮审核都有 Medium 及以上问题（%s）：停止单点续修，只能换新会话做根因重构、"
+                                "再做增量复审（review-protocol.md 第 4 节）" % (tid, streak, r["severity_by_round"])})
         ir = r.get("independent_review")
         if isinstance(ir, dict) and ir.get("ran") is True and metrics.rounds_of(r) is None:
             out.append({"kind": "missing_review_rounds", "task_id": tid,
@@ -597,6 +607,11 @@ def alerts(reg, rows):
 
 
 # ---------- finish ----------
+def review_path(a, tid):
+    """Where the review record of a task is kept: .hq/reviews/<tid>.json, next to the runs directory."""
+    return os.path.join(os.path.dirname(os.path.normpath(a.runs)), "reviews", tid + ".json")
+
+
 def review_facts(path):
     rv = read_json(path)
     if rv is None:
@@ -774,19 +789,18 @@ def cmd_finish(a):
         tid = e["task_id"]
         row = build_row(a, reg, tid, e, prev_rows.get(tid), fs, prev_rows, entries)
         problems += metrics.check_task(row)
-        if e.get("review"):
-            rr = row.get("review_rounds") or 0
-            ir_maj = ((row.get("independent_review") or {}).get("major") or 0) > 0
-            sbr_maj = any(d["C"] + d["H"] > 0 for d in (metrics.parse_sbr(row.get("severity_by_round")) or []))
-            has_maj = ir_maj or sbr_maj
-            if (rr >= 2 or has_maj) and row.get("review_outcome") in ("pass", "pass_with_fixes"):
-                why = "检出 Critical/High（major）缺陷" if has_maj else "经过 %d 轮审核退修" % rr
-                problems.append("[task %s] 审核记录 %s 显示%s，禁止记 review_outcome=%s："
-                                "按口径须记 rework（或 failed），退修重交付须用 register --retry 使 attempts >= 2"
-                                % (tid, e["review"], why, json.dumps(row["review_outcome"])))
-            elif (rr >= 2 or has_maj) and row.get("review_outcome") == "rework" and int(row.get("attempts") or 1) <= 1:
-                warnings.append("%s 审核记录显示多轮退修或检出 major 但 attempts=1：退回修复重交付请记 register --retry %s 使 attempts 累加"
-                                % (tid, tid))
+        # the same rule for facts read from a review record and for hand-filled ones; check_task already reports
+        # the contradictions the record itself shows
+        why = metrics.pass_conflict(row, any_rounds=True)
+        if why and not metrics.pass_conflict(row):
+            problems.append("[task %s] %s" % (tid, metrics.pass_conflict_text(row, why)))
+        elif row.get("review_outcome") == "rework" and int(row.get("attempts") or 1) <= 1 \
+                and metrics.pass_conflict(dict(row, review_outcome="pass"), any_rounds=True):
+            warnings.append("%s 审核记录显示多轮退修或检出 major 但 attempts=1：退回修复重交付请记 register --retry %s 使 attempts 累加"
+                            % (tid, tid))
+        if not e.get("review") and os.path.isfile(review_path(a, tid)):
+            warnings.append("%s 有审核记录 %s 但 finish 没传 review：传该文件，审核轮数和严重度由脚本读，不要手抄"
+                            % (tid, review_path(a, tid)))
         ir = row.get("independent_review")
         if isinstance(ir, dict) and ir.get("ran") is True and not e.get("review") and metrics.rounds_of(row) is None:
             warnings.append("%s 做了独立审核（independent_review.ran=true）但未传 review 文件且缺 review_rounds："
@@ -850,13 +864,13 @@ def cmd_close(a):
         fh.write(json.dumps(run, ensure_ascii=False) + "\n")
     files = metrics.collect_files([jsonl_path(a)])
     res = metrics.check_run(files, a.run, task_ids=list(reg["order"]), project=reg.get("project"))
-    close_warnings = list(res["warnings"])
-    if "capability_gaps" not in run:
-        close_warnings.append("run 行未写 capability_gaps：无能力缺口请显式写 \"capability_gaps\": []，以免 6f 覆盖率偏低（不要省略）")
-    out = {"ok": res["ok"], "run_id": a.run, "problems": res["problems"], "warnings": close_warnings,
+    problems = list(res["problems"])
+    if not isinstance(run.get("capability_gaps"), list):
+        problems.append("[run] 没写 capability_gaps（列表）：没有能力缺口也要显式写 \"capability_gaps\": []，补上后重跑 close")
+    out = {"ok": not problems, "run_id": a.run, "problems": problems, "warnings": res["warnings"],
            "records": res.get("records")}
     print(json.dumps(out, ensure_ascii=False, indent=2))
-    return 0 if res["ok"] else 1
+    return 0 if out["ok"] else 1
 
 
 # ---------- ready / status / show / ledger ----------

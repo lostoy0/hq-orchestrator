@@ -25,6 +25,7 @@
 - 次轮只看上轮采纳的意见是否改好、驳回理由是否成立、修复的改动本身，以及受这次修复影响的回归；不重新全量审。
 - **派第 2 轮及以后的修复之前**（即第 2 轮起，审完仍有要修的），先写 `.hq/reviews/<id>.json`（含本轮意见，格式见第 9 节）并 `record.py finish` 这个任务（`review` 传该文件，`review_outcome` 记 `rework`），按返回的 `alerts` 决定：有 `review_rounds`（到上限）就按下面“到上限”一条停下，不派修复；没有才 `register --retry` 后派。用户批准超过上限继续的，写进台账“决策”区和任务的 `notes`。修完再审后，对同一任务再 `finish` 一次写完整修订。
 - 轮数上限：**默认 2 轮，高风险 3 轮**（high 级、或数据、安全、资金、迁移类任务）。阶段技能的 `--rounds` 在这个范围内取值。
+- **硬边界**：触及轮数上限，或 `alerts` 出现 `review_divergence`（连续 3 轮有 Medium 及以上）时，禁止单点续修（针对意见逐条打补丁再审）。即使 PLAYBOOK 授权自主加轮，加的轮也只能用于根因重构加增量复审：换新会话先定根因再改；复审只看重构的部分和受影响的回归，没改动的测试套件沿用已有结果，不重跑。
 - 到上限仍有未决的阻断（blocker、Critical、High，或下面第 5 条照拦的问题）：**停下**，按 `calibration.md` 规则 5 走根因复核，或攒进“待问用户”问用户；**不自动通过**，也不再开新一轮碰运气。升高思考深度（规则 5 的 `escalation:high`）不重置轮数，到上限后同样要用户批准才能继续修。
 
 ## 5. 后发问题：照拦的和记待办的
@@ -68,7 +69,7 @@
 }
 ```
 
-- `severity` 取 `Critical`/`High`/`Medium`/`Low`（阶段评审的 `blocker`/`major`/`minor` 分别按 Critical、High、Low 计）。映射到 `metrics-schema.md` 的二级严重度（`found_issues[].severity`、`issues.severity_max`、`independent_review.major`）时统一为：`Critical`/`High` → `major`，`Medium`/`Low` → `minor`（与 `record.py review_facts()` 一致；阻断级 `Medium` 退修通过 `review_outcome: "rework"` 与 `severity_by_round` 的 `M` 体现，不新增 `medium` 枚举）。
+- `severity` 取 `Critical`/`High`/`Medium`/`Low`（阶段评审的 `blocker`/`major`/`minor` 分别按 Critical、High、Low 计；也接受单字母 `C`/`H`/`M`/`L`，大小写均可）。映射到 `metrics-schema.md` 的二级严重度（`found_issues[].severity`、`issues.severity_max`、`independent_review.major`）时统一为：`Critical`/`High` → `major`，`Medium`/`Low` → `minor`（与 `record.py review_facts()` 一致；阻断级 `Medium` 退修通过 `review_outcome: "rework"` 与 `severity_by_round` 的 `M` 体现，不新增 `medium` 枚举）。
 - `independent`：是否做了独立审核（`context: "same"` 的同上下文复核写 `false`）；`trigger` 取 `high`/`tier`/`lines`/`assist_lines`/`other`。
 - `triage` 取 `accept`/`reject`/`defer`；`reject` 带 `reason`，`defer` 带 `to`（待办去处）。迟到发现加 `"late": true`。
-- 每轮一项，没有问题的轮写空数组。传入 `record.py finish` 的审核记录若轮数 `≥ 2` 或检出 `Critical`/`High`（`major`），脚本拒绝写入 `review_outcome: "pass"` 或 `"pass_with_fixes"`（须记 `"rework"` 或 `"failed"`，退修重交付须用 `register --retry` 使 `attempts ≥ 2`）。
+- 每轮一项，没有问题的轮写空数组。不论审核事实来自这个文件还是手填，轮数 `≥ 2` 或检出 `Critical`/`High`（`major`），`record.py finish` 都拒绝写入 `review_outcome: "pass"` 或 `"pass_with_fixes"`（须记 `"rework"` 或 `"failed"`，退修重交付须用 `register --retry` 使 `attempts ≥ 2`）。

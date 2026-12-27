@@ -12,11 +12,15 @@
 import glob
 import os
 import re
+import sys
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKILLS = os.path.join(ROOT, "skills")
 HQ = os.path.join(SKILLS, "hq")
+sys.path.insert(0, os.path.join(HQ, "scripts"))
+import metrics  # noqa: E402
+
 SKILL_MD = os.path.join(HQ, "SKILL.md")
 MODES = ["assist", "standing", "backlog", "federated", "report-stop"]
 # SKILL.md size when wave 1 started (bytes). Growth past this prints a reminder; it is not a limit.
@@ -288,6 +292,50 @@ class ContradictionsTest(unittest.TestCase):
     def test_a_channel_duration_agrees(self):
         md = read(SKILL_MD)
         self.assertNotIn("小任务（约 10 分钟内）", md)
+
+
+def regression_gaps(text):
+    """What keeps each 待验证 entry with 验证方式 回归 of a CHANGELOG from being closed on merge."""
+    out = []
+    for e in metrics.parse_changelog(text):
+        if e["status"] != "待验证" or metrics.method_of(e["method"]) != "回归":
+            continue
+        if not metrics.TEST_REF_RE.search(e["method"]):
+            out.append("%s：验证方式没写回归测试（tests/…）" % e["title"])
+        if "通过" not in e["method"]:
+            out.append("%s：验证方式没写实跑通过的结果" % e["title"])
+        if metrics.WAIT_RE.search(e["crit_text"]):
+            out.append("%s：验收指标里有要等数据或观察的条件，不能写回归" % e["title"])
+    return out
+
+
+class RegressionEntriesCloseOnMergeTest(unittest.TestCase):
+    def gaps(self, method, crit="甲不重叠。", status="待验证"):
+        return regression_gaps("## 未发布\n\n### 甲\n- **验收指标**：%s\n- **验证方式**：%s\n- **状态**：%s\n" % (crit, method, status))
+
+    def test_changelog_entries_can_be_closed(self):
+        self.assertEqual(regression_gaps(read(os.path.join(ROOT, "CHANGELOG.md"))), [])
+
+    def test_each_gap_is_reported(self):
+        ok = "回归：`tests/test_x.py`（2026-12-27 实跑通过）"
+        self.assertEqual(self.gaps(ok), [])
+        self.assertEqual(len(self.gaps("回归：`tests/test_x.py`")), 1)
+        self.assertEqual(len(self.gaps("回归：已实跑通过")), 1)
+        self.assertEqual(len(self.gaps(ok, crit="之后的复盘里不再出现甲。")), 1)
+
+    def test_other_methods_and_closed_entries_are_left_alone(self):
+        self.assertEqual(self.gaps("指标"), [])
+        self.assertEqual(self.gaps("回归：`tests/test_x.py`", status="已验证"), [])
+
+
+class UpdateSyncCheckTest(unittest.TestCase):
+    def test_account_copy_is_checked_after_the_sync(self):
+        step = section(read(os.path.join(HQ, "references", "update.md")), r"4b\.")
+        before, _, after = step.partition("**逐个同步**")
+        self.assertIn("test -s <暂存>/hq/VERSION && test -s <暂存>/hq/CHANGELOG.md", before)
+        check = "test -s ~/.gemini/skills/hq/VERSION && test -s ~/.gemini/skills/hq/CHANGELOG.md"
+        self.assertIn(check, after)
+        self.assertLess(after.index(check), after.index("rm -rf <暂存>"))  # staging is still there for a second try
 
 
 class SizeReminderTest(unittest.TestCase):

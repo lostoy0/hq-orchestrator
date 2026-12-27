@@ -212,7 +212,8 @@ class FinishTest(RecordBase):
 
     def close(self, rc=0, **kw):
         doc = {"goal": "demo", "integration_pass": True, "decisions": 1, "autonomy_stops": 0, "throttle_events": 0,
-               "max_concurrency": 1, "critical_path_min": 20, "plugin_version": "0.24.6"}
+               "max_concurrency": 1, "critical_path_min": 20, "plugin_version": "0.24.6",
+               "capability_gaps": []}
         doc.update(kw)
         return self.rec("close", "--file", "-", stdin=json.dumps(doc), rc=rc)
 
@@ -244,7 +245,8 @@ class WarningsTest(RecordBase):
 class CloseTest(RecordBase):
     def close(self, rc=0, **kw):
         doc = {"goal": "demo", "integration_pass": True, "decisions": 1, "autonomy_stops": 0, "throttle_events": 0,
-               "max_concurrency": 2, "critical_path_min": 20, "plugin_version": "0.24.6"}
+               "max_concurrency": 2, "critical_path_min": 20, "plugin_version": "0.24.6",
+               "capability_gaps": []}
         doc.update(kw)
         return self.rec("close", "--file", "-", stdin=json.dumps(doc), rc=rc)
 

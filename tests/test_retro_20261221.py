@@ -474,7 +474,7 @@ class Item4ModelAssumedAndReviewCoverageTest(RecordTestBase):
         self.assertTrue(any("review_rounds" in w for w in d.get("warnings", [])), d)
         # Backfilling review_rounds clears the alert
         d2 = self.finish([judgement("t1", independent_review={"ran": True, "trigger": "tier", "findings": 1, "major": 0},
-                                    review_rounds=2)])
+                                    review_rounds=2, review_outcome="rework")])
         self.assertTrue(d2["ok"], d2)
         self.assertFalse(any(a["kind"] == "missing_review_rounds" for a in d2["alerts"]))
         self.assertEqual(self.rows()[-1]["review_rounds"], 2)
@@ -633,19 +633,19 @@ class Item5XArgusDeltaTest(RecordTestBase):
         self.assertTrue(d_ok["ok"], d_ok)
         self.assertFalse(any("attempts=1" in w for w in d_ok.get("warnings", [])), d_ok)
 
-    def test_close_warns_when_capability_gaps_omitted(self):
+    def test_close_fails_when_capability_gaps_omitted(self):
         self.register([reg_task("t1")])
         self.finish([judgement("t1")])
         doc = {"goal": "demo", "integration_pass": True, "decisions": 1, "autonomy_stops": 0, "throttle_events": 0,
                "max_concurrency": 1, "critical_path_min": 20, "plugin_version": "0.25.4"}
-        d1 = self.rec("close", "--file", "-", stdin=json.dumps(doc))
-        self.assertTrue(d1["ok"], d1)
-        self.assertTrue(any("capability_gaps" in w for w in d1["warnings"]), d1["warnings"])
-        # Explicit capability_gaps: [] clears the warning
+        d1 = self.rec("close", "--file", "-", stdin=json.dumps(doc), rc=1)  # a warning until 2026-12-27
+        self.assertFalse(d1["ok"], d1)
+        self.assertTrue(any("capability_gaps" in p for p in d1["problems"]), d1["problems"])
+        # Explicit capability_gaps: [] clears the problem
         doc["capability_gaps"] = []
         d2 = self.rec("close", "--file", "-", stdin=json.dumps(doc))
         self.assertTrue(d2["ok"], d2)
-        self.assertFalse(any("capability_gaps" in w for w in d2["warnings"]), d2["warnings"])
+        self.assertEqual(d2["problems"], [])
 
     def test_by_assist_separates_f_channel_and_group_tracks_assumed_model(self):
         rows = [
