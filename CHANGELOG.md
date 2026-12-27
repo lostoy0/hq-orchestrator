@@ -25,7 +25,7 @@
 
 ---
 
-## 未发布
+## v0.30.1（2026-12-27）
 
 ### 手填审核字段也受退修强拦截，`--check-run` 和 `--lint` 查出跨字段矛盾
 - **改动**（`skills/hq/scripts/record.py` 的 `SEV_LETTER`、`finish`；`skills/hq/scripts/metrics.py` 的 `check_task`、`lint_runs`；`skills/hq/references/review-protocol.md` 第 9 节）：

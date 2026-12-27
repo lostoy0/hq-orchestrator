@@ -414,6 +414,49 @@ def medium_streak(t):
     return best
 
 
+def pass_conflict(t, any_rounds=False):
+    """Why review_outcome=pass / pass_with_fixes contradicts the review facts of the task, or None. A Critical/High
+    (independent_review.major or severity_by_round), or two and more cold rounds with a Medium-or-above finding.
+    any_rounds: two and more rounds are enough by themselves (record.py finish, which writes new records; an old
+    record is only reported when it shows what the extra round was for)."""
+    if t.get("review_outcome") not in ("pass", "pass_with_fixes"):
+        return None
+    sbr = parse_sbr(t.get("severity_by_round")) or []
+    ir = t.get("independent_review") if isinstance(t.get("independent_review"), dict) else {}
+    if (num(ir.get("major")) or 0) > 0 or any(d["C"] + d["H"] > 0 for d in sbr):
+        return "检出 Critical/High（major）缺陷"
+    n = rounds_of(t) or 0
+    if n >= 2 and (any_rounds or any(d["M"] > 0 for d in sbr)):
+        return "经过 %d 轮审核退修" % n
+    return None
+
+
+def pass_conflict_text(t, why):
+    return ("审核记录显示%s，禁止记 review_outcome=%s：按口径须记 rework（或 failed），退修重交付须用 register --retry "
+            "使 attempts >= 2" % (why, json.dumps(t.get("review_outcome"))))
+
+
+def review_conflicts(t):
+    """[(field, text)]: contradictions between severity_by_round and the hand-written review fields of one task."""
+    out = []
+    sbr = parse_sbr(t.get("severity_by_round")) or []
+    ch, total = sum(d["C"] + d["H"] for d in sbr), sum(sum(d.values()) for d in sbr)
+    sm = t["issues"].get("severity_max") if isinstance(t.get("issues"), dict) else None
+    if ch and sm != "major":
+        out.append(("issues.severity_max", "severity_by_round 有 %d 个 Critical/High，issues.severity_max 却是 %s（应为 major）"
+                    % (ch, json.dumps(sm, ensure_ascii=False))))
+    ir = t.get("independent_review")
+    if isinstance(ir, dict) and ir.get("ran") is True:
+        for k, need, what in (("major", ch, "Critical/High 数"), ("findings", total, "问题总数")):
+            if (num(ir.get(k)) or 0) < need:
+                out.append(("independent_review." + k, "independent_review.%s=%s 小于 severity_by_round 的%s %d"
+                            % (k, json.dumps(ir.get(k), ensure_ascii=False), what, need)))
+    why = pass_conflict(t)
+    if why:
+        out.append(("review_outcome", pass_conflict_text(t, why)))
+    return out
+
+
 def verified_unreviewed(t):
     """No review outcome, but verified: verify_pass true and attempts <= 1 (a numeric attempts is required)."""
     a = num(t.get("attempts"))
@@ -647,7 +690,8 @@ VALID = {
     "tokens": lambda t: num(t.get("tokens")) is not None,
     "cost_usd": lambda t: num(t.get("cost_usd")) is not None,
     "tier": lambda t: t.get("tier") in TIER_ORDER,
-    "model": lambda t: isinstance(t.get("model"), str) and bool(t["model"].strip()),
+    # "inherit" says which rule picked the model, not which model ran: nothing can be compared by it
+    "model": lambda t: isinstance(t.get("model"), str) and t["model"].strip() not in ("", "inherit", "unknown"),
     "effort": lambda t: isinstance(t.get("effort"), str) and bool(t["effort"].strip()),
     "kind": lambda t: isinstance(t.get("kind"), str) and bool(t["kind"].strip()),
     "verify_level": lambda t: t.get("verify_level") in VERIFY_LEVELS,
@@ -661,6 +705,8 @@ VALID = {
     "review_wait_min": lambda t: num(t.get("review_wait_min")) is not None and t["review_wait_min"] >= 0,
     "review_rounds": lambda t: rounds_of(t) is not None,
     "tokens_incl_cache_read": lambda t: tokens_incl_cache_read(t)[0] is not None,
+    "drift": lambda t: isinstance(t.get("drift"), bool) or isinstance(t.get("scope_violation"), bool),
+    "user_corrections": lambda t: num(t.get("user_corrections")) is not None,
 }
 
 
@@ -691,7 +737,7 @@ def usage_incl_cache_read(tasks):
 # v0.11.2: key fields. Below SPARSE_BELOW coverage, signals that depend on one of them are not output
 # (kept under suppressed_signals) and the quality table shows "数据不足" instead of a rate.
 KEY_FIELDS = ("tier", "model", "effort", "kind", "verify_level", "verify_evidence", "issues", "review_outcome")
-QUALITY_FIELDS = ("verify_evidence", "issues", "review_outcome")
+QUALITY_FIELDS = ("verify_evidence", "issues", "review_outcome", "drift")
 
 
 def cov_frac(ts, fields):
@@ -1261,6 +1307,14 @@ def filter_versions(runs, since=None, before=None):
     return out
 
 
+def first_round_major(ts):
+    """(k, n): tasks whose first cold review round found a Critical/High, over the non-review tasks that recorded
+    severity_by_round. It measures what was delivered before any fix, so more rounds cannot improve it."""
+    first = [(parse_sbr(t.get("severity_by_round")) or [None])[0] for t in ts if not is_review(t)]
+    first = [d for d in first if d is not None]
+    return sum(1 for d in first if d["C"] + d["H"] > 0), len(first)
+
+
 def by_version(runs, extra=None, skip=frozenset()):
     """Rows per version in effect, normalized ('v0.11.0' and '0.11.0' are one row); skip: tasks of runs
     with contradictory time data, left out of ratio_median as in by_tier."""
@@ -1278,6 +1332,7 @@ def by_version(runs, extra=None, skip=frozenset()):
         rows.append({"key": v, "runs": len(rs), "n": len(ts), "insufficient": len(ts) < MIN_N,
                      **fp_stats(ts),
                      "rework_rate": q["rework_rate"], "rework_n": q["rework_n"], "review_coverage": q["review_coverage"],
+                     "first_round_major_rate": rate(*first_round_major(ts)), "first_round_n": first_round_major(ts)[1],
                      "drift_rate": q["drift_rate"], "verify_rate": q["verify_rate"],
                      "verify_partial": q["verify_partial"],
                      "escaped_per_task": rate(sum(integ(t, extra) + issue(t, "user") for t in ts), len(ts)),
@@ -1483,6 +1538,7 @@ N_FIELD = {"missing_task_records": "checked_task_records", "extra_task_records":
            # first-pass rates are over reviewed tasks with a usable attempts count; rework over reviewed tasks
            "nonreview_first_pass_rate": "nonreview_first_pass_n",
            "first_pass_rate": "first_pass_n", "first_round_clean_rate": "first_pass_n", "rework_rate": "rework_n",
+           "first_round_major_rate": "first_round_n",
            "avg_tokens_incl_cache_read": "tokens_incl_cache_read_n",
            "rate": "tasks", "review_rounds_coverage": "review_rounds_base_n",
            "unit_est_error_median": "unit_est_n", "unit_est_bias_median": "unit_est_n",
@@ -1494,7 +1550,7 @@ N_KEYS = ("n", "tasks", "shards", "offered")
 EXPR_DEPS = {"verify_rate": "verify_evidence", "rework_rate": "review_outcome", "major_issues": "issues",
              "avg_issues_review": "issues", "avg_issues_integration": "issues", "avg_issues_user": "issues",
              "escaped_integration": "issues", "escaped_user": "issues", "escaped_per_task": "issues",
-             "escaped_major": "issues"}
+             "escaped_major": "issues", "drift_rate": "drift"}
 BLOCK_LIST_MAX = 5  # runs spelled out in a criterion's note
 
 
@@ -1794,8 +1850,10 @@ def manual_conditions(parts):
 
 
 def rework_k(runs, rounds=True):
-    """(reworked, reviewed, all tasks) over the runs: the guard's rate is over reviewed tasks (rework_base)."""
-    ts = [t for r in runs.values() for t in r["tasks"]]
+    """(reworked, reviewed, all tasks) over the runs' non-review tasks: the guard's rate is over reviewed tasks
+    (rework_base). Review tasks are left out as in nonreview_stats: they are hardly ever reworked, so a change in
+    their share alone moved the rate."""
+    ts = [t for r in runs.values() for t in r["tasks"] if not is_review(t)]
     base = [t for t in ts if rework_base(t, rounds)]
     return sum(1 for t in base if is_rework(t, rounds)), len(base), len(ts)
 
@@ -1812,28 +1870,69 @@ def fisher_greater(k1, n1, k2, n2):
 
 
 def has_rounds(runs):
-    return any(rounds_of(t) is not None for r in runs.values() for t in r["tasks"])
+    """Whether at least half of the non-review tasks recorded review_rounds. "Any of them did" let a side with one
+    recorded task stand against a side with all of them, so better recording read as more rework."""
+    ts = [t for r in runs.values() for t in r["tasks"] if not is_review(t)]
+    return bool(ts) and sum(1 for t in ts if rounds_of(t) is not None) >= SPARSE_BELOW * len(ts)
+
+
+def task_host(r, t):
+    """The task's host, else its run line's; None when neither names one."""
+    h = t.get("host") or (r["run"] or {}).get("host")
+    return h if isinstance(h, str) and h.strip() else None
+
+
+def hosts_of(runs):
+    """Hosts of the runs' non-review tasks (the run line's host when the task has none)."""
+    return {task_host(r, t) for r in runs.values() for t in r["tasks"] if not is_review(t)} - {None}
+
+
+def on_hosts(runs, hosts):
+    """The runs with only the tasks that ran on one of `hosts`."""
+    return {k: dict(r, tasks=[t for t in r["tasks"] if task_host(r, t) in hosts]) for k, r in runs.items()}
 
 
 def quality_guard(runs, since, before):
-    """Rework rate of runs in [since, before) vs runs < since, over reviewed tasks on both sides (rework_base: an
+    """Rework rate of runs in [since, before) vs runs < since, over reviewed non-review tasks on both sides (rework_base: an
     unreviewed task says nothing about rework, and counting it as "no rework" made more reviewing look like worse
     quality, A-03). None unless both sides have >= 5 reviewed tasks and the rate rose by MORE than 5 percentage
     points (exactly +5pp does not fire; compared in integers). Otherwise {"text", "strong", "p", ...}: strong when
-    the one-sided Fisher exact p < GUARD_ALPHA (the rise is unlikely to be chance: the entry is 未达到); a weaker
-    rise (1 rework in 5 against 0 in 5, AG-08) only keeps the entry from 达到.
-    review_rounds >= 2 counts as rework only when both sides recorded review_rounds: a side without the field
-    would otherwise look better only because its multi-round fixes were not recorded."""
+    the one-sided Fisher exact p < GUARD_ALPHA (the rise is unlikely to be chance); a weaker rise (1 rework in 5
+    against 0 in 5, AG-08) only keeps the entry from 达到.
+    Hosts rework at different rates, so when both sides name their hosts only tasks of the hosts they share are
+    compared. With fewer than 5 of those on a side all tasks are compared, never strong: a person has to look.
+    review_rounds >= 2 counts as rework only when both sides recorded review_rounds for half of their tasks: a side
+    without the field would otherwise look better only because its multi-round fixes were not recorded."""
     pre, post = filter_versions(runs, None, since), filter_versions(runs, since, before)
+    ha, hb = hosts_of(pre), hosts_of(post)
+    note, cross = "", False
+    if ha and hb and ha != hb:
+        names = lambda hs: "、".join(sorted(hs))
+        a, b = on_hosts(pre, ha & hb), on_hosts(post, ha & hb)
+        if min(rework_k(a)[1], rework_k(b)[1]) >= 5:
+            pre, post, note = a, b, "；只比共同宿主 %s" % names(ha & hb)
+        else:
+            cross, note = True, "；宿主 %s → %s，跨宿主基线不可直接对比，请人工核对" % (names(ha), names(hb))
     both = has_rounds(pre) and has_rounds(post)
     pk, pn, pall = rework_k(pre, both)
     qk, qn, qall = rework_k(post, both)
     if pn >= 5 and qn >= 5 and (qk * pn - pk * qn) * 100 > 5 * pn * qn:
         p = fisher_greater(pk, pn, qk, qn)
-        return {"text": "返工率 %.0f%% → %.0f%%（已审 %d/%d → %d/%d，单侧 Fisher p=%.2f）"
-                        % (pk / pn * 100, qk / qn * 100, pn, pall, qn, qall, p),
-                "strong": p < GUARD_ALPHA, "p": p, "before": [pk, pn, pall], "after": [qk, qn, qall]}
+        return {"text": "返工率 %.0f%% → %.0f%%（已审 %d/%d → %d/%d，单侧 Fisher p=%.2f%s）"
+                        % (pk / pn * 100, qk / qn * 100, pn, pall, qn, qall, p, note),
+                "strong": p < GUARD_ALPHA and not cross, "p": p, "before": [pk, pn, pall], "after": [qk, qn, qall]}
     return None
+
+
+def window_changes(entries, since, before):
+    """How many changes of the CHANGELOG are in effect only from this window on: released in [since, before), not
+    withdrawn. An unreleased entry counts by the since= of its criteria."""
+    lo, hi, n = vtuple(since), vtuple(before) if before else None, 0
+    for e in entries:
+        m = next((x for x in (re.search(r"since=(\S+)", x) for x in e["exprs"]) if x), None)
+        v = vtuple(e["version"] or (m.group(1) if m else None))
+        n += e["status"] != "已撤回" and v is not None and v >= lo and (hi is None or v < hi)
+    return n
 
 
 def method_of(text):
@@ -1941,20 +2040,29 @@ def check_changelog(path, runs, corrupt, stats=None):
             if m and (since, before) not in bounds:
                 bounds.append((since, before))
         # quality guard: rework rate after the change must not rise against the runs before it,
-        # checked for every distinct since/before pair of the entry's criteria
-        guards, watch = [], []
+        # checked for every distinct since/before pair of the entry's criteria. The rate belongs to the window, not
+        # to one entry: with several changes in the window a rise fails none of them by itself, a person decides
+        # which one (if any) caused it.
+        guards, watch, shared = [], [], []
         for sb in bounds:
             g = quality_guard(runs, *sb)
             if g:
                 txt = g["text"] if len(bounds) == 1 else "%s（since %s）" % (g["text"], sb[0])
-                (guards if g["strong"] else watch).append(txt)
+                k = window_changes(entries, *sb) if g["strong"] else 0
+                if k > 1:
+                    shared.append("%s；同一段有 %d 条改动，归不到某一条，人工判断是否与这条有关" % (txt, k))
+                    if stats is not None:
+                        stats.setdefault("shared_rises", {})[sb] = (g["text"], k)
+                else:
+                    (guards if g["strong"] else watch).append(txt)
         guard, watch = "；".join(guards) or None, "；".join(watch) or None
         vs = [r["verdict"] for r in rows]
         # a rise that may be chance (watch) does not fail the entry, but the entry is not 达到 with it either
         machine = None if not rows else (
             "未达到" if guard or "未达到" in vs else "无法解析" if "无法解析" in vs
             else "达到" if all(v == "达到" for v in vs) and not watch else "样本不足")
-        manual = e.get("manual") or []
+        manual = (e.get("manual") or []) + shared
+        watch = "；".join(([watch] if watch else []) + shared) or None
         verdict, why, due = by_method(e, machine, manual, released)
         current = "待验证（%s）" % PARKED if e.get("parked") else "待验证"
         proposed = PROPOSED.get(verdict, current)
@@ -1972,8 +2080,11 @@ def check_changelog(path, runs, corrupt, stats=None):
     return out
 
 
-def render_check(res, unmarked=0):
+def render_check(res, unmarked=0, rises=None):
     L = ["# CHANGELOG 验收判定", ""]
+    for (since, before), (txt, k) in sorted((rises or {}).items(), key=lambda x: vtuple(x[0][0])):
+        L += ["**整体返工率上升**（%s 起%s）：%s。这一段有 %d 条改动，单看返工率分不出是哪一条造成的，所以不逐条判“未达到”；"
+              "先查清原因，确定与某条有关再撤回那一条。" % (since, "、%s 之前" % before if before else "", txt, k), ""]
     tail = (["", "另有 %d 条待验证条目没写验证方式、也没有验收判定表达式：按旧办法用验收指标人工判定"
                  "（不由脚本重新分类）。" % unmarked] if unmarked else [])
     if not res:
@@ -1986,7 +2097,7 @@ def render_check(res, unmarked=0):
                        c.get("n") if c.get("n") is not None else "-", c.get("since") or "-",
                        "；" + c["note"] if c.get("note") else "") for c in r["criteria"])
              + ("；质量变差：" + r["quality_guard"] if r["quality_guard"] else "")
-             + ("；返工率上升（样本不足以判定变差，不判“达到”）：" + r["quality_watch"] if r.get("quality_watch") else "")
+             + ("；返工率上升（证据不足以判定变差，不判“达到”）：" + r["quality_watch"] if r.get("quality_watch") else "")
              + ("；" + r["note"] if r.get("note") else "")).lstrip("；") or "-",
         r.get("method") or "未标", r.get("proposed_status", "-") + ("" if r.get("status_changed") else "（不变）")]
         for r in res])
@@ -2501,7 +2612,7 @@ def render_md(rep):
         note = ["样本不足" if q["insufficient"] else "",
                 "数据不足：" + "、".join("%s %.0f%%" % (k, kc[k] * 100) for k in low) if low else "",
                 "未审核 %d 条" % q["unreviewed_n"] if q.get("unreviewed_n") else ""]
-        return ([name, q["n"], f(q["drift_rate"], "p"), g("verify_evidence", f(q["verify_rate"], "p"))]
+        return ([name, q["n"], g("drift", f(q["drift_rate"], "p")), g("verify_evidence", f(q["verify_rate"], "p"))]
                 + ([q["verify_partial"]] if show_partial else [])
                 + [g("issues", f(q["avg_issues_review"])), (f(q["avg_issues_integration"]) if q["attributed_issues"] else g("issues", f(q["avg_issues_integration"])))]
                 + ([q["attributed_issues"], "%d（major %d）" % (q["unattributed_found_issues"], q["unattributed_major"])
@@ -2562,12 +2673,16 @@ def render_md(rep):
             [[p["n"], f(p["same_rate"], "p"), f(p["under_rate"], "p"), f(p["over_rate"], "p"),
               f(p["first_pass_rate"], "p"), note(p)]])
     if any(g["key"] != "unknown" for g in rep["by_version"]):
-        vh = ["版本", "run 数", "task 数", "一次通过率", "首轮无返工率", "返工率", "审核覆盖率", "漂移率", "验证到位率", "漏网问题/任务",
+        fr = any(g["first_round_n"] for g in rep["by_version"])
+        dr = lambda g: "数据不足" if (g["key_coverage"].get("drift") or 0) < SPARSE_BELOW else f(g["drift_rate"], "p")
+        vh = ["版本", "run 数", "task 数", "一次通过率", "首轮无返工率", "返工率"] + (["首轮 C/H 率"] if fr else []) + ["审核覆盖率", "漂移率", "验证到位率", "漏网问题/任务",
               "actual/est 中位数", "平均 cost_usd", "备注"]
         L += ["", "## 3f. 按插件版本（运行时生效的版本：plugin_version_at_start，解析不出时用 plugin_version；"
               "--since-version / --before-version 可只看一段）", ""] + table(vh, [
             [g["key"], g["runs"], g["n"], f(g["first_pass_rate"], "p"), f(g["first_round_clean_rate"], "p"),
-             f(g["rework_rate"], "p"), f(g["review_coverage"], "p"), f(g["drift_rate"], "p"),
+             f(g["rework_rate"], "p")]
+            + (["%s（%d 条）" % (f(g["first_round_major_rate"], "p"), g["first_round_n"])] if fr else [])
+            + [f(g["review_coverage"], "p"), dr(g),
              f(g["verify_rate"], "p"), f(g["escaped_per_task"]), f(g["ratio_median"]), f(g["avg_cost_usd"]),
              note(g)] for g in rep["by_version"]])
     if any(g["key"] != "unknown" for g in rep["by_verify_level"]):
@@ -2639,6 +2754,9 @@ def render_md(rep):
     a = rep["autonomy"]
     L += ["", "## 6. 自主性", ""] + table(["autonomy_stops", "decisions", "user_corrections"],
                                           [[f(a["autonomy_stops"], "d"), f(a["decisions"], "d"), f(a["user_corrections"], "d")]])
+    uc = ((rep.get("coverage") or {}).get("fields") or {}).get("user_corrections")
+    if uc and uc["n"] < uc["tasks"]:
+        L += ["", "用户纠正次数只有 %d/%d 条任务填了：没填的不等于 0 次，这个合计只会偏少。" % (uc["n"], uc["tasks"])]
     d = rep["adjust"]
     L += ["", "## 6b. 调档与检查点", ""] + table(
         ["升档任务数", "其中有检查点的比例", "降档任务数", "方向不明", "checkpoints", "handoffs", "derived_tasks", "user_manual_adjust"],
@@ -2939,13 +3057,14 @@ LIST_KEYS = {  # list fields whose items are objects with a closed set of keys
 RUN_VERSION_KEYS = ("plugin_version_at_start", "plugin_version")
 
 
-def installed_version():
+def installed_version(root=None):
     """(version, source file) of the installed plugin: .hq-install.json next to SKILL.md (install.sh copies),
     else .claude-plugin/plugin.json two levels up (plugin installs and the repository itself),
     else non-dotfile fallbacks for sync channels that strip dotfiles (e.g. Antigravity update_skill):
-    SKILL_DIR/VERSION, then SKILL_DIR/SKILL.md YAML frontmatter `version:`."""
-    for path in (os.path.join(SKILL_DIR, ".hq-install.json"),
-                 os.path.join(SKILL_DIR, "..", "..", ".claude-plugin", "plugin.json")):
+    <root>/VERSION, then <root>/SKILL.md YAML frontmatter `version:`. root: a skill directory, SKILL_DIR by default."""
+    root = root or SKILL_DIR
+    for path in (os.path.join(root, ".hq-install.json"),
+                 os.path.join(root, "..", "..", ".claude-plugin", "plugin.json")):
         try:
             with open(path, encoding="utf-8") as fh:
                 v = json.load(fh).get("version")
@@ -2953,7 +3072,7 @@ def installed_version():
             continue
         if vnorm(v):
             return vnorm(v), os.path.normpath(path)
-    ver_file = os.path.join(SKILL_DIR, "VERSION")
+    ver_file = os.path.join(root, "VERSION")
     try:
         with open(ver_file, encoding="utf-8") as fh:
             for line in fh:
@@ -2964,7 +3083,7 @@ def installed_version():
                     break
     except OSError:
         pass
-    skill_md = os.path.join(SKILL_DIR, "SKILL.md")
+    skill_md = os.path.join(root, "SKILL.md")
     try:
         with open(skill_md, encoding="utf-8") as fh:
             lines = fh.read().splitlines()
@@ -2978,6 +3097,26 @@ def installed_version():
             if m and vnorm(m.group(1)):
                 return vnorm(m.group(1)), os.path.normpath(skill_md)
     return None, None
+
+
+SKILL_HOMES = (".claude/skills", ".agents/skills", ".codex/skills", ".dsh/skills", ".opencode/skills", ".cursor/skills",
+               ".config/opencode/skills", ".gemini/skills", ".gemini/config/skills")
+
+
+def other_copies(ver):
+    """[(directory, version)] of the hq copies in the current project and the home directory whose version is not
+    `ver`. A session may load any of them, so the version a run records depends on whose script it happened to call."""
+    out, seen = [], {os.path.realpath(SKILL_DIR)}
+    for base in (os.getcwd(), os.path.expanduser("~")):
+        for h in SKILL_HOMES:
+            d = os.path.join(base, *h.split("/"), "hq")
+            if os.path.realpath(d) in seen or not os.path.isfile(os.path.join(d, "SKILL.md")):
+                continue
+            seen.add(os.path.realpath(d))
+            v = installed_version(d)[0]
+            if v and v != ver:
+                out.append((d, v))
+    return out
 
 
 def _atomic_rewrite(path, data, seen):
@@ -3085,7 +3224,8 @@ def start_run(directory, rid):
     place the script takes it. Refuses a run that already has records."""
     ver, src = installed_version()
     path = os.path.join(directory, rid + ".jsonl")
-    res = {"run_id": rid, "ok": False, "file": path, "written": None, "version_source": src, "problems": []}
+    res = {"run_id": rid, "ok": False, "file": path, "written": None, "version_source": src, "problems": [],
+           "warnings": []}
     if not ver:
         res["problems"].append("找不到已安装版本（%s/.hq-install.json、.claude-plugin/plugin.json、VERSION 或 SKILL.md frontmatter），没有写入" % SKILL_DIR)
         return res
@@ -3103,6 +3243,11 @@ def start_run(directory, rid):
     except OSError as e:
         res["problems"].append("没有写入 %s：%s" % (path, e))
         return res
+    copies = other_copies(ver)
+    if copies:
+        res["warnings"].append("这次记的版本是 %s（%s），但还有别的 hq 副本版本不同：%s。规则按哪份执行，版本就该记哪份，否则按版本"
+                               "的对比会归错；先把各份同步到同一版本（/hq --update）"
+                               % (ver, SKILL_DIR, "、".join("%s 是 %s" % c for c in copies)))
     return dict(res, ok=True, written=rec)
 
 
@@ -3113,7 +3258,7 @@ def render_start_run(res):
         L += ["- 已写入 %s：started_at=%s、plugin_version_at_start=%s（已安装版本，来源 %s）"
               % (res["file"], w["started_at"], w["plugin_version_at_start"], res["version_source"]),
               "- 收尾时把其余字段补进这一行，或追加一条带上这两个字段的完整 run 行；plugin_version（运行产出的版本）收尾时填"]
-    L += ["- " + x for x in res["problems"]]
+    L += ["- " + x for x in res["problems"]] + ["- 提醒：" + x for x in res["warnings"]]
     L += ["", "结论：%s" % ("已记录" if res["ok"] else "未写入")]
     return "\n".join(L) + "\n"
 
@@ -3276,7 +3421,9 @@ def check_task(t):
         elif rv is not None and float(rv).is_integer() and rv >= 0 and len(p) != int(rv):
             out.append("%s severity_by_round 有 %d 轮，review_rounds=%d" % (where, len(p), int(rv)))
     major = num(ir.get("major"))
-    if major and major > 0 and i.get("severity_max") != "major":
+    conflicts = review_conflicts(t)
+    out += ["%s %s" % (where, text) for _, text in conflicts]
+    if major and major > 0 and i.get("severity_max") != "major" and "issues.severity_max" not in dict(conflicts):
         out.append("%s independent_review.major=%s，issues.severity_max 却是 %s（应为 major）"
                    % (where, f(major), json.dumps(i.get("severity_max"), ensure_ascii=False)))
     # C4: types and ranges, nested counts, and cross-field rules
@@ -3572,7 +3719,7 @@ def render_check_run(res):
 # ---------- --lint: cross-run data-hygiene warnings (read-only) ----------
 LINT_TASK_ENUMS = ("risk", "kind", "verify_level", "review_outcome")
 LINT_KINDS = ("corrupt_lines", "key_sparse", "missing_score", "invalid_enum", "unknown_key",
-              "review_mismatch", "missing_review_rounds", "missing_run_meta")
+              "review_mismatch", "review_conflict", "missing_review_rounds", "missing_run_meta")
 MULTI_ROUND_REV_RE = re.compile(r"(?:^|[-_])R[2-9]\d*(?:$|[-_])", re.I)
 
 
@@ -3584,7 +3731,8 @@ def lint_runs(runs, corrupt):
        and run.capability_gaps.{kind,remedy,resolved_by}, plus unknown keys on run.capability_gaps[] (e.g. status);
     4. origin_task_id referenced by found_issues lacking independent_review (ran=true) or mismatching findings/major counts;
     5. missing review_rounds on non-review tasks that had rework, independent_review.ran=true, or multi-round review tasks;
-    6. missing run.project or task.host metadata.
+    6. missing run.project or task.host metadata;
+    7. hand-written review fields that contradict severity_by_round (review_conflicts).
     """
     all_tasks = [t for r in runs.values() for t in r["tasks"]]
     cov = coverage(all_tasks)
@@ -3614,6 +3762,8 @@ def lint_runs(runs, corrupt):
             if ts_ is not None and not VALID["score"](t):
                 add_w("missing_score", "%s 有 tier_score=%s 但缺少 score（5 维打分）" % (where, f(ts_, "d")),
                       rid, tid, "score")
+            for fld, text in review_conflicts(t):
+                add_w("review_conflict", "%s %s" % (where, text), rid, tid, fld)
             for k in LINT_TASK_ENUMS:
                 v = t.get(k)
                 if v is not None and not (isinstance(v, str) and v in ENUMS[k]):
@@ -3794,7 +3944,7 @@ def main(argv=None):
         st = {}
         res = check_changelog(a.check_changelog, runs, corrupt, st)
         sys.stdout.write(json.dumps(res, ensure_ascii=False, indent=2) + "\n" if a.format == "json"
-                         else render_check(res, st.get("unmarked", 0)))
+                         else render_check(res, st.get("unmarked", 0), st.get("shared_rises")))
         return
     if a.export_anon:
         sys.stdout.write(json.dumps(export_anon(runs, corrupt, a.raw), ensure_ascii=False, indent=2) + "\n")

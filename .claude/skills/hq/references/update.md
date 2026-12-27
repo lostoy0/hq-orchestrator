@@ -65,10 +65,10 @@ bash "$T/install.sh" --update --latest --scope user
   1. **构建干净暂存目录**：从 `install.sh --latest` 已下载的 `~/.hq-orchestrator/v<新版本>/skills/`（`$HQ_CACHE_DIR` 可改）复制全部 9 个技能（`hq`、`hq-retro`、`hq-plan`、`hq-prd`、`hq-research`、`hq-arch`、`hq-design`、`hq-blueprint`、`hq-launch`）到**工作区或用户主目录允许的路径内**（如 `<proj>/.hq/tmp-sync-skills/` 或 `~/.hq/tmp-sync-skills/`；**不要放在 `/tmp` 等工作区外路径**，`update_skill` 会拒绝工作区外目录）：
      - 给 `hq` 附带仓库根的 `CHANGELOG.md`（复制到 `<暂存>/hq/CHANGELOG.md`），并确保 `<暂存>/hq/VERSION` 内容为 `<新版本>`（顶层非点文件；若旧归档缺失或不一致则写入 `printf '%s\n' "<新版本>" > <暂存>/hq/VERSION`）；
      - 清除暂存目录内任何 `scope: project` 的安装记录（`rm -f <暂存>/*/.hq-install.json <暂存>/*/.hq-install.sum`），避免把项目元数据混进账号级 Customizations；
-     - **同步前核验**：运行 `test -s <暂存>/hq/VERSION && test -s <暂存>/hq/CHANGELOG.md`，确认 `<暂存>/hq/VERSION` 与 `<暂存>/hq/CHANGELOG.md` 均已就位后再调用 `update_skill`。
+     - **同步前核验**：运行 `test -s <暂存>/hq/VERSION && test -s <暂存>/hq/CHANGELOG.md`，确认两个文件都存在且非空后再调用 `update_skill`。
   2. **逐个同步**：对全部 9 个技能依次调用 `update_skill(name=<技能名>, skill_dir=<暂存>/<技能名>)`。
      - 已知行为（形态 A 已实测）：`update_skill` 会自动保留脚本可执行权限与顶层非点文件（如 `VERSION`、`CHANGELOG.md`、`calibration.md`），但会剥离/裁剪 `SKILL.md` 首尾空白且不会保留 `.hq-install.json`（`install.sh --list` / `--update` 与 `metrics.py` 已兼容该情况，`metrics.py` 会回退读取 `<hq>/VERSION` 写入 `plugin_version_at_start`）。
-  3. **清理与核验**：删除暂存目录（`rm -rf <暂存>`），再调用 `lookup_skill("hq")` 并核验 `~/.gemini/skills/hq/VERSION` 与 `~/.gemini/skills/hq/CHANGELOG.md` 已就位，确认返回内容与版本号已立即切到新版。
+  3. **同步后核验，再清理**：运行 `test -s ~/.gemini/skills/hq/VERSION && test -s ~/.gemini/skills/hq/CHANGELOG.md`，两个文件都要存在且非空，`VERSION` 的内容等于 `<新版本>`；再调用 `lookup_skill("hq")` 确认返回内容已切到新版。任一项不符：对 `hq` 重新 `update_skill` 一次再核验，仍不符就在汇报里写明缺哪个文件、停在哪个版本，不要说已同步完成。核验完再删除暂存目录（`rm -rf <暂存>`）。
 
 ## 5. 汇报
 

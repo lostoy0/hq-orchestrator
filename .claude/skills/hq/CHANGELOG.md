@@ -18,12 +18,87 @@
 
 规则：
 
-- 新改动一律先标“待验证”。一条改动只撤回了一部分时，状态仍写“待验证”，括号里写明撤回了哪部分（复盘工具只认三种状态）。
+- 一条改动只撤回了一部分时，状态仍写“待验证”，括号里写明撤回了哪部分（复盘工具只认三种状态）。
 - 新改动一律先标“待验证”。`/hq-retro` 按验证方式核对后，才改为“已验证”或“已撤回”。2026-12 之前的旧条目没有验证方式，照旧按验收指标人工判定，不批量改状态。
-- 撤回时保留原条目，只改状态，并在原因里写撤回理由，不要删除。
+- 撤回时保留原条目，只改状态，并在原因里写撤回理由，不要删除；写明是“已改回”还是“只撤回效果说法、代码保留”。
 - 改动不能以牺牲质量门槛（不漂移、验证到位、问题少）换取省钱。返工率或问题数上升的改动要撤回。
 
 ---
+
+## v0.30.1（2026-12-27）
+
+### 手填审核字段也受退修强拦截，`--check-run` 和 `--lint` 查出跨字段矛盾
+- **改动**（`skills/hq/scripts/record.py` 的 `SEV_LETTER`、`finish`；`skills/hq/scripts/metrics.py` 的 `check_task`、`lint_runs`；`skills/hq/references/review-protocol.md` 第 9 节）：
+  - `finish` 不再只在传了 `review` 文件时拦截：审核 ≥ 2 轮、`severity_by_round` 含 C/H、或 `independent_review.major > 0`，一律拒绝 `review_outcome` 写 `pass` 或 `pass_with_fixes`（退出码 1）。`.hq/reviews/<任务号>.json` 存在却没传 `review` 时给 warning。
+  - `--check-run` 报错、`--lint` 新增告警 `review_conflict`：`severity_by_round` 有 C/H 而 `severity_max` 不是 major；`independent_review` 的 `major`、`findings` 小于各轮合计；含 C/H、或多轮且有 Medium 及以上，却记 `pass` 或 `pass_with_fixes`。
+  - 审核记录的 `severity` 接受单字母 `C`/`H`/`M`/`L`，大小写均可。
+- **原因/假设**：手填字段绕过强拦截：`batch15/T-62-04` 及 `batch17–25` 共 11 个多轮任务（2–21 轮）误记 `pass, attempts=1, issues.review=0`；`batch9–25` 12 个含 C/H 的任务漏记 49 项（各轮合计 67，`independent_review.major` 18）。改后误记写不进去，单字母可用也减少不传审核记录文件的理由。
+- **验收指标**：上线后连续 ≥ 3 个含多轮冷审的 run 里，多轮或含 C/H 的任务误记 `pass` 为 0，`review_conflict` 告警为 0。
+- **验收判定**：不适用：`--lint` 的告警数不在报告 JSON 里，写不成表达式。
+- **验证方式**：指标（脚本行为已由 `tests/test_retro_20261227.py` 覆盖并实跑通过）
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-27.md`（在执行复盘的项目 x-argus 里，不在本仓库）
+
+### 连续 3 轮有 Medium 及以上就告警，触及上限或发散后禁止单点续修
+- **改动**（`skills/hq/scripts/record.py` 的 `alerts`；`skills/hq/references/review-protocol.md` 第 4 节）：`finish` 和 `status` 新增告警 `review_divergence`，判断与复盘信号“严重度不降”相同；第 4 节加硬边界：即使 PLAYBOOK 授权自主加轮，加的轮也只能做根因重构和增量复审。
+- **原因/假设**：发散型返工只在复盘时才看得到：`--last 23` 有 11 条“严重度不降”信号（`R1-B9A` 21 轮、`T-62-08` 10 轮、`R1-B3A` 5 轮 694.4 分钟、`T-31-01` 5 轮 340.1 分钟）；≥ 4 轮的任务 actual/est 中位数 2.65，1–2 轮 1.29。改后第 3 轮就停下换做法。
+- **验收指标**：上线后 ≥ 10 个非审核任务里，冷审 > 5 轮且没有根因重构记录的为 0（人工核对）；T3 的 actual/est 中位数 ≤ 1.5；漏网 major 为 0。
+- **验收判定**：`by_tier[key=T3].ratio_median <= 1.5 n>=10 since=0.30.1`；`quality.overall.escaped_major <= 0 n>=10 since=0.30.1`
+- **验证方式**：指标（告警触发与不误报已由 `tests/test_retro_20261227.py` 覆盖并实跑通过）
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-27.md`（在执行复盘的项目 x-argus 里，不在本仓库）
+
+### 质量护栏同口径比较，返工率上升归不到某一条时不逐条判“未达到”
+- **改动**（`skills/hq/scripts/metrics.py` 的 `rework_k`、`has_rounds`、`quality_guard`、`window_changes`、`check_changelog`、`render_check`；`skills/hq-retro/SKILL.md` 第 3 步；`metrics-schema.md`）：
+  - 返工率只看非审核任务；前后宿主不同时只比共同宿主上的任务，共同宿主样本不足 5 个时只提示“请人工核对”；两边都有一半以上任务记了审核轮数时，轮数才算进返工。
+  - 同一段版本里有多条改动时，返工率上升不再让每一条都“未达到”，改为“待人工核对”，并在判定结果开头单列一条“整体返工率上升”，复盘必须查原因。这一段只有一条改动时照旧判“未达到”。
+- **原因/假设**：用项目 x-argus 的 50 个 run（326 个任务）重跑：0.27.1 前后返工率 64% → 95%，同时发布的 10 条改动里带表达式的两条（“逐任务收尾”“登记清单加 `score`”）自身指标都是 100%，仍被判“未达到”并撤回。只剔除审核任务、只比同宿主（56% → 93%）都救不回来，因为返工率是整段的，不是哪一条的。上升本身是真的，所以要报出来查，而不是怪到每一条头上。改后不再误撤回，也不漏报整体变差。
+- **验收指标**：后续复盘里，自身指标达标的条目因整段返工率上升被误撤回 0 次；出现“整体返工率上升”时报告里都有原因调查。
+- **验收判定**：不适用：是否误撤回、有没有调查要看复盘报告，指标报告里没有这个字段。
+- **验证方式**：观察，到期 2027-03-31（各场景已由 `tests/test_monitor_fidelity.py`、`tests/test_retro_20261227.py` 覆盖并实跑通过；同一份真实数据上，那两条由“未达到”变为“待人工核对”）
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-27.md`（在执行复盘的项目 x-argus 里，不在本仓库）；2026-12-27 监控审核后重写（人工改动）
+
+### 登记必须写 `project` 和 `host`、收口必须写 `capability_gaps`，回归条目漏写“通过”测试就不过
+- **改动**（`skills/hq/scripts/record.py` 的 `register`、`close`；`tests/test_doc_consistency.py`；`skills/hq/references/update.md` 第 4b 步）：
+  - `register` 的批次顶层缺 `project` 或 `host` 时退出码 2、什么都不写；同一 run 后面的批次可省略，沿用首批。
+  - `close` 缺 `capability_gaps` 由提醒改为问题，退出码 1；没有缺口写 `[]`，补上后重跑。
+  - 新增测试：本文件里“待验证”的回归条目必须写明测试文件和“通过”，验收指标不能含要等数据或观察的条件。据此给已有 3 条回归条目补了 2026-12-27 的实跑结果。
+  - 第 4b 步：`update_skill` 之后核验账号级 `VERSION` 和 `CHANGELOG.md` 都存在且非空，通过后才清理暂存目录；不符时重试一次，仍不符就在汇报里写明。
+- **原因/假设**：只提醒不拦截，缺漏照样发生：`--lint --last 23` 的 `missing_run_meta` 22 条；`capability_gaps` 覆盖 32.4%（since 0.25.4）、21.7%（since 0.27.1）；3 条回归条目因漏写“通过”一直待核对；实测账号级 `~/.gemini/skills/hq/CHANGELOG.md` 缺失。改后新 run 的这些字段不会再缺。
+- **验收指标**：上线后连续 ≥ 3 个 run 的 `missing_run_meta` 为 0、`capability_gaps` 覆盖 100%；已有 3 条回归条目 `--check-changelog` 全判“可结案”。
+- **验收判定**：不适用：`missing_run_meta` 只在 `--lint` 输出里，`capability_gaps` 覆盖率要用两个计数相除，都写不成表达式。
+- **验证方式**：指标（脚本行为和文档核对已由 `tests/test_retro_20261227.py`、`tests/test_retro_20261221.py`、`tests/test_doc_consistency.py` 覆盖并实跑通过）
+- **状态**：待验证
+- **复盘报告**：`.hq/retro/2026-12-27.md`（在执行复盘的项目 x-argus 里，不在本仓库）
+
+### 日志反映实际：没填的不当 0，事后问题有处记，审核和集成以事实为准
+- **改动**（`skills/hq/scripts/metrics.py`、`skills/hq/scripts/record.py`；`skills/hq/SKILL.md` 第 7–9 步；`metrics-schema.md`、`review-protocol.md` 第 9 节）：
+  - 新增 `record.py late`：收尾之后才发现的问题（主干或 CI 失败、用户指出）和用户事后的纠正，记到引入它的任务头上，以前的 run 也能补。
+  - 漂移没填的超过一半时，报告写“数据不足”，读漂移率的验收判定不判“达到”；用户纠正没填全时写明填了几条。`model` 写 `inherit` 或 `unknown` 按没填算，登记时缺实际模型或思考深度会提醒。
+  - `finish` 没传审核记录但 `.hq/reviews/<任务号>.json` 存在时直接读；手填的轮数或问题数比它少就拒绝写入。
+  - 没有 `hq/integration` 分支的项目，合入默认分支就算已集成。
+  - 一批开始时，发现还有版本不同的 hq 副本就提醒。
+- **原因/假设**：用真实记录核对：326 个任务的漏网 major、用户纠正全是 0，而台账和 PLAYBOOK 里写着主干上 3 项既有失败和用户要求停止单点打补丁；0.29.0 以后漂移只有约 14% 填写却显示 0%；同期 41 个任务的模型全是 `inherit`，看不出选档对不对；74 个已验收的任务记成“未集成”（该项目没有 `hq/integration` 分支，直接合主干）；版本在 0.29.0 和 0.30.0 之间来回跳。原来的报告因此偏乐观。
+- **SKILL.md 变长的原因**：“事后发现也要记”是主会话在收尾之后任何时候都要执行的硬性规则，只放在参考文档里读不到；命令参数的细节在 `record.py` 的帮助里。
+- **验收指标**：上线后连续 ≥ 10 个任务：`drift` 覆盖率 ≥ 90%，`model` 覆盖率 ≥ 90%；复盘时抽查台账和 PLAYBOOK 里写到的事后问题，都有对应的 `late` 记录（人工核对）。
+- **验收判定**：`coverage.fields.drift.rate >= 0.9 n>=10 since=0.30.1`；`coverage.fields.model.rate >= 0.9 n>=10 since=0.30.1`
+- **验证方式**：指标（脚本行为已由 `tests/test_monitor_fidelity.py` 覆盖并实跑通过）
+- **状态**：待验证
+- **复盘报告**：无（人工改动，2026-12-27 监控审核）
+
+### 复盘能接上次、能回答“插件变好了没有”
+- **改动**（`skills/hq/scripts/runs-persist.sh`、`record.py` 的 `close`、`metrics.py` 的 3f 节；`skills/hq-retro/SKILL.md` 第 3、4 步和“输出”；本文件“格式说明”的规则）：
+  - 复盘报告（`.hq/retro/<日期>.md`）随运行记录一起存到 `hq/runs` 分支、一起取回；分叉和覆盖规则与运行记录相同。
+  - 收口时，项目用 `hq/runs` 分支而有记录还没存进去，就列出来提醒。
+  - 按版本对比表加“首轮 C/H 率”（交付时第一轮审核就查出严重问题的占比）；复盘清单第 20 项先回答插件有没有变好，第 6 项先抽查记录与 git、CI、台账是否一致。
+  - 撤回要写明是“已改回”还是“只撤回效果说法、代码保留”。
+- **原因/假设**：复盘第 1 步要读上一份报告的“被否决的建议”和“未决证据”，但报告只留在云端容器里，两个项目的仓库里一份都没有；`hq/runs` 曾约 47 小时没存，其间 22 个以上 run 只在容器里；191 条改动里 165 条待验证，14 条已撤回的几乎都没改回代码；按版本看返工率分不清是质量变差还是审得更细。改后每次复盘能接着上次做，并有一个多审几轮也改不了的结果指标。
+- **验收指标**：之后连续 2 次复盘都读到了上一份报告；每份报告都写了“插件变好了没有”的结论和样本量。
+- **验收判定**：不适用：要看复盘报告的内容，指标报告里没有这个字段。
+- **验证方式**：观察，到期 2027-03-31（脚本行为已由 `tests/test_runs_persist.sh`、`tests/test_monitor_fidelity.py` 覆盖并实跑通过）
+- **状态**：待验证
+- **复盘报告**：无（人工改动，2026-12-27 监控审核）
 
 ## v0.30.0（2026-12-25）
 
@@ -50,9 +125,10 @@
 - **原因/假设**：用户要求能指定模型档位和思考深度；悄悄换档时，用户以为的和实际跑的不一样，用量和质量都没法对比。
 - **验收指标**：之后的运行里，worker 实际深度和指定的不一致 0 次。
 - **验收判定**：不适用：指标报告里没有实际深度字段。
-- **验证方式**：回归：`tests/test_cli_worker.sh` 的 “refuses --effort” 各项和 `run:` 各项。
+- **验证方式**：回归：`tests/test_cli_worker.sh` 的 “refuses --effort” 各项和 `run:` 各项（2026-12-27 实跑通过：该文件 116 项全过）。
 - **状态**：待验证
 - **复盘报告**：无（人工改动）
+- **复盘记录**：2026-12-27 待人工核对：验证方式缺“通过”与实跑结果，被 `--check-changelog` 拦截；本条已补写 2026-12-27 实跑通过的结果，等下次复盘结案
 
 ### 任务有结果时，派发器自动叫醒主会话
 - **改动**（`skills/hq/scripts/` 的 `coord.py`、`dispatch.py`、`cloud-backends/codex.py`、`cloud-backends/claude.py`；`skills/hq/references/` 的 `dispatch.md` 第 5 节、`playbook-template.md`、`hosts/codex.md`、`hosts/antigravity.md`、`hosts/claude-code.md`；`docs/design-dispatch.md`、两份 README）：
@@ -89,9 +165,10 @@
 - **原因/假设**：git 建 worktree 时会读其他 worktree 的登记文件，读到另一个 `start` 刚建出、还没写完的就报 `failed to read .git/worktrees/<ID>/commondir`，那个任务启动失败。2026-12-24 在 GitHub 的 macOS 自动测试里出现 1 次（12 个里 1 个）。
 - **验收指标**：同时 `start` 的几个任务，建 worktree 的步骤不重叠，全部启动成功。
 - **验收判定**：不适用：由回归测试覆盖，指标报告里没有这个字段。
-- **验证方式**：回归：`tests/test_cli_worker_lifecycle.sh` 的“4 个同时 start：建 worktree 排队，不重叠”（改前重叠 3 次，改后 0 次）。
+- **验证方式**：回归：`tests/test_cli_worker_lifecycle.sh` 的“4 个同时 start：建 worktree 排队，不重叠”（改前重叠 3 次，改后 0 次；2026-12-27 实跑通过：该文件 53 项全过）。
 - **状态**：待验证
 - **复盘报告**：无（人工改动）
+- **复盘记录**：2026-12-27 待人工核对：验证方式缺“通过”二字，被 `--check-changelog` 拦截；本条已补写 2026-12-27 实跑通过的结果，等下次复盘结案
 
 ## v0.28.0（2026-12-24）
 
@@ -119,8 +196,9 @@
 - **验收指标**：之后 3 个 run 里 issues 覆盖率 ≥ 90%，actual_min 覆盖率 ≥ 80%；事后补录 0 条（人工核对：看 `finished_at` 和合入提交的时间）。
 - **验收判定**：`coverage.fields.issues.rate >= 0.9 n>=10 since=0.27.1`；`coverage.fields.actual_min.rate >= 0.8 n>=10 since=0.27.1`
 - **验证方式**：指标
-- **状态**：待验证
+- **状态**：已撤回（2026-12-27 复盘：触发 quality_guard 35%→95% p=0.00，仅撤回效果声明、保留代码与规则；自身 issues/actual_min 覆盖率均 100%，但 mark --claimed 退化致 review_wait_min 46.2%，且返工率差异受审核行占比 76/176→0/39 与跨宿主混杂）
 - **复盘报告**：`.hq/retro/2026-12-24.md`
+- **复盘记录**：2026-12-27 待人工核对：护栏改为同口径、不再逐条归因后重跑，本条由“未达到”变为“待人工核对”（返工率 56% → 93%，同一段有 10 条改动）；另有 `review_wait_min` 覆盖率 46.2% 的退化，撤回结论不变
 
 ### 登记清单加 `score`，缺了告警、不拦截
 - **改动**（`skills/hq/SKILL.md` 第 6 步“整批登记一次”、`skills/hq/scripts/record.py` 的 `register`）：字段清单加 5 维打分 `score` 和各维键名；登记时没有 `score`、或没有一维是 0/1/2（与覆盖率口径相同）的任务合并成一条 `warnings`，照常登记。
@@ -128,8 +206,9 @@
 - **验收指标**：score 覆盖率 ≥ 80%。
 - **验收判定**：`coverage.fields.score.rate >= 0.8 n>=10 since=0.27.1`
 - **验证方式**：指标
-- **状态**：待验证
+- **状态**：已撤回（2026-12-27 复盘：触发 quality_guard 35%→95% p=0.00，仅撤回效果声明、保留代码与字段；自身 score 覆盖已 100%，差异同“逐任务收尾”一条受混杂影响）
 - **复盘报告**：`.hq/retro/2026-12-24.md`
+- **复盘记录**：2026-12-27 待人工核对：护栏改为同口径、不再逐条归因后重跑，本条由“未达到”变为“待人工核对”（返工率 56% → 93%，同一段有 10 条改动）；自身指标达标，撤回依据只剩整段返工率，建议下次复盘改回“待验证”再判
 
 ### 一次通过率另列“非审核任务”，选档和降档信号按它判断
 - **改动**（`skills/hq/scripts/metrics.py` 的 3a–3d 分组、“一次通过率 < 60%”“可能降档”和规则 9/11 标记信号；`skills/hq/references/metrics-schema.md` 汇总口径）：3a–3d 加一列“非审核任务一次通过率”（写成“34.8%（8/23）”；JSON `nonreview_first_pass_*`，验收判定可读）；上述信号的数值、样本量、区间和覆盖率都只用非审核任务，“可能降档”的样本也去掉审核任务。原来的一次通过率列和 `first_pass_*` 不变，不推翻“一次通过率保留旧口径”的裁决。
@@ -137,7 +216,7 @@
 - **验收指标**：3a 各档新列的分母等于该档非审核已审任务数（人工核对；`attempts` 不可用的任务与旧列一样不进分母，在备注列出）。
 - **验收判定**：不适用：表达式只能拿一个字段和常数比，不能比较两个计数是否相等。
 - **验证方式**：指标（下次复盘出报告后核对 3a；口径和信号已有回归测试并实跑通过：`tests/test_retro_20261224.py`，v0.27.1 发布后补入）
-- **状态**：待验证
+- **状态**：已验证（2026-12-27 复盘：人工判定“达到”，3a 各档新列分母与非审核已审任务数 100% 吻合：`since=0.27.1` T2 `4/9`、T3 `8/29`、T4 `1/1`；全量 49 runs T1 `2/4`、T2 `17/33`、T3 `50/91`、T4 `42/76`）
 - **复盘报告**：`.hq/retro/2026-12-24.md`
 
 ### 第 2 轮及以后的修复派出前先落盘审核记录并 `finish`，按 `alerts` 决定去留
@@ -146,7 +225,7 @@
 - **验收指标**：审查 ≥ 4 轮且没有用户批准记录的任务为 0（人工核对 `review_rounds` 和 `notes`）。
 - **验收判定**：不适用：报告只有“≥3 轮任务数”，也读不出用户是否批准。
 - **验证方式**：指标（下次复盘逐个核对 ≥ 4 轮的任务）
-- **状态**：待验证
+- **状态**：已撤回（2026-12-27 复盘：效果未达到，保留规则方向；since=0.27.1 有 12 个任务 ≥4 轮无用户批准记录，最高 21 轮，11/12 无中间 finish）
 - **复盘报告**：`.hq/retro/2026-12-24.md`
 
 ## v0.27.0（2026-12-22）
@@ -160,9 +239,10 @@
 - **原因/假设**：以前平台名被当成不认识的模型，只给通用深度，也不提示强弱；写死型号会让所有档位用同一个模型，型号还会过时。
 - **验收指标**：平台名和列表在 T0–T4 都给出具体模型和对应深度；不支持的写法报错。
 - **验收判定**：不适用：脚本行为由回归测试覆盖。
-- **验证方式**：回归：`tests/test_tier_effort.py`（`PlatformTest`、`PackTest`）
+- **验证方式**：回归：`tests/test_tier_effort.py`（`PlatformTest`、`PackTest`；2026-12-27 实跑通过）
 - **状态**：待验证
 - **复盘报告**：无（人工改动）
+- **复盘记录**：2026-12-27 待人工核对：验证方式缺“通过”与实跑结果，被 `--check-changelog` 拦截；本条已补写 2026-12-27 实跑通过的结果，等下次复盘结案
 
 ### 修正 Codex 文档里 T0 思考深度与实际不一致
 - **改动**（两份 README、`adapters/codex/README.md`、`skills/hq/references/playbook-template.md`、`skills/hq/scripts/assist-config.py`）：Codex 示例、模板默认值说明和 PLAYBOOK 占位值里的 T0 由 low 改为 medium；`assist-config.py show` 对“未设”深度的说明由旧的固定默认值改为“按档位和模型推荐（tier_effort.py）”。只改文字，选档逻辑不变。
@@ -197,6 +277,7 @@
 - **验证方式**：指标（脚本行为已由 `tests/test_tier_effort.py`、`tests/test_assist_config.py`、`tests/test_install.sh` 覆盖；新的 Codex、DeepSeek、Kimi 映射和 `/hq-update-models` 未在真实任务上实跑）
 - **状态**：待验证
 - **复盘报告**：无（人工改动，依据为用户 2026-12-22 提供的六款模型对比报告和同日补充的公开评测调研）
+- **复盘记录**：2026-12-27 样本不足：`since=0.26.0` 中 `code · opus/medium` 仅 3 条（还差 2），Codex T1–T3 0 条（还差 5）
 
 ## v0.25.5（2026-12-22）
 
@@ -212,6 +293,7 @@
 - **验证方式**：指标（思考深度就近取档已由 `tests/test_cli_worker.sh` 覆盖；`gemini-helium` 接受 low–xhigh、拒绝 none/max 已在 agy 1.6.1 实测）
 - **状态**：待验证
 - **复盘报告**：无（人工改动）
+- **复盘记录**：2026-12-27 样本不足：`since=0.25.5` 中 `bias:+1(effort)` 仅 1 条（还差 4），antigravity 辅助 T0–T2 0 条（还差 5）
 
 ## v0.25.4（2026-12-21）
 
@@ -240,7 +322,7 @@
 - **验收指标**：`tests/test_retro_20261221.py` 与全量回归测试全绿；上线后 ≥3 个含合入前独立冷审且合入后无新缺陷的 run（since 0.25.4）中，合入前拦下的 major 不再计入 `by_verify_level[*].escaped_major`（`== 0`），`avg_issues_integration` 仅反映合入后发现的问题（需复盘结合 runs 明细人工核对）。
 - **验收判定**：`by_verify_level[key=high].escaped_major <= 0 n>=3 since=0.25.4`；`by_verify_level[key=code].escaped_major <= 0 n>=3 since=0.25.4`
 - **验证方式**：指标（单元测试已实跑通过：`tests/test_record.py`、`tests/test_retro_20261221.py`；另需真实运行数据验证 3g 信号与返工率）
-- **状态**：待验证
+- **状态**：已撤回（2026-12-27 复盘：效果未达到，保留 stage 分流代码；quality_guard 25%→49% p=0.04，且 record.py:777 强拦截未覆盖无 review 文件路径致 12 个多轮任务误记 pass/pass_with_fixes、12 个 C/H 任务误记 minor）
 - **复盘报告**：`.hq/retro/2026-12-21.md`（分别在 x-miniapp 与 x-argus 项目里，不在本仓库）
 
 ### 非点文件版本回退与同步核验：`skills/hq/VERSION`、`installed_version()` 回退及 Antigravity `update_skill` 同步前检查
@@ -254,6 +336,7 @@
 - **验证方式**：指标（单元测试与安装/发版脚本测试已实跑通过：`tests/test_retro_20261221.py`、`tests/test_release.sh`、`tests/test_install.sh`；另需 Antigravity 云端真实同步后核验）
 - **状态**：待验证
 - **复盘报告**：`.hq/retro/2026-12-21.md`（分别在 x-miniapp 与 x-argus 项目里，不在本仓库）
+- **复盘记录**：2026-12-27 待人工核对：`VERSION` 回退已实证生效（`since=0.25.4` 37/37 run 覆盖 100%，15 个 run 经无 `.hq-install.json` 的 `~/.gemini/skills/hq/VERSION` 写入），但账号级 `~/.gemini/skills/hq/CHANGELOG.md` 仍缺失且停在 `0.29.0`
 
 ### 模型假设隔离、`by_assist` 分离 F 通道与审核覆盖率修复：`model:assumed`、`assumed_model_n`、`fed/<tier>`、`review_wait_min` 自动计算与 `review_rounds_coverage` 分母修正
 - **改动**（`skills/hq/references/federated-sessions.md`、`skills/hq/references/metrics-schema.md`、`skills/hq/scripts/record.py`、`skills/hq/scripts/metrics.py`、`skills/hq/SKILL.md`、`tests/test_retro_20261221.py`）：
@@ -277,7 +360,7 @@
 - **验收指标**：`tests/test_metrics_lint.py` 与 `tests/test_retro_20261221.py` 通过；后续 ≥3 个 run（since 0.25.4）的 `capability_gaps` 记录覆盖率 100%（`capability_gaps.n >= 3` 且等于 run 总数，需复盘人工核对）、`--lint` 的 `unknown_key` / `invalid_enum` / `missing_run_meta` 告警均为 0（需复盘人工核对）。
 - **验收判定**：不适用：`metrics.py --lint` 的各类告警数与 `capability_gaps` 记录覆盖率占比（`capability_gaps.n / overview.runs`）在报告 JSON 中没有直接对应的单一比率路径，待后续复盘结合 `--lint` 输出与 6f 标题人工核对。
 - **验证方式**：指标（单元测试已实跑通过：`tests/test_metrics_lint.py`、`tests/test_retro_20261221.py`；上线后覆盖率与零告警待真实运行数据验证）
-- **状态**：待验证
+- **状态**：已撤回（2026-12-27 复盘：效果未达到，保留 --lint 与提醒代码；since=0.25.4 capability_gaps 覆盖 32.4% [12/37]、since=0.27.1 21.7% [5/23]，missing_run_meta=23）
 - **复盘报告**：`.hq/retro/2026-12-21.md`（在执行复盘的项目 x-argus 里，不在本仓库）
 
 ---
@@ -327,7 +410,7 @@
 - **验收指标**：since 0.25.1（n ≥ 5），`by_verify_level[key=high].escaped_per_task <= 1.0`、`by_verify_level[key=high].escaped_major / n <= 0.25`（后者判定语法不支持除法，需复盘人工核对）、`by_verify_level[key=code].escaped_major == 0`，且 `drift_rate == 0`、`integration_pass_rate == 1.0`。
 - **验证方式**：指标
 - **验收判定**：`by_verify_level[key=high].escaped_per_task <= 1.0 n>=5 since=0.25.1`；`by_verify_level[key=code].escaped_major <= 0 n>=5 since=0.25.1`；`quality.overall.drift_rate <= 0 n>=5 since=0.25.1`；`quality.overall.integration_pass_rate >= 1.0 n>=5 since=0.25.1`
-- **状态**：待验证
+- **状态**：已验证（2026-12-27 复盘：人工核对“达到”，4 项机器表达式全达标，`high.escaped_major/n` 最坏 `1/110=0.0091≤0.25`，剔除 0.27.0 补录 run 后 `0/89=0.0`；`code.escaped_major=0 (n=17)`）
 - **复盘报告**：`.hq/retro/2026-12-17.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
 - **复盘记录**：2026-12-24 待人工核对：high 级漏网 major 为 0，但样本（n=54 至 65）里 0.27.0 的部分是补录，独立性不足，下次用当场记录的数据再核对
 
@@ -340,7 +423,7 @@
 - **验收指标**：改动后复盘中，被 `found_issues` 归因 ≥1 个 major 并退回修复的来源任务记为 `rework` 占比 = 100%（当前 0/9），被 `found_issues` 引用的非审核来源任务携带 `independent_review` 占比 = 100%（当前 8/12 = 66.7%）；需复盘时结合 `metrics.py --lint` 与 runs 明细人工核对。
 - **验证方式**：指标
 - **验收判定**：不适用：`metrics.py` 汇总 JSON 暂无“归因 major 记 rework 占比”和“被 `found_issues` 引用任务携带 `independent_review` 占比”字段，需复盘时结合 `--lint` 与 runs 明细核对。
-- **状态**：待验证
+- **状态**：已撤回（2026-12-27 复盘：效果未达到，保留口径定义；归因 major 记 rework 仅 13/16=81.3%，且 batch15–25 有 11 条多轮任务误记 pass, attempts=1）
 - **复盘报告**：`.hq/retro/2026-12-17.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
 
 ### 验证到位率口径：只读审核任务完整审阅即记 `verify_pass: true`
@@ -351,7 +434,7 @@
 - **验收指标**：改动后复盘中，完成规定范围审阅的 `kind="review"` 任务 `verify_pass==true` 占比 = 100%（当前 0/5，需复盘人工核对），`by_verify_level[key=doc].verify_rate >= 0.9`（当前 37.5%，n ≥ 3）。
 - **验证方式**：指标
 - **验收判定**：`by_verify_level[key=doc].verify_rate >= 0.9 n>=3 since=0.25.1`
-- **状态**：待验证
+- **状态**：已验证（2026-12-27 复盘：人工核对“达到”，`doc.verify_rate=1.0 (n=86)`，`kind="review"` `76/76=100%`，剔除补录 run 仍 `60/60=100%`）
 - **复盘报告**：`.hq/retro/2026-12-17.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
 - **复盘记录**：2026-12-24 待人工核对：审核任务 60/60 记为 true，0.27.0 的部分是补录
 
@@ -365,7 +448,7 @@
 - **验收指标**：`tests/test_metrics_retro.py` 新增 3 个单测通过；下次复盘（总样本 n ≥ 5）全量带 `billing:*`/`model:inherit` 时 3h `(无标记)` 基线行 `n > 0`（当前 0）、`--export-anon --raw` 保留 `model:inherit`、全量 `model:inherit` 不再误报 `[flag bias:+1(tier)]` 信号（后两项需结合真实运行数据复盘人工核对）。
 - **验证方式**：指标（单元测试已实跑通过：`tests/test_metrics_retro.py`；另需真实运行数据验证 3h 基线与信号行为）
 - **验收判定**：`by_flag[key=(无标记)].n >= 1 n>=1 since=0.25.1`
-- **状态**：待验证
+- **状态**：已验证（2026-12-27 复盘：人工核对“达到”，`batch3–5` 全量元标签下 `(无标记)` `n=9>0`，`--export-anon --raw` 保留 `9/9` `model:inherit`，零误报 bias 信号）
 - **复盘报告**：`.hq/retro/2026-12-17.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
 
 ### 数据卫生收尾：`metrics.py --lint`、第 9 步自检接入与 Antigravity 形态 A/B 用量边界
@@ -401,6 +484,7 @@
 - **验收判定**：不适用：效果是复盘的结案行为，没有运行指标可写；测试部分由固定回归把关。
 - **状态**：待验证
 - **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
+- **复盘记录**：2026-12-27 观察中（到期 2027-03-15）：`--check-changelog` 准确分流 27 条、保留 145 条旧条目未重分类，并正确拦住 3 条缺“通过”的回归条目
 
 ### 第 3 波 E2：`/hq-retro` 状态回写通道：先读上一次复盘报告，回传提示词只带状态有变化的条目和未决证据
 - **改动**：`skills/hq-retro/SKILL.md`：路径约定写明复盘报告的文件名格式（`<YYYY-MM-DD>[-N].md`，不含导出和其他评审报告）；第 1 步新增“读上一次复盘报告”（建议、被否决的建议、未决证据；否决过的不再提，除非有新证据并写明）；第 2 步把 `--check-changelog` 结果和上次的否决记录、未决证据交给独立复盘子代理；第 3 步改为直接采用整项结论和建议状态，按验证方式分行（可结案、达到、未达到、样本不足、待人工核对、人工判定、观察中、未观测暂缓、无法解析），写明“无事故不结案”和旧条目不批量改状态；第 4 步清单加“阶段运行”一项；输出的第 2 节分“状态回写”“未决证据”两小节，新增第 7 节“被否决的建议”（用户否决后补记）；提示词改为在有建议、有状态变化或有未决证据任一项时输出，不再只看有没有新建议；提示词模板加“状态回写（只列状态有变化的条目）”“未决证据（只追加复盘记录）”两段，约束里写明状态没变的条目不动，新条目要写验证方式。测试入口与 CI 一致、普通改动不升版本、发版用 `scripts/bump-version.sh`：第 0 波 F11 已改好，核对无缺口，本次未改。按改后抽样补了三处：数据太少时不出建议，但回归类可结案、观察类到期暂缓照常回写；第 1 步的“运行数”只算执行批次，不含阶段运行；只有状态回写和未决证据的提示词不新增 CHANGELOG 条目。
@@ -1203,7 +1287,7 @@
 - **原因/假设**：同一次复盘里 25/96 条 `review_outcome` 不在枚举内被算成“未审核”；3/3 条 `capability_gaps` 写成了 `status`；`plugin_version` 全缺失或为 `unknown`，21 条 CHANGELOG 待验证条目无法按版本判定；1 个 run 缺 run 行；1 个 run 行 `tasks=10` 实际 16；1 个任务 `severity_max=medium` 而独立审核 `major=3`。记录口径错误让验收与版本对比失效。假设：每批写完就机器校验、版本由脚本填写后，下次复盘的版本切分和待验证条目可以判定。
 - **验收指标**：下次复盘 `plugin_version` 覆盖 100%、缺 run 行 0、待验证条目至少一半能给出“达到/未达到”的判定。版本覆盖率和缺 run 行在报告里是列表/分组（`by_version` 的 `unknown` 行、`overview.runs_without_run_record`），判定语法取不到“0 个”，需复盘人工核对；机器判定只覆盖 task 记录与 run 行 `tasks` 的一致性。
 - **验收判定**：`overview.missing_task_records <= 0 since=0.24.6`
-- **状态**：待验证
+- **状态**：已撤回（2026-12-27 复盘：效果未达到，保留 --check-run 代码；since=0.24.6 仍存在 10 个未收口 run / 57 条未核对任务，待验证可判占比不足 50%）
 - **复盘报告**：`.hq/retro/2026-12-14.md`（在执行复盘的项目里，不在本仓库）
 - **复盘记录**：2026-12-24 待人工核对：6 个 run 没有收口，51 条任务补录，“缺 run 行为 0”目前不成立
 
@@ -1237,6 +1321,7 @@
 - **验收判定**：`by_verify_level[key=code].escaped_major <= 0 n>=5 since=0.24.5`
 - **状态**：待验证
 - **复盘报告**：`.hq/retro/2026-12-13.md`（在执行复盘的项目里，不在本仓库）
+- **复盘记录**：2026-12-27 待人工核对：条件 2（`code` 级漏网 major=0, n=17）满足；条件 1 在 17 条 `code` 级 `verify_evidence` 中未见异常路径定向断言；条件 3 无 `<0.24.5` 版本 run 可比
 
 ---
 
@@ -1623,6 +1708,7 @@
 - **验收判定**：`capability_gaps.degraded_unapproved <= 0 n>=3 since=0.12.0`
 - **状态**：待验证
 - **复盘报告**：无（人工改动，来自用户反馈和 boss-recruit-assistant 运行记录）
+- **复盘记录**：2026-12-27 待人工核对：`degraded_unapproved=0 (n=12)` 已达标；但 12/12 均写 `[]`（0 实际缺口），台账登记的 3 项缺口未写入 run 行
 
 ## v0.11.2（2026-11-30）
 

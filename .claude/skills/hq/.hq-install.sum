@@ -1,6 +1,6 @@
-2784964407 442217 ./CHANGELOG.md
-52590045 53396 ./SKILL.md
-2738543143 7 ./VERSION
+2577976820 458351 ./CHANGELOG.md
+96156420 53654 ./SKILL.md
+2732750496 7 ./VERSION
 1777261918 32501 ./calibration.md
 1973095633 13000 ./references/backlog-schema.md
 3228154395 12598 ./references/blockers.md
@@ -16,7 +16,7 @@
 201487167 6471 ./references/hosts/generic.md
 307204066 11792 ./references/hosts/kimi.md
 300388533 11794 ./references/hosts/opencode.md
-1428449361 88447 ./references/metrics-schema.md
+3110264209 90399 ./references/metrics-schema.md
 1965093760 8456 ./references/model-data.md
 3311212020 5879 ./references/modes/assist.md
 381149772 3879 ./references/modes/backlog.md
@@ -28,7 +28,7 @@
 2657323579 2475 ./references/recipes/refactor.md
 2922823130 1948 ./references/recipes/upgrade.md
 1643837413 2959 ./references/recipes/visual.md
-2298304720 7155 ./references/review-protocol.md
+1591887436 7854 ./references/review-protocol.md
 4287455313 2134 ./references/roles/README.md
 98993917 1477 ./references/roles/architect.md
 801116630 1050 ./references/roles/business.md
@@ -44,7 +44,7 @@
 2012393904 24702 ./references/runtimes.md
 3498040228 30907 ./references/scale-out.md
 3184576734 21527 ./references/stages/common.md
-218233376 9160 ./references/update.md
+1734878942 9371 ./references/update.md
 2344764323 44518 ./scripts/assist-config.py
 2758115379 4525 ./scripts/backends/README.md
 406965732 7225 ./scripts/backends/antigravity.sh
@@ -69,13 +69,13 @@
 842955440 115403 ./scripts/federated-locks.py
 2853050430 12516 ./scripts/fetch-page.py
 2933189 19825 ./scripts/merge-gate.py
-1987139529 216774 ./scripts/metrics.py
+2203816029 226262 ./scripts/metrics.py
 2211628807 12579 ./scripts/preflight.py
 3793855179 24655 ./scripts/prototype-check.py
 2846064455 22949 ./scripts/prototype-walk.mjs
-335600106 47783 ./scripts/record.py
+2585927661 55874 ./scripts/record.py
 2634582408 16115 ./scripts/resources.sh
-15314286 13488 ./scripts/runs-persist.sh
+335294046 14578 ./scripts/runs-persist.sh
 3997639982 60186 ./scripts/scale.py
 3234644067 64556 ./scripts/stage-status.py
 1552291507 11685 ./scripts/tier_effort.py
