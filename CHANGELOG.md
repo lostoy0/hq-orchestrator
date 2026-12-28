@@ -25,7 +25,7 @@
 
 ---
 
-## 未发布
+## v0.31.1（2026-12-27）
 
 ### 派到 Antigravity 云端的任务改文件不再弹授权
 - **改动**（`skills/hq/scripts/cloud-backends/antigravity.py` 的 `argv`；`references/hosts/antigravity.md`、`codex.md`、`claude-code.md` 的“从本机派到云端”）：启动云端会话时带 `--mode accept-edits`。只对这次启动的会话生效，不改用户的全局设置，不用 `--dangerously-skip-permissions`。Codex、Claude 云端查过，不用改，依据写进文档。

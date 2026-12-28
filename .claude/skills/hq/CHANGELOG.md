@@ -25,6 +25,17 @@
 
 ---
 
+## v0.31.1（2026-12-27）
+
+### 派到 Antigravity 云端的任务改文件不再弹授权
+- **改动**（`skills/hq/scripts/cloud-backends/antigravity.py` 的 `argv`；`references/hosts/antigravity.md`、`codex.md`、`claude-code.md` 的“从本机派到云端”）：启动云端会话时带 `--mode accept-edits`。只对这次启动的会话生效，不改用户的全局设置，不用 `--dangerously-skip-permissions`。Codex、Claude 云端查过，不用改，依据写进文档。
+- **原因/假设**：云端会话默认每次改文件都要批准，靠连着的本地 `agy` 代批；网络断一下就停在授权框，会话多时要逐个手点。
+- **验收指标**：派出去的 Antigravity 任务不再停在“Allow write access to this path?”。
+- **验收判定**：不适用（弹窗不进运行数据）
+- **验证方式**：观察，到期 2027-03-15（启动参数由 `tests/test_dispatch_run.py` 覆盖；2026-12-27 实机各测 1 次：不带参数 3 次授权请求，带参数 0 次）
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ## v0.31.0（2026-12-27）
 
 ### 高风险任务派出去也要独立审核；新增只统筹模式 `/hq --coordinate`
