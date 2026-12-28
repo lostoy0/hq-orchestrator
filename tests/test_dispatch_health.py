@@ -100,7 +100,7 @@ class Health(RunBase):
         self.assertTrue(cx.parse_ts(a["code_at"]))
         a["code_at"] = self.ts(50)
         look = lambda m: coord.health(a, a["start"], {"est_min": 30}, m, False, self.now(m))[0]
-        self.assertEqual((look(62), look(115)), ("slow", "lost"))
+        self.assertEqual((look(62), look(105), look(115)), ("slow", "slow", "overdue"))          # 刚推过代码的不算拖太久
 
     def test_a_commit_from_the_future_breaks_nothing_and_proves_nothing(self):
         repo = self.started(est_min=30)
@@ -109,7 +109,8 @@ class Health(RunBase):
         self.git("commit", "-q", "--allow-empty", "-m", "wip", cwd=repo)
         del os.environ["GIT_COMMITTER_DATE"]
         self.git("push", "-q", "origin", "HEAD:hq/p1-s1", cwd=repo)
-        self.assertEqual(self.later(70)["suspect"], "lost")
+        self.assertEqual(self.later(55)["suspect"], "")
+        self.assertEqual(self.later(70)["suspect"], "overdue")               # 那个时间不算推过代码
 
     def test_alive_but_not_moving_is_stuck(self):
         repo = self.started(est_min=10)
@@ -122,6 +123,22 @@ class Health(RunBase):
         self.assertEqual(coord.health(a, start, {"est_min": 10}, 40, False, self.now(40))[0], "slow")
         a["progress"]["at"] = self.ts(3)
         self.assertEqual(coord.health(a, start, {"est_min": 10}, 40, True, self.now(40))[0], "offline")
+
+    def test_twice_the_estimate_without_a_push_goes_back_to_the_main_session(self):
+        """x-argus 2026-12-28：返工预计 70 分钟，跑了 201 分钟没推过代码，一直在报“还活着”。"""
+        repo = self.started(est_min=70)
+        rec = {"claim": 0, "at": self.ts(139), "step_at": self.ts(134), "auto": 14}
+        start = json.loads(self.show("packs/p1/p1-s1/a1/start.json"))
+        look = lambda m, local=False, **a: coord.health(dict({"progress": rec}, **a), start, {"est_min": 70}, m, local, self.now(m))[0]
+        self.assertEqual((look(139), look(141)), ("", "overdue"))
+        self.assertEqual(look(141, code_at=self.ts(100)), "slow")                       # 1 小时内推过代码：再等等
+        self.assertEqual((look(300), look(300, True)), ("overdue", "offline"))          # 本机没声音是电脑关了，不收回
+        self.assertEqual(look(75, attempt={"est_min": 20}), "overdue")                  # 返工按自己的预计算
+        v = self.later(141)
+        self.assertEqual((v["suspect"], v["attention"]), ("overdue", "hq"))
+        self.assertIn("reclaim --id p1-s1", v["next"])
+        self.assertIn("overdue", coord.ALARMS)
+        self.tool(repo, "p1-s1", "beat", "--step", "2/4")
 
     @staticmethod
     def now(minutes):
@@ -230,6 +247,9 @@ class Health(RunBase):
         dispatch.Dispatcher.settle(d, None, views)
         self.assertFalse(d.settled)
         d.active = {}
+        dispatch.Dispatcher.settle(d, None, views)
+        self.assertTrue(d.settled)
+        d.active, views[1]["suspect"] = {"k": {"id": "p1-s1"}}, "overdue"     # 拖太久的不再等，交给主会话收回
         dispatch.Dispatcher.settle(d, None, views)
         self.assertTrue(d.settled)
 

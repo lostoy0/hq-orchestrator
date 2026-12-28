@@ -656,7 +656,7 @@ Pasting prompts and cards by hand can be replaced by a coordination branch in th
    ```bash
    python3 "$D/dispatch.py" --watch
    ```
-3. Back in HQ: `/hq --sync` collects results, checks scope, reviews and merges, exactly as with cards. `/hq --sync --status` shows every pack at any time; in a terminal it is `python3 "$D/coord.py" status`.
+3. Back in HQ: `/hq --sync` collects results, checks scope, reviews and merges, exactly as with cards. `/hq --sync --status` shows every pack at any time; in a terminal it is `python3 "$D/coord.py" status`. A result that fails review goes back at most twice; if the second rework still fails, or a task passes twice its estimate with no code pushed for an hour, HQ takes it back and finishes it itself.
 
 When the HQ session itself runs on your machine, steps 2 and 3 can be one command: `python3 "$D/dispatch.py" --plan <plan.json>` publishes, dispatches, and exits once every task has a result.
 
@@ -1068,7 +1068,7 @@ Scripts (skills/hq/scripts/)
   visual-diff.mjs                        screenshots of a running app by route, viewport, theme and role (needs Playwright), and a before / approved target / after comparison of any two or three folders of PNGs
   fetch-page.py                          fetches a page's text with curl through the session proxy (when the host's own fetch tool cannot reach sites)
   preflight.py                           the deterministic reads of step 1 (playbook, ledger, repository, CI triggers, resources, assist settings, doc stages); read-only, prints JSON
-  coord.py, coord_exec.py                coordination branch: publish, status, sync, accept, rework, cancel, pause; coord_exec.py is the small tool executors use to write their start mark and result
+  coord.py, coord_exec.py                coordination branch: publish, status, sync, accept, rework, reclaim, cancel, pause; coord_exec.py is the small tool executors use to write their start mark and result
   dispatch.py, cloud-backends/*.py       runs on your machine: claims published packs and starts cloud sessions; one backend file per platform
   merge-gate.py                          pre-merge gate shared by A/B/W/F: dispatch base vs candidate commit, uncommitted items, both ends of adds/deletes/renames, scope; `same` confirms it is still the reviewed commit
   record.py                              run records: batch registration, delivery states kept apart, facts filled at finish with only judgement typed in, validated on write, running alerts, ledger task table

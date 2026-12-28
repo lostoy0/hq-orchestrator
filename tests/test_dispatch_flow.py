@@ -77,6 +77,70 @@ class Flow(DispatchBase):
         got = self.coord("sync")["review"][0]
         self.assertEqual((got["candidate"], got["code_branch"], got["gate"]["ok"]), (cand2, "hq/p1-s1.a2", True))
 
+    def test_third_rework_is_refused_and_the_task_comes_back(self):
+        self.publish(self.batch(1), pack="p1")
+        note = self.write(self.hq, ".hq/in/note.md", "再改")
+        cand = self.execute("p1-s1", "src/m1/b.py")
+        out = self.coord("rework", "--id", "p1-s1", "--note-file", note, "--est-min", "4")
+        self.assertNotIn("note", out)
+        self.assertEqual(self.state("p1-s1")["est_min"], 4)
+        self.assertIn("到 8 分钟（2 倍）", self.show("packs/p1/p1-s1/a2/prompt.md"))
+        cand = self.execute("p1-s1", "src/m1/c.py", attempt=2, start=cand)
+        out = self.coord("rework", "--id", "p1-s1", "--note-file", note)
+        self.assertIn("--est-min", out["note"])
+        self.assertNotIn("est_min", json.loads(self.show("packs/p1/p1-s1/a3/attempt.json")))        # 没给就不写，旧版本也认得
+        cand = self.execute("p1-s1", "src/m1/d.py", attempt=3, start=cand)
+        before = self.tip()
+        self.assertEqual(self.coord("rework", "--id", "p1-s1", "--note-file", note, rc=1)["error"], "rework_limit")
+        self.assertEqual(self.tip(), before)
+        got = self.coord("reclaim", "--id", "p1-s1", "--reason", "第 2 次返工仍不过")
+        self.assertEqual((got["start_from"], got["start_branch"], got["writes"]), (cand, "hq/p1-s1.a3", ["src/m1/**"]))
+        self.assertNotIn("warning", got)
+        self.assertEqual(self.state("p1-s1")["state"], "cancelled")
+        again = self.coord("reclaim", "--id", "p1-s1", "--reason", "x")                             # 重复运行结果一样，不再写
+        self.assertEqual((again["start_from"], again["hold"]), (cand, got["hold"]))
+        self.assertTrue(self.coord("validate")["ok"])
+
+    def test_user_may_allow_one_more_rework(self):
+        self.publish(self.batch(1), pack="p1")
+        note, cand = self.write(self.hq, ".hq/in/note.md", "再改"), None
+        for n, f in enumerate("bcd", 1):
+            cand = self.execute("p1-s1", "src/m1/%s.py" % f, attempt=n, start=cand)
+            if n < 3:
+                self.coord("rework", "--id", "p1-s1", "--note-file", note)
+        self.assertEqual(self.coord("rework", "--id", "p1-s1", "--note-file", note, "--force")["attempt"], 4)
+
+    def test_reclaim_a_running_task(self):
+        """收回正在跑的：写界一步转给主会话，别人插不进来；原会话之后推的代码、报的结果都不算。"""
+        self.publish(self.batch(1), self.batch(2), pack="p1")
+        repo = self.executor("p1-s1")
+        self.tool(repo, "p1-s1", "start")
+        cand = self.work(repo, "p1-s1", "src/m1/b.py")
+        got = self.coord("reclaim", "--id", "p1-s1", "--reason", "超时")
+        self.assertEqual((got["start_from"], got["branch"]), (cand, "hq/p1-s1-hq"))
+        self.assertIn("原会话可能还在跑", got["warning"])
+        self.assertIn("closed", self.tool(repo, "p1-s1", "beat", rc=1))
+        self.assertIn("closed", self.tool(repo, "p1-s1", "result", "--status", "DONE", "--done", "T-1", "--base", self.base, "--candidate", cand, rc=1))
+        other = self.clone("hq2")
+        self.assertEqual(self.publish(self.batch(9, writes=["src/m1/**"]), repo=other, pack="p2", rc=1)["error"], "conflict")
+        self.coord("hold", "--id", got["hold"], "--writes", "src/m1/**,src/m7/**")                  # 收回后可以放宽自己的写界
+        self.coord("release-hold", "--id", got["hold"])
+        self.assertTrue(self.publish(self.batch(9, writes=["src/m1/**"]), repo=other, pack="p2")["ok"])
+
+    def test_reclaim_without_any_push_starts_over(self):
+        self.publish(self.batch(1), pack="p1")
+        self.tool(self.executor("p1-s1"), "p1-s1", "start")
+        got = self.coord("reclaim", "--id", "p1-s1", "--reason", "超时")
+        self.assertEqual((got["start_from"], got["start_branch"]), (self.base, ""))
+        self.assertIn("从头做", got["next"])
+        self.assertEqual(self.coord("reclaim", "--id", "p1-s1", "--reason", "x", repo=self.clone("hq2"), rc=1)["error"], "not_owner")
+
+    def test_prompt_asks_for_a_push_after_every_step(self):
+        self.publish(self.batch(1), pack="p1")
+        text = self.show("packs/p1/p1-s1/a1/prompt.md")
+        self.assertIn("到 20 分钟（2 倍）", text)
+        self.assertIn("每做完一步就提交", text)
+
     def test_rework_starts_from_a_platform_branch(self):
         """The platform could only push its own branch: the next prompt must fetch that one, also in a single-branch clone."""
         self.publish(self.batch(1), pack="p1")

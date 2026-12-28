@@ -3,9 +3,10 @@ import json
 import os
 import subprocess
 import unittest
+from types import SimpleNamespace
 
 from dispatch_helper import FAKE_BIN, coord, cx
-from test_dispatch_run import RunBase
+from test_dispatch_run import RunBase, dispatch
 
 CLOUD = "6b2e2003-f8f0-83ec-a37d-1363d628205a"
 LOCAL = "01a2ac35-4e46-7d83-8318-03c1e4dc7a47"
@@ -131,6 +132,22 @@ class Wake(RunBase):
         self.run_d("--once", rc=1)
         self.assertEqual(self.states()["p1-s1"][0], "failed")
         self.assertEqual(["p1-s1 失败" in w[-1] for w in self.wakes()], [True])
+
+    def test_a_task_that_drags_on_wakes_once(self):
+        """还在跑，但超过预计 2 倍又 1 小时没推代码：叫主会话来收回，只叫一次。"""
+        seen, told = {}, []
+        home = SimpleNamespace(read=lambda *_: seen, write=lambda _n, v: seen.update(v), stopped=lambda: False)
+        d = SimpleNamespace(home=home, me="d1", interval=1, a=SimpleNamespace(plan=None, detach=False), ctx=SimpleNamespace(playbook={}))
+        n = dispatch.Nudger(d)
+        n.send = lambda _o, _to, news: (told.append(sorted(news)), seen.update({k: 1 for k in news}))
+        v = {"id": "p1-s1", "attempt": 2, "claim": 1, "state": "started", "in_flight": True, "owner": "hq-1", "suspect": "stuck"}
+        task = {"attempts": {2: {"claims": {1: {"dispatcher": "d1"}}}}}
+        snap = SimpleNamespace(find=lambda _i: (None, task), sessions={"hq-1": {}})
+        n.step(snap, {("p1-s1", 2): v})
+        self.assertEqual(told, [])
+        for _ in range(2):
+            n.step(snap, {("p1-s1", 2): dict(v, suspect="overdue")})
+        self.assertEqual(told, [["p1-s1/a2/c1/overdue"]])
 
     def test_a_session_that_cannot_be_woken_does_not_block(self):
         self.publish(self.batch(1), pack="p1")

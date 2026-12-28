@@ -656,7 +656,7 @@ python3 "$D/federated-locks.py" render-prompt --file .hq/federated-locks.json --
    ```bash
    python3 "$D/dispatch.py" --watch
    ```
-3. 回到主会话：`/hq --sync` 收结果，检查越界、审核、合入，和贴卡片时一样。随时用 `/hq --sync --status` 看全部任务；终端里是 `python3 "$D/coord.py" status`。
+3. 回到主会话：`/hq --sync` 收结果，检查越界、审核、合入，和贴卡片时一样。随时用 `/hq --sync --status` 看全部任务；终端里是 `python3 "$D/coord.py" status`。审核不过先退回，最多两次；第 2 次返工仍不过，或超过预计 2 倍且 1 小时没推代码，由主会话收回自己接着做。
 
 主会话就开在你本机时，第 2、3 步可以并成一条命令：`python3 "$D/dispatch.py" --plan <计划.json>`，它发布、派发，等每个任务都有结果再退出。
 
@@ -1068,7 +1068,7 @@ PLAYBOOK 的 `runs_persist`：
   visual-diff.mjs                        连已在运行的页面按路由、视口、主题、角色截图（要 Playwright），以及任意两三组 PNG 的改前 / 批准目标 / 改后对照
   fetch-page.py                          用 curl 走会话代理抓取网页正文（宿主自带的抓取工具打不开时用）
   preflight.py                           第 1 步侦察里确定性的读取（PLAYBOOK、台账、仓库、CI 触发、资源、辅助配置、文档阶段），只读，输出 JSON
-  coord.py、coord_exec.py                协同分支：发布、状态、同步、验收、返工、取消、暂停；coord_exec.py 是执行端写开工标记和结果的小工具
+  coord.py、coord_exec.py                协同分支：发布、状态、同步、验收、返工、收回、取消、暂停；coord_exec.py 是执行端写开工标记和结果的小工具
   dispatch.py、cloud-backends/*.py       在你本机运行：认领已发布的任务包并启动云端会话；每个平台一个后端文件
   merge-gate.py                          归并前门禁（A/B/W/F 共用）：派发基线与候选提交比较、未提交项、增删改名两端、写界；same 确认还是审过的提交
   record.py                              运行记录：整批登记、交付状态分开记、收尾补事实只填判断、写入即校验、运行中告警、渲染台账任务表

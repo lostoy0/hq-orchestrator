@@ -8,7 +8,8 @@
   coord.py accept   --id ID --review "<独立审核结论>|none"                               验收：重跑门禁，确认候选没变
   coord.py premerge --id ID                                                              合入前最后核对，输出要合入的提交
   coord.py integrated --id ID --commit <合入后的提交> [--into <分支>] [--squash]          登记已集成，释放写界
-  coord.py rework   --id ID --note-file <返工说明.md> [--platform X --model M --effort E --where W]  新开一次尝试
+  coord.py rework   --id ID --note-file <返工说明.md> [--est-min N] [--platform X --model M --effort E --where W]  新开一次尝试（最多退两次）
+  coord.py reclaim  --id ID --reason "<原因>"              收回自己做：作废外派，写界转给主会话，告诉从哪个提交接着做
   coord.py abandon | cancel --id ID --reason "<原因>"      cancel 也可用 --pack P 取消整批
   coord.py discard --id ID --reason "<原因>"               放弃一个“异常”任务并释放它的写界（先看过 show）
   coord.py takeover --pack P --reason "<原因>"             接管别的主会话的批次（留记录）
@@ -94,10 +95,12 @@ EVENT_STATES = ("started", "delivered", "failed", "dispatch_unknown", "anomaly")
 CLAIM_STALE_MIN = 30          # 认领或启动后这么久没有下文，算启动不明
 BEAT_MIN = 10                 # 执行端和派发器隔多久报一次“还在”
 SILENT_MIN = 30               # 一直在报的，这么久没消息就算疑似出事
+PUSH_MIN = 60                 # 超过预计 2 倍、又这么久没推过代码，就该主会话收回
+MAX_REWORKS = 2               # 交付后最多退回外派重做几次，再不过由主会话收回
 SILENT_WIDE_MIN = 60          # 平台不让后台定时报的，放宽到这么久，还要超过预计用时
 LEASE_MIN = 60                # 一次验收占位的有效期；同一会话每步都会续
-ALARMS = ("lost", "offline", "stuck", "undispatched")          # wait 会为这些返回一次；都只是疑似，不自动重派
-SUSPECT = {"lost": "疑似中断", "offline": "电脑可能离线", "stuck": "疑似卡住", "slow": "比预计慢", "undispatched": "没有派发器来取"}
+ALARMS = ("lost", "offline", "stuck", "overdue", "undispatched")          # wait 会为这些返回一次；脚本自己不重派、不收回
+SUSPECT = {"lost": "疑似中断", "offline": "电脑可能离线", "stuck": "疑似卡住", "slow": "比预计慢", "overdue": "超时该收回", "undispatched": "没有派发器来取"}
 RECENT_H = 72
 ERROR_CODES = ("no_cloud_channel", "untrusted_dir", "not_logged_in", "quota", "busy", "model_unavailable",
                "project_not_found", "cli_missing", "cli_failed", "start_timeout", "interrupted", "local_refused",
@@ -183,7 +186,7 @@ SCHEMAS = {   # kind → {字段: (检查, 可选?)}；字段清单是固定的�
     "task": {"pack_id": (ID,), "id": (ID,), "title": (_s(300),), "tasks": (_strs(),), "tier": (_s(2),), "work_kind": (_s(20),),
              "est_min": (_num,), "writes": (_paths,), "convergent": (_paths,), "code_branch": (BR,), "must_local": (_s(300),), "created_at": (_ts,), "risk": (_int(2, 2), OPT)},
     "attempt": dict(_ATT, pack_id=(ID,), where=(_one(*WHERE),), platform=(_one(*MODELS),), model=(_s(100, MODEL_RE, False),), effort=(_s(20),),
-                    base_sha=(SHA,), start_from=(SHA,), start_branch=(BR, OPT), code_branch=(BR, OPT), target=(BR,), prompt_sha256=(_s(64, HEX64),), brief_sha256=(_s(64, HEX64),),
+                    base_sha=(SHA,), start_from=(SHA,), start_branch=(BR, OPT), code_branch=(BR, OPT), target=(BR,), est_min=(_num, OPT), prompt_sha256=(_s(64, HEX64),), brief_sha256=(_s(64, HEX64),),
                     tool=(_s(100, TOOL_RE),), by=(ID,), reason=(_s(1000),), created_at=(_ts,)),
     "claim": dict(_ATT, pack_id=(ID,), claim=(_int(1, 99),), dispatcher=(ID,), nonce=(ID,), channel=(_one("cloud", "local"),),
                   platform=(_one(*MODELS),), model=(_s(100, MODEL_RE, False),), effort=(_s(20),), claimed_at=(_ts,)),
@@ -554,15 +557,24 @@ def branch_of(sid, a):
     return (a.get("attempt") or {}).get("code_branch") or "hq/" + sid
 
 
+def estimate(a, task):
+    """Minutes this attempt should take: a rework may have its own number, otherwise the task's."""
+    return (a.get("attempt") or {}).get("est_min") or task.get("est_min") or 60
+
+
 def health(a, start, task, elapsed, local, now):
-    """(suspect, sentence) for a started task: is it alive, is it moving? Only a guess, so nothing is ever restarted because of it."""
+    """(suspect, sentence) for a started task: is it alive, is it moving, has it run so long that the main session should take it back?
+    Nothing is restarted or taken back here; that is the main session's step."""
     pr = a.get("progress") if (a.get("progress") or {}).get("claim") == start["claim"] else None
     ago = lambda *ts: min(minutes_since(x, now) for x in ts if x)
     quiet, still = ago(start["started_at"], (pr or {}).get("at"), a.get("code_at")), ago(start["started_at"], (pr or {}).get("step_at"), a.get("code_at"))
-    est, auto = task.get("est_min") or 60, (pr or {}).get("auto", 0)
+    est, auto, unpushed = estimate(a, task), (pr or {}).get("auto", 0), ago(start["started_at"], a.get("code_at"))
     timed = auto >= (1 if local else 2)                      # 定时报真的跑起来过，之后没声音才说明问题
     late = "已超过预计用时 2 倍" if elapsed > 2 * est else ""
-    if quiet > SILENT_MIN and timed or quiet > SILENT_WIDE_MIN and elapsed > est:
+    silent = quiet > SILENT_MIN and timed or quiet > SILENT_WIDE_MIN and elapsed > est
+    if late and unpushed > PUSH_MIN and not (local and silent):          # 本机没声音多半是电脑关了：开机后会接着做，不算拖
+        return "overdue", "超时该收回：已用 %d 分钟，预计 %g 分钟，%d 分钟没有推送代码" % (elapsed, est, unpushed)
+    if silent:
         if local:
             return "offline", "电脑可能关机、断网，或派发器停了：%d 分钟没有消息%s" % (quiet, "，" + late if late else "")
         return "lost", "疑似中断：%d 分钟没有消息，也没有新提交%s" % (quiet, "，" + late if late else "")
@@ -589,6 +601,7 @@ def next_step(v):
         return {"lost": "到平台上看那个会话还在不在：在就等，没了就返工（rework）或取消（cancel）",
                 "offline": "看那台电脑开着没有、派发器在不在跑：恢复后重开派发器会接着等，不用重派",
                 "stuck": "到平台上打开那个会话看卡在哪：能继续就让它继续，不行就返工（rework）",
+                "overdue": "主会话收回自己做，不用再问用户：coord.py reclaim --id %s --reason \"<原因>\"" % v["id"],
                 "slow": "可以再等等，或到平台上看一眼"}.get(v["suspect"], "等着，不用处理")
     return {"published": "在装了 hq 的电脑上开派发器：dispatch.py --watch%s" % (" --allow-local" if v["where"] == "local" else ""),
             "claimed": "等着，不用处理", "launched": "等着，不用处理",
@@ -697,7 +710,7 @@ def derive_task(p, t, now=None, seen=None):
         attention, why = "human", "不确定有没有启动：%s。先到平台上看有没有在跑，再决定等、--retry 还是取消" % (message or code)
     elif state == "started":
         suspect, why = health(a, start, task, elapsed or 0, where == "local" or bool(claim and claim["channel"] == "local"), now)
-        attention = "human" if suspect else None
+        attention = "hq" if suspect == "overdue" else "human" if suspect else None
     elif state == "published":
         suspect, attention, why = unclaimed(att, task, where == "local", seen, now)
     elif state in ("delivered", "accepted", "rework"):
@@ -708,7 +721,7 @@ def derive_task(p, t, now=None, seen=None):
         "id": t["id"], "pack_id": p["id"], "title": task.get("title", ""), "tasks": task.get("tasks", []), "tier": task.get("tier", ""),
         "platform": att.get("platform", ""), "model": att.get("model", ""), "effort": att.get("effort", ""), "owner": owner,
         "state": state, "would_be": maybe if state != maybe else None, "attempt": a["n"], "claim": k, "code": code,
-        "elapsed_min": elapsed, "est_min": task.get("est_min"), "code_branch": (res or start or {}).get("code_branch") or branch_of(t["id"], a),
+        "elapsed_min": elapsed, "est_min": (a.get("attempt") or {}).get("est_min") or task.get("est_min"), "code_branch": (res or start or {}).get("code_branch") or branch_of(t["id"], a),
         "step": pr.get("step") or None, "steps": pr.get("steps") or None, "beat_at": pr.get("at"), "suspect": suspect,
         "attention": attention, "why": why, "anomalies": bad, "notes": notes, "archived": p["archived"],
         "where": where, "must_local": task.get("must_local", ""),
@@ -1124,6 +1137,8 @@ def attempt_files(ctx, st, b, info, brief, plat, model, effort, reason):
                  tool=tool, by=ctx.owner, reason=reason, created_at=now_utc())
     if info["code_branch"] != "hq/" + b["id"]:               # 第一次尝试不写：旧版本的派发器也认得
         att["code_branch"] = info["code_branch"]
+    if info.get("est_min"):                                  # 同上：只在返工重新估了时间时写
+        att["est_min"] = info["est_min"]
     if info.get("start_branch"):
         att["start_branch"] = info["start_branch"]
     err = check_record("attempt", att)
@@ -1932,8 +1947,76 @@ def cmd_discard(ctx):
             "warning": "写界已释放。云端会话如果还在跑，要到平台上停"}
 
 
+def resume_point(ctx, t, n):
+    """(commit, branch) to go on from after attempt n: its newest pushed work, else its own starting point; branch "" means nothing was left."""
+    co, x = ctx.co, t["attempts"][n]
+    att, res, own = x["attempt"], x.get("result") or x.get("card") or {}, branch_of(t["id"], x)
+    _head, cand = code_candidate(co, own)
+    fetch_target(ctx, att["target"])
+    if cand and cand != res.get("candidate") and co.is_ancestor(cand, "refs/remotes/%s/%s" % (co.remote, att["target"])):
+        cand = None                                              # 只有登记记录，没有这个任务自己的提交
+    start, sbr = cand or att["base_sha"], own if cand else ""
+    prev, other = att.get("start_branch") or "", None            # 有的平台只能推自己的分支，上次的代码在那里
+    seen = res.get("code_branch") if res.get("candidate") else (x.get("start") or {}).get("code_branch")      # 没交付就中断的，看开工时登记的分支
+    if seen and seen != own:
+        other = code_candidate(co, seen)[1]
+        if other and not res.get("candidate") and co.is_ancestor(other, "refs/remotes/%s/%s" % (co.remote, att["target"])):
+            other = None
+    if other:
+        return other, seen
+    if not res.get("candidate") and prev not in ("", own):
+        tip_ = code_candidate(co, prev)[0]                       # 上次没交出东西：退回它自己的起点，不丢更早的提交
+        # 自己的分支有起点之外的提交，就是上次在它上面做过（可能变基过），以它为准，否则推送会分叉
+        if tip_ and co.is_ancestor(att["start_from"], tip_) and (not cand or co.is_ancestor(cand, att["start_from"])):
+            return att["start_from"], prev
+    return start, sbr
+
+
+def delivered_reworks(t, n):
+    """How many times a delivered result was already sent back before attempt n. Failed starts and blocked runs do not count."""
+    return sum((t["attempts"][k].get("result") or t["attempts"][k].get("card") or {}).get("status") in ("DONE", "PARTIAL") for k in t["attempts"] if k < n)
+
+
+def cmd_reclaim(ctx):
+    """The main session takes one task back: cancel it and keep its write scope as our own hold, in one commit, so nobody slips in between."""
+    a, co, me, out = ctx.a, ctx.co, ctx.owner, {}
+
+    def build(tip):
+        snap = Snap(co, tip, co.heads)
+        p, t = snap.find(a.id)
+        hid, br = ("%s-hq" % a.id)[-64:].lstrip("-._"), "hq/%s-hq" % a.id
+        if t["cancel"] and (me, hid) in snap.holds and t["cancel"]["by"] == me:       # 重复运行：上次已经收回
+            v = derive_task(p, t)
+            files = {}
+        else:
+            p, t, v = mine(ctx, snap, a.id, "published", "claimed", "launched", "dispatch_unknown", "started", "failed", "delivered", "rework")
+            if v["state"] == "delivered":
+                lease_files(ctx, p, t, v)
+            writes, conv = t["scope"]
+            files = {"packs/%s/%s/cancel.json" % (p["id"], a.id): dump(record("cancel", id=a.id, by=me, at=now_utc(), reason=a.reason)),
+                     "holds/%s/%s.json" % (me, hid): dump(record("hold", id=hid, owner=me, title=t["task"]["title"], writes=writes, convergent=conv,
+                                                                 created_at=now_utc(), source="manual"))}
+            out["running"] = v["in_flight"]
+        start, sbr = resume_point(ctx, t, v["attempt"])
+        h = snap.holds.get((me, hid)) or {"writes": t["scope"][0], "convergent": t["scope"][1]}
+        out.update(ok=True, id=a.id, hold=hid, branch=br, start_from=start, start_branch=sbr, writes=h["writes"], convergent=h["convergent"])
+        return files
+    co.transact(build, "收回 %s\n\nHQ-Actor: hq:%s" % (a.id, me))
+    archive_packs(ctx, None)
+    snap = ctx.need()
+    out["next"] = ("派自己的子会话从 %s 接着做，用新分支 %s，说明里带上已有的审核意见；要改更多文件先 coord.py hold --id %s --writes … 重新登记；"
+                   "合入或放弃后 coord.py release-hold --id %s" % (out["start_from"][:12], out["branch"], out["hold"], out["hold"]))
+    if not out["start_branch"]:
+        out["next"] = "外派没有推送过可用的提交，要从头做。" + out["next"]
+    if out.pop("running", False):
+        out["warning"] = "原会话可能还在跑，这里停不掉它：它之后推的代码不会被采用，但会继续耗额度。提醒用户到平台上停；本机任务用 cli-worker.sh stop"
+    return dict(out, locks=rebuild_locks(ctx, snap), basis=snap.basis)
+
+
 def cmd_rework(ctx):
     a, co = ctx.a, ctx.co
+    if a.est_min is not None and not 0 < a.est_min < 1e5:
+        raise CoordError("bad_arg", "--est-min 要是正数（分钟）", 2)
     try:
         with (sys.stdin if a.note_file == "-" else open(a.note_file, encoding="utf-8")) as fh:
             note = fh.read().strip()
@@ -1949,25 +2032,13 @@ def cmd_rework(ctx):
         att = t["attempts"][v["attempt"]]["attempt"]
         d, n = "packs/%s/%s/" % (p["id"], a.id), v["attempt"] + 1
         first = co.blobs([snap.tree[d + "a1/brief.md"][1]])[snap.tree[d + "a1/brief.md"][1]].decode("utf-8").strip()
-        res = t["attempts"][v["attempt"]].get("result") or t["attempts"][v["attempt"]].get("card") or {}
         if v["state"] == "delivered":
+            if delivered_reworks(t, v["attempt"]) >= MAX_REWORKS and not a.force:
+                raise CoordError("rework_limit", "%s 已经退回过 %d 次，还不过就由主会话收回：coord.py reclaim --id %s --reason \"<原因>\"。"
+                                 "只有用户明确要求再退一次才加 --force" % (a.id, MAX_REWORKS, a.id), 1)
             lease_files(ctx, p, t, v)
-        own, br = branch_of(a.id, t["attempts"][v["attempt"]]), "hq/%s.a%d" % (a.id, n)       # 每次尝试一个分支：上次的会话还活着也写不进来
-        _head, cand = code_candidate(co, own)
-        fetch_target(ctx, att["target"])
-        if cand and cand != res.get("candidate") and co.is_ancestor(cand, "refs/remotes/%s/%s" % (co.remote, att["target"])):
-            cand = None                                              # 只有登记记录，没有这个任务自己的提交
-        start, sbr = cand or att["base_sha"], own if cand else ""
-        prev, other = att.get("start_branch") or "", None            # 有的平台只能推自己的分支，上次的代码在那里
-        if res.get("code_branch") and res["code_branch"] != own and res.get("candidate"):
-            other = code_candidate(co, res["code_branch"])[1]
-        if other:
-            start, sbr = other, res["code_branch"]
-        elif not res.get("candidate") and prev not in ("", own):
-            tip_ = code_candidate(co, prev)[0]                       # 上次没交出东西：退回它自己的起点，不丢更早的提交
-            # 自己的分支有起点之外的提交，就是上次在它上面做过（可能变基过），以它为准，否则推送会分叉
-            if tip_ and co.is_ancestor(att["start_from"], tip_) and (not cand or co.is_ancestor(cand, att["start_from"])):
-                start, sbr = att["start_from"], prev
+        br = "hq/%s.a%d" % (a.id, n)                                 # 每次尝试一个分支：上次的会话还活着也写不进来
+        start, sbr = resume_point(ctx, t, v["attempt"])
         brief = "%s\n\n## 返工说明（第 %d 次尝试）\n\n%s\n\n%s" % (
             first, n, "上一次的提交已经在起点里，只改下面说的问题，不要重做。" if sbr else "以前的尝试没有留下可用的提交，从头做，并注意下面说的问题。", note)
         plat = a.platform or att["platform"]
@@ -1978,8 +2049,8 @@ def cmd_rework(ctx):
         task, where = t["task"], pick_where(ctx, {"where": att["where"]})
         check_where(a.id, plat, where, task["must_local"])
         b = {"id": a.id, "title": task["title"], "tasks": task["tasks"], "writes": task["writes"], "convergent": task["convergent"],
-             "branch": att["target"], "est_min": task["est_min"], "must_local": task["must_local"]}
-        info = {"repo": p["pack"]["repo"], "where": where, "pack_id": p["id"], "base_sha": att["base_sha"], "start_from": start, "start_branch": sbr, "attempt": n, "code_branch": br,
+             "branch": att["target"], "est_min": a.est_min or task["est_min"], "must_local": task["must_local"]}
+        info = {"repo": p["pack"]["repo"], "where": where, "pack_id": p["id"], "base_sha": att["base_sha"], "start_from": start, "start_branch": sbr, "attempt": n, "code_branch": br, "est_min": a.est_min,
                 "exists": bool(co.ls_remote("refs/heads/" + br))}
         files, tool, data = attempt_files(ctx, st, b, info, brief, plat, model, effort, " ".join(note.split())[:300])
         if tool not in snap.tree:
@@ -1987,6 +2058,8 @@ def cmd_rework(ctx):
         if v["state"] != "rework":
             files.update(close_changes(ctx, snap, a.id, "rework", " ".join(note.split())[:1000]))
         files.update(session_changes(ctx, snap))
+        if not a.est_min:
+            out["note"] = "没有给 --est-min，仍按首轮的 %g 分钟判断超时；返工通常小得多，下次按返工的大小估" % (task["est_min"] or 60)
         out.update(ok=True, id=a.id, attempt=n, platform=plat, model=model, effort=effort, start_from=start,
                    where="local" if task["must_local"] else where)
         if v["in_flight"]:
@@ -2233,7 +2306,9 @@ def parser():
     cmd("accept", cmd_accept, ("--id", req), ("--review", req), ("--candidate",), ("--note",), ("--allow-empty", flag))
     cmd("premerge", cmd_premerge, ("--id", req), ("--allow-empty", flag))
     cmd("integrated", cmd_integrated, ("--id", req), ("--commit", req), ("--into",), ("--squash", flag), ("--note",))
-    cmd("rework", cmd_rework, ("--id", req), ("--note-file", req), ("--platform", {"choices": sorted(MODELS)}), ("--model",), ("--effort",), place)
+    cmd("rework", cmd_rework, ("--id", req), ("--note-file", req), ("--platform", {"choices": sorted(MODELS)}), ("--model",), ("--effort",), place,
+        ("--est-min", {"type": float, "help": "这次返工预计几分钟（不写就沿用首轮的）"}), ("--force", flag))
+    cmd("reclaim", cmd_reclaim, ("--id", req), ("--reason", req))
     cmd("abandon", cmd_close, ("--id", req), ("--reason", req))
     cmd("cancel", cmd_close, ("--id",), ("--pack",), ("--reason", req))
     cmd("discard", cmd_discard, ("--id", req), ("--reason", req))
