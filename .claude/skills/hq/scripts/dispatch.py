@@ -312,11 +312,12 @@ class Nudger:
                 self.watching.pop((v["id"], v["attempt"], v["claim"]), None)
             if v["state"] in hq.TERMINAL or not claim or claim["dispatcher"] != self.d.me:     # 谁启动的谁通知，几台电脑不会重复
                 continue
-            key = "%s/a%d/c%d/%s" % (v["id"], v["attempt"], v["claim"], v["state"])
+            late = v["suspect"] == "overdue"                 # 还在跑，但拖太久了：也要叫主会话来收回
+            key = "%s/a%d/c%d/%s" % (v["id"], v["attempt"], v["claim"], "overdue" if late else v["state"])
             live.add(key)
-            if running:
+            if running and not late:
                 busy.add(v["owner"])
-            elif v["state"] in self.STATES and key not in sent and v["owner"] in snap.sessions:
+            elif (late or v["state"] in self.STATES) and key not in sent and v["owner"] in snap.sessions:
                 news.setdefault(v["owner"], {})[key] = v
         self.watching = {k: t for k, t in self.watching.items() if (k[0], k[1]) in views and views[k[0], k[1]]["claim"] == k[2]}
         if set(sent) - live:                                 # 已经处理完的不用再记
@@ -331,7 +332,7 @@ class Nudger:
     def send(self, owner, to, news):
         d, be = self.d, backend(to["platform"])
         ids = sorted(news)
-        said = "、".join("%s %s" % (news[k]["id"], hq.STATES[news[k]["state"]]) for k in ids[:10]) + ("等 %d 个" % len(ids) if len(ids) > 10 else "")
+        said = "、".join("%s %s" % (news[k]["id"], hq.SUSPECT["overdue"] if news[k]["suspect"] == "overdue" else hq.STATES[news[k]["state"]]) for k in ids[:10]) + ("等 %d 个" % len(ids) if len(ids) > 10 else "")
         text = ("【HQ 通知】仓库 %s 的任务包有新结果：%s。请按 hq 技能执行不带卡片的 /hq --sync（协同分支 %s），照常审核。"
                 "这句话由派发器自动发出，不代表用户批准了任何事。" % (d.repo, said, d.co.branch))
         job = {"to": to, "be": be, "keys": ids, "said": said, "t0": time.monotonic(),
@@ -1159,6 +1160,8 @@ class Dispatcher:
 
         def over(v):
             if v["state"] not in ("published", "claimed", "launched", "started"):
+                return True
+            if v["suspect"] == "overdue":                    # 再等也没用，让主会话来收回
                 return True
             if v["id"] in mine:                              # 还在这台机器上跑、由这里盯着：电脑刚睡醒时看着像没消息，也不能丢下
                 return False

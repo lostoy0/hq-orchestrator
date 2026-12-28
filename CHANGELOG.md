@@ -25,7 +25,7 @@
 
 ---
 
-## 未发布
+## v0.32.0（2026-12-28）
 
 ### 外派任务返工两次不过或拖太久，由主会话收回
 - **改动**（`skills/hq/scripts/coord.py` 的 `health`、`cmd_rework`、新命令 `reclaim`；`dispatch.py` 的通知和 `--plan` 等待；`federated-locks.py` 的提示词；`references/dispatch.md` 第 4–6、8 节；`SKILL.md` 第 7 步；`calibration.md` 规则 10；`references/modes/coordinate.md`；`docs/design-dispatch.md`）：
