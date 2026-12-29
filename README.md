@@ -987,42 +987,42 @@ The models hq actually recommends, at each thinking depth, from public benchmark
 
 | Model | Thinking depth | Coding score | Cost per task | Time per task | Tiers where hq uses it |
 |---|---|---|---|---|---|
-| Claude Opus 5.6 | low | 57 | $1.56 | 13.4 min | T2 |
-|  | medium | 58 | $1.64 | 14.9 min | T3, T4 |
-|  | high | 59 | $2.06 | 18.2 min | One try when a T3/T4 task stays unsolved |
+| Claude Opus 5.6 | max | 60 | $10.92 | 66 min | - |
 |  | xhigh | 60 | $3.11 | 24.3 min | - |
-|  | max | 60 | $10.92 | 66 min | - |
-| Claude Sonnet 5.6 | low | 48 | $0.51 | 12.9 min | T0 (code, lookups), T1 |
-|  | medium | 50 | $0.66 | 15.4 min | Step up from T1 when unsure |
-|  | high | 54 | $1.00 | 17.6 min | - |
+|  | high | 59 | $2.06 | 18.2 min | One try when a T3/T4 task stays unsolved |
+|  | medium | 58 | $1.64 | 14.9 min | T3, T4 |
+|  | low | 57 | $1.56 | 13.4 min | T2 |
+| Claude Sonnet 5.6 | max | 57 | $3.93 | 42.1 min | - |
 |  | xhigh | 57 | $1.68 | 24.1 min | - |
-|  | max | 57 | $3.93 | 42.1 min | - |
-| Claude Haiku 5.5 | low | no data | no data | no data | T0 (renames, formatting, copy and config) |
-|  | max | 30 | $2.25 | 78 min | - |
-| GPT-6.3 Astra | low | 34 | $0.52 | 6.1 min | - |
-|  | medium | 50 | $1.05 | 8.1 min | T2 when in a hurry |
-|  | high | 54 | $2.15 | 10.5 min | T3, T4 |
+|  | high | 54 | $1.00 | 17.6 min | - |
+|  | medium | 50 | $0.66 | 15.4 min | Step up from T1 when unsure |
+|  | low | 48 | $0.51 | 12.9 min | T0 (code, lookups), T1 |
+| Claude Haiku 5.5 | max | 30 | $2.25 | 78 min | - |
+|  | low | no data | no data | no data | T0 (renames, formatting, copy and config) |
+| GPT-6.3 Astra | max | 55 | $6.20 | 22.7 min | - |
 |  | xhigh | 54 | $3.35 | 14.4 min | - |
-|  | max | 55 | $6.20 | 22.7 min | - |
-| GPT-6.2 Sol | low | 37 | $0.33 | 7.2 min | - |
-|  | medium | 45 | $0.57 | 8.4 min | T0 (code), T1 |
-|  | high | 47 | $0.76 | 10.6 min | - |
+|  | high | 54 | $2.15 | 10.5 min | T3, T4 |
+|  | medium | 50 | $1.05 | 8.1 min | T2 when in a hurry |
+|  | low | 34 | $0.52 | 6.1 min | - |
+| GPT-6.2 Sol | max | 49 | $1.22 | 17.5 min | - |
 |  | xhigh | 50 | $0.90 | 12.6 min | T2 |
-|  | max | 49 | $1.22 | 17.5 min | - |
-| GPT-6 Luna | medium | no data | no data | no data | T0 (non-code) |
-|  | max | 26 | $0.19 | 23.5 min | - |
-| Gemini Helium | low | 14 | $0.30 | 3.9 min | T0 (non-code) |
-|  | medium | 34 | $0.63 | 8.3 min | T0 (code) |
+|  | high | 47 | $0.76 | 10.6 min | - |
+|  | medium | 45 | $0.57 | 8.4 min | T0 (code), T1 |
+|  | low | 37 | $0.33 | 7.2 min | - |
+| GPT-6 Luna | max | 26 | $0.19 | 23.5 min | - |
+|  | medium | no data | no data | no data | T0 (non-code) |
+| Gemini Helium | xhigh | 50 | $1.72 | 15.7 min | T2; T3, T4 without Neon ⚠ |
 |  | high | 47 | $1.27 | 13.8 min | T1 |
-|  | xhigh | 50 | $1.72 | 15.7 min | T2; T3, T4 without Neon ⚠ |
-| Gemini 4 Neon | high | 55 | $4.10 | 23.3 min | - |
-|  | xhigh | 59 | $9.96 | 30.5 min | T3, T4 |
-| DeepSeek V4.1 Flash | low | no data | no data | no data | T0 |
+|  | medium | 34 | $0.63 | 8.3 min | T0 (code) |
+|  | low | 14 | $0.30 | 3.9 min | T0 (non-code) |
+| Gemini 4 Neon | xhigh | 59 | $9.96 | 30.5 min | T3, T4 |
+|  | high | 55 | $4.10 | 23.3 min | - |
+| DeepSeek V4.1 Flash | max | 49 | $0.43 | 19.4 min | T3, T4 in dsh ⚠ |
 |  | high | 47 | $0.36 | 16.8 min | T1, T2 ⚠ |
-|  | max | 49 | $0.43 | 19.4 min | T3, T4 in dsh ⚠ |
-| Kimi K3.1 Pro | low | no data | no data | no data | T0 |
+|  | low | no data | no data | no data | T0 |
+| Kimi K3.1 Pro | max | 49 | $2.94 | 41.8 min | - |
 |  | high | 39 | $2.50 | 23.4 min | T1–T4 ⚠ |
-|  | max | 49 | $2.94 | 41.8 min | - |
+|  | low | no data | no data | no data | T0 |
 
 Tiers are for code tasks unless marked "non-code"; T0 is the simplest and T4 the hardest. "-" means not used by default; ⚠ means the model is too weak for that tier and is used only when it is all you have. The native Kimi CLI cannot set a depth, so it runs at its default, high.
 
