@@ -1,6 +1,6 @@
 ---
 name: hq-update-models
-description: 维护 hq-orchestrator 插件仓库用：联网调研各厂商最新模型和评测，更新全模型对比表、插件支持的模型、各档位推荐的模型和思考深度，跑测试并开 PR。只在本仓库里由用户输入 /hq-update-models 运行。
+description: 维护 hq-orchestrator 插件仓库用：联网调研各厂商最新模型和评测，更新全模型对比表、插件支持的模型、各档位推荐的模型和思考深度，本地验证通过后合并并推送 main。只在本仓库里由用户输入 /hq-update-models 运行。
 disable-model-invocation: true
 ---
 
@@ -8,11 +8,11 @@ disable-model-invocation: true
 
 用法（只在 hq-orchestrator 仓库里运行）：
 
-- `/hq-update-models`：全部厂商，完整更新并开 PR。
+- `/hq-update-models`：全部厂商，完整更新，验证通过后合并并推送 main。
 - `/hq-update-models kimi deepseek`：只更新点名的厂商或模型。
 - `/hq-update-models --check`：只调研，报告有哪些变化和建议，不改文件。
 
-用户运行本命令即同意：改本仓库的文件、提交到新分支、开 PR。**不合并、不发版、不改版本号**，也不改用户本机的 `~/.hq/config.yaml` 和已装的模板。
+用户运行本命令即同意：改本仓库的文件，本地验证全部通过后直接合并到 main 并推送，不开 PR。**不发版、不改版本号**，也不改用户本机的 `~/.hq/config.yaml` 和已装的模板。
 
 ## 1. 看现状
 
@@ -61,6 +61,8 @@ disable-model-invocation: true
 
 ## 5. 验证和交付
 
-1. 先补或改 `tests/test_tier_effort.py`，再跑 `python3 -m unittest discover -s tests` 和 `bash tests/test_install.sh`；改了后端时再跑 `bash tests/test_cli_worker.sh`。失败先和改动前对比，只修自己引起的。
-2. 开新分支提交并推送，按仓库的 PR 模板开 PR。
-3. 回复用户：先说推荐变了什么、为什么；再列新增和下线的模型、没查到的项、需要用户决定的事和 PR 链接。没有值得改的变化时如实说，只更新查询日期，不硬改推荐。
+1. 在本地分支上提交。先补或改 `tests/test_tier_effort.py`。
+2. 先同步最新 main，确认改动没有超出本次更新的范围。
+3. 按 `.github/workflows/test.yml` 的步骤在本地验证（全部 `tests/test_*.sh` 和 `python3 -m unittest discover tests`）。失败先和改动前对比，修自己引起的。
+4. 全部通过才合并到 main 并推送。有没解决的失败时不合并，把分支推上去，向用户说明。
+5. 回复用户：先说推荐变了什么、为什么；再列新增和下线的模型、没查到的项、需要用户决定的事和提交号。没有值得改的变化时如实说，只更新查询日期，不硬改推荐。

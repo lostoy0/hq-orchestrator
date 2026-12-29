@@ -27,6 +27,15 @@
 
 ## 未发布
 
+### 补全模型数据更新命令的说明，改为验证后直接推 main
+- **改动**（两份 README 的命令速查、新增“定期更新模型对比数据”一节、仓库结构；`.claude/skills/hq-update-models/SKILL.md`；`references/model-data.md`“更新办法”）：写明 `/hq-update-models` 的用法、限制和建议频率；完成后不再开 PR，本地验证全部通过后合并推送 main，仍不发版、不改版本号。
+- **原因/假设**：用户找不到这个命令；原有的“开 PR”与本仓库现行合并方式不一致。
+- **验收指标**：下一次运行该命令时按新方式交付。
+- **验收判定**：不适用（只是文档和维护命令说明，没有对应指标）。
+- **验证方式**：观察，到期 2027-03-15。
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ### 外派任务自审有上限，复盘按难度推荐默认搭配
 - **改动**（`skills/hq/scripts/federated-locks.py` 的提示词；`coord_exec.py` 的 `beat --review-round`；`coord.py` 的 `health`、`save_facts`；`dispatch.py` 的通知；`record.py` 的 `register --retry`、`finish`；`metrics.py` 新增 3k 节；`references/dispatch.md` 第 4–6、8 节、`review-protocol.md` 第 8 节、`federated-sessions.md`、`metrics-schema.md`；`hq-retro/SKILL.md` 复盘清单第 9 项；`SKILL.md` 第 7 步；`calibration.md` 规则 10）：
   - 执行端自审最多 2 轮，风险 2 的任务 3 轮；到上限还没过就停下，按 PARTIAL 交回。每轮开审前报轮数，状态里能看到；超过上限还在审，标“自审过多该收回”并通知主会话。

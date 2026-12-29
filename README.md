@@ -75,6 +75,7 @@ Other ways to install (in-project copies, cloud sessions, manual copying and mor
 | `/hq-research`, `/hq-prd`, `/hq-design`, `/hq-arch`, `/hq-plan` | Stage skills: research, requirements, design, architecture, plan. Examples for every option: [Stage skill options](#stage-skill-options) | `/hq-research a budgeting app for indie developers`<br>`/hq-plan --release MVP` |
 | `/hq-blueprint` | Run the stages above in one go and write a project blueprint | `/hq-blueprint a budgeting app for indie developers` |
 | `/hq-launch` | Launch readiness check against a 46-item checklist | `/hq-launch --release R1` |
+| `/hq-update-models [vendor…] [--check]` | Update the model comparison data and tier recommendations. **Only works in a session on this repository**; not installed with the plugin. See [Keeping the model data current](#keeping-the-model-data-current) | `/hq-update-models`<br>`/hq-update-models --check` |
 
 Installed as a Claude Code plugin, the commands carry a prefix, such as `/hq-orchestrator:hq`.
 
@@ -996,6 +997,21 @@ Coding scores of each vendor's strongest model in public benchmarks, as of 2026-
 - **DeepSeek and Kimi work better as assist workers**: let one of the hosts above coordinate and review, and hand them the simple tasks. DeepSeek scores lower but is very cheap, so it is good value for T1 code; Kimi mainly makes sense for using up a subscription you already have.
 - When a model is too weak for a task's tier, hq flags it with `⚠`. It does not quietly lower the tier or the review bar.
 - Rankings change as models ship, and benchmarks are not your project. Full data, sources and gaps are in `skills/hq/references/model-data.md`; use `/hq-retro` to see the real first-pass rate on your own work.
+- The table is a snapshot of that date; the next section says how to update it.
+
+### Keeping the model data current
+
+Vendors release new models often, so the comparison table and tier recommendations go stale. Run this about once a month, or when an important model ships. Open a Claude Code session on the hq-orchestrator repository and type:
+
+| Command | What it does |
+|---|---|
+| `/hq-update-models` | Researches the latest models and benchmarks of every vendor, then updates the [comparison data](skills/hq/references/model-data.md), supported models and per-tier recommendations |
+| `/hq-update-models kimi deepseek` | Updates only the named vendors or models |
+| `/hq-update-models --check` | Only researches and reports changes and suggestions; edits nothing |
+
+- The two forms that edit files merge and push straight to main once every local check passes; no PR is opened.
+- No release and no version bump. Your `~/.hq/config.yaml` and installed templates are left alone, and choices marked as the user's decision are not changed automatically.
+- This command maintains this repository. It is not installed with the plugin, so it does not work in other projects.
 
 ## Design highlights
 
@@ -1074,7 +1090,7 @@ Scripts (skills/hq/scripts/)
   record.py                              run records: batch registration, delivery states kept apart, facts filled at finish with only judgement typed in, validated on write, running alerts, ledger task table
 
 Repository maintenance (not installed with the plugin)
-  .claude/skills/hq-update-models/       /hq-update-models: researches the latest models online, updates the data tables, supported models and recommended depths, opens a PR
+  .claude/skills/hq-update-models/       /hq-update-models: researches the latest models online, updates the data tables, supported models and recommended depths, merges into main after local checks
 
 Adapters and installation
   scripts/bump-version.sh                release: updates every version number in one go (--check only verifies)

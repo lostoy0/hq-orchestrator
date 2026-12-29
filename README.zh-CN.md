@@ -75,6 +75,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.32.0/ins
 | `/hq-research`、`/hq-prd`、`/hq-design`、`/hq-arch`、`/hq-plan` | 阶段技能：调研、需求、设计、架构、计划。每个参数的例子见[阶段技能的参数](#阶段技能的参数) | `/hq-research 给独立开发者用的记账 App`<br>`/hq-plan --release MVP` |
 | `/hq-blueprint` | 一键跑完上面的阶段，产出项目蓝图 | `/hq-blueprint 给独立开发者用的记账 App` |
 | `/hq-launch` | 上线前按 46 项清单检查 | `/hq-launch --release R1` |
+| `/hq-update-models [厂商…] [--check]` | 更新模型对比数据和选档推荐。**只能在本仓库的会话里用**，不随插件安装。详见[定期更新模型对比数据](#定期更新模型对比数据) | `/hq-update-models`<br>`/hq-update-models --check` |
 
 用插件方式装在 Claude Code 里时，命令带前缀，如 `/hq-orchestrator:hq`。
 
@@ -996,6 +997,21 @@ PLAYBOOK 的 `runs_persist`：
 - **DeepSeek、Kimi 更适合当辅助**：由上面的宿主统筹和审核，把简单任务交给它们。DeepSeek 得分较低但单价很低，做 T1 级代码任务划算；Kimi 主要适合用掉已有的订阅额度。
 - 模型弱于任务档位时，hq 会标 `⚠` 说明，不会悄悄降低任务档位或审核要求。
 - 排名会随新模型变化，评测也不是你的项目。完整数据、来源和没查到的项见 `skills/hq/references/model-data.md`；用 `/hq-retro` 看自己项目里的实际一次通过率。
+- 上表是查询当天的数据，更新方法见下一节。
+
+### 定期更新模型对比数据
+
+各厂商常发新模型，对比表和选档推荐会过时，建议大约每月运行一次，或在有重要新模型发布时运行。在 hq-orchestrator 仓库里开一个 Claude Code 会话，输入：
+
+| 命令 | 做什么 |
+|---|---|
+| `/hq-update-models` | 联网调研全部厂商的最新模型和评测，更新[对比表](skills/hq/references/model-data.md)、支持的模型和各档推荐 |
+| `/hq-update-models kimi deepseek` | 只更新点名的厂商或模型 |
+| `/hq-update-models --check` | 只调研并报告变化和建议，不改任何文件 |
+
+- 会改文件的两种用法在本地验证全部通过后，直接合并并推送 main，不开 PR。
+- 不发版、不改版本号；不改你本机的 `~/.hq/config.yaml` 和已装的模板；注明“用户的决定”的选项不自动改。
+- 这是维护本仓库用的命令，不随插件安装，在别的项目里用不了。
 
 ## 设计要点
 
@@ -1074,7 +1090,7 @@ PLAYBOOK 的 `runs_persist`：
   record.py                              运行记录：整批登记、交付状态分开记、收尾补事实只填判断、写入即校验、运行中告警、渲染台账任务表
 
 维护仓库用（不随插件安装）
-  .claude/skills/hq-update-models/       /hq-update-models：联网调研最新模型，更新对比表、支持的模型和推荐深度，开 PR
+  .claude/skills/hq-update-models/       /hq-update-models：联网调研最新模型，更新对比表、支持的模型和推荐深度，验证后合并推送 main
 
 适配器与安装
   scripts/bump-version.sh                发版：一次改齐各处版本号（--check 只核对）
