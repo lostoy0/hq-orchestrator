@@ -48,7 +48,10 @@ class RecommendTest(unittest.TestCase):
                        ("deepseek-official/deepseek-flash", "deepseek-flash"), ("opencode/deepseek-v4.1-flash-free", "deepseek-flash"),
                        ("deepseek-v4-pro", "deepseek-pro"), ("kimi-code/k3.1-pro", "kimi-k3.1-pro"), ("k3.1-pro[1m]", "kimi-k3.1-pro"),
                        ("glm-5.3-flash", "glm-5.3-flash"), ("z/glm-5.3", "glm-5.3"), ("gemini-4-hydrogen-xhigh", "gemini-hydrogen"),
-                       ("opencode/big-pickle", None),
+                       ("kimi-code/k3.2-flash", "kimi-k3.2-flash"), ("k3.2-flash[1m]", "kimi-k3.2-flash"),
+                       ("z/glm-5.4", "glm-5.4"), ("qwen4-max", "qwen4-max"), ("qwen3.8-max", "qwen3.8-max"),
+                       ("qwen4-max#xhigh", "qwen4-max"), ("qwen3.8-flash", None),
+                       ("gemini-4-argon", "gemini-carbon"), ("opencode/big-pickle", None),
                        ("kimi-code/k3", None), ("gpt-7-sol", None), ("claude-opus-6", None)):
             self.assertEqual(te.recommend("T2", m)["family"], fam, m)
         r = te.recommend("T3", "kimi-code/k3")
@@ -66,6 +69,22 @@ class RecommendTest(unittest.TestCase):
         self.assertFalse(te.recommend("T1", "deepseek-v4-pro")["fit"])
         self.assertTrue(te.recommend("T1", "deepseek-flash")["fit"])
         self.assertFalse(te.recommend("T1", "kimi-code/k3.1-pro")["fit"])
+
+    def test_data_checked_on_2026_12_28(self):
+        # new models: composite scores only, so code is unknown and other work stops at T0
+        for m in ("k3.2-flash", "glm-5.4", "qwen4-max", "gpt-6.1-terra"):
+            self.assertIsNone(te.recommend("T0", m)["fit"], m)
+            self.assertTrue(te.recommend("T0", m, kind="docs")["fit"], m)
+            self.assertFalse(te.recommend("T1", m, kind="docs")["fit"], m)
+        self.assertEqual(self.efforts("k3.2-flash"), ["high"] * 5)           # no code score: not low, not max
+        self.assertEqual(self.efforts("k3.2-flash", kind="docs"), ["low", "high", "high", "high", "high"])
+        self.assertTrue(te.recommend("T0", "grok-4.7", kind="docs")["fit"])
+        self.assertFalse(te.recommend("T1", "grok-4.7", kind="docs")["fit"])
+        # only a max score is left for GLM-5.3-Flash, and max alone does not count
+        self.assertIsNone(te.recommend("T0", "glm-5.3-flash", kind="docs")["fit"])
+        # retired on 2026-12-15, requests are routed to (and billed as) Carbon
+        self.assertNotIn("gemini-argon", [f[0] for f in te.FAMILIES])
+        self.assertEqual(self.efforts("gemini-4-argon"), self.efforts("gemini-4-carbon"))
 
     def test_every_family_is_documented(self):
         with open(os.path.join(ROOT, "skills", "hq", "references", "model-data.md"), encoding="utf-8") as f:
@@ -120,6 +139,12 @@ class PlatformTest(unittest.TestCase):
         for s in ("cursor", "codex,opencode", "auto,codex", ","):
             with self.assertRaises(ValueError):
                 te.pick("T2", s)
+
+    def test_kimi_examples_do_not_use_the_retiring_model(self):
+        # kimi-for-coding-highspeed leaves Kimi Code on 2027-01-12
+        for p in ("README.md", "README.zh-CN.md", "skills/hq/references/hosts/kimi.md"):
+            with open(os.path.join(ROOT, p), encoding="utf-8") as f:
+                self.assertNotIn("T0=kimi-code/kimi-for-coding-highspeed", f.read(), p)
 
     def test_platform_models_are_known_and_in_the_host_docs(self):
         docs = {"claude": "claude-code", "codex": "codex", "antigravity": "antigravity", "deepseek": "deepseek", "kimi": "kimi"}

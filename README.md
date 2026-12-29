@@ -354,7 +354,7 @@ It only saves (no run): writes `~/.hq/config.yaml`, fills the codex models per t
 ```
 To add Kimi as a second worker (native Kimi Code CLI, run `kimi login` first; the claude CLI route is in "Complete examples for each assist model" below):
 ```
-/hq --assist kimi --assist-models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro --save
+/hq --assist kimi --assist-models T0=kimi-code/k3.1-pro,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro --save
 /hq --assist codex,kimi --save
 ```
 Let assist workers take T3 or T4 as well (the default stops at T2; T3/T4 output always gets an independent review and failures go back to the host):
@@ -456,17 +456,17 @@ Two routes; pick one (details in `skills/hq/references/hosts/kimi.md`).
 **Route 1: the native Kimi Code CLI.** CLI behavior verified on a real machine (kimi 2.7.3); Kimi models need an account with a Kimi Code subscription (the test account had none and got 403, so the models themselves are unconfirmed). Needs: Kimi Code CLI installed and `kimi login`. Model names are the aliases in `~/.kimi-code/config.toml` (list them with `grep '^\[models' ~/.kimi-code/config.toml`). Note: **no sandbox**; print mode allows every file, command and network access, so do not hand it read-only tasks. The CLI has no effort flag; each model runs at its default effort, so leave effort out.
 
 ```
-/hq --assist kimi --assist-models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro --save
+/hq --assist kimi --assist-models T0=kimi-code/k3.1-pro,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro --save
 ```
 ```bash
-python3 "$S" set --scope user --use kimi --profile kimi --models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro
+python3 "$S" set --scope user --use kimi --profile kimi --models T0=kimi-code/k3.1-pro,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro
 ```
 ```yaml
 assist:
   use: [kimi]
   profiles:
     kimi:
-      models: {T0: kimi-code/kimi-for-coding-highspeed, T1: kimi-code/k3.1-pro, T2: kimi-code/k3.1-pro}
+      models: {T0: kimi-code/k3.1-pro, T1: kimi-code/k3.1-pro, T2: kimi-code/k3.1-pro}
 ```
 
 **Route 2: the claude CLI against the Anthropic-compatible API** (pay-as-you-go Moonshot API key). **Compiled from public docs, not run on a real machine**; take the API address and model names from the Moonshot console. First create the key file with mode 600:
@@ -600,7 +600,7 @@ assist:
     antigravity:
       models: {T0: gemini-helium-medium, T1: gemini-helium-high, T2: gemini-helium-xhigh}
     kimi:                 # native Kimi Code CLI; for the claude CLI route add cli: claude and env_file
-      models: {T0: kimi-code/kimi-for-coding-highspeed, T1: kimi-code/k3.1-pro, T2: kimi-code/k3.1-pro}
+      models: {T0: kimi-code/k3.1-pro, T1: kimi-code/k3.1-pro, T2: kimi-code/k3.1-pro}
 ```
 
 ## Cross-model task packs: one coordinator, any model doing the work
@@ -983,12 +983,12 @@ Entirely voluntary, never uploaded automatically:
 
 **The quality and efficiency of hq depend first on the models you can use.** The plugin picks a suitable model and thinking depth from what is available; it cannot close the gap between models. On a host with weaker models, the same goal usually takes more rework, and hard tasks may not be done well.
 
-Coding scores of each vendor's strongest model in public benchmarks, as of 2026-12-22 (Artificial Analysis Coding Agent Index v2.1; the costliest `max` depth is excluded, its score is in parentheses):
+Coding scores of each vendor's strongest model in public benchmarks, as of 2026-12-28 (Artificial Analysis Coding Agent Index v2.1; the costliest `max` depth is excluded, its score is in parentheses):
 
 | Model | Coding score | Cost per task | Suggested tiers |
 |---|---|---|---|
 | Claude Opus 5.6 | 60 (60) | $3.11 | T0–T4 |
-| Gemini 4 Neon | 59 (no max) | $6.86 | T0–T4 |
+| Gemini 4 Neon | 59 (no max) | $9.96 | T0–T4 |
 | GPT-6.3 Astra | 54 (55) | $2.15 | T0–T4 |
 | DeepSeek V4.1 Flash | 47 (49) | $0.36 | Code up to T1, other work T0 |
 | Kimi K3.1 Pro | 39 (49) | $2.50 | T0 |

@@ -354,7 +354,7 @@ cost_weight: …            # 各计费方的额度成本，影响拿不准难�
 ```
 加 Kimi 作为第二个辅助（原生 Kimi Code CLI，先 `kimi login`；经 claude CLI 的接法见下面“各辅助模型的完整示例”）：
 ```
-/hq --assist kimi --assist-models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro --save
+/hq --assist kimi --assist-models T0=kimi-code/k3.1-pro,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro --save
 /hq --assist codex,kimi --save
 ```
 让辅助也承接 T3 或 T4（默认只到 T2；T3、T4 的产出一律另派独立审核，失败由主宿主接手）：
@@ -456,17 +456,17 @@ assist:
 **接法一：原生 Kimi Code CLI**。CLI 行为已实机核实（kimi 2.7.3）；Kimi 模型需要账号有 Kimi Code 订阅（实测账号没有订阅，返回 403，模型本身待确认）。前提：装好 Kimi Code CLI 并 `kimi login`。模型名是 `~/.kimi-code/config.toml` 里的别名（`grep '^\[models' ~/.kimi-code/config.toml` 查看）。注意：**没有沙箱**，打印模式自动放行全部文件、命令和网络，不能交只读任务；命令行不支持思考深度，按模型默认深度跑，不用填 effort。
 
 ```
-/hq --assist kimi --assist-models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro --save
+/hq --assist kimi --assist-models T0=kimi-code/k3.1-pro,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro --save
 ```
 ```bash
-python3 "$S" set --scope user --use kimi --profile kimi --models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro
+python3 "$S" set --scope user --use kimi --profile kimi --models T0=kimi-code/k3.1-pro,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro
 ```
 ```yaml
 assist:
   use: [kimi]
   profiles:
     kimi:
-      models: {T0: kimi-code/kimi-for-coding-highspeed, T1: kimi-code/k3.1-pro, T2: kimi-code/k3.1-pro}
+      models: {T0: kimi-code/k3.1-pro, T1: kimi-code/k3.1-pro, T2: kimi-code/k3.1-pro}
 ```
 
 **接法二：经 claude CLI 接 Anthropic 兼容接口**（按量计费的 Moonshot API Key）。**只按公开资料整理，未实机运行**；接口地址和模型名以 Moonshot 控制台为准。先建好权限 600 的密钥文件：
@@ -600,7 +600,7 @@ assist:
     antigravity:
       models: {T0: gemini-helium-medium, T1: gemini-helium-high, T2: gemini-helium-xhigh}
     kimi:                 # 原生 Kimi Code CLI；经 claude CLI 时加 cli: claude 和 env_file
-      models: {T0: kimi-code/kimi-for-coding-highspeed, T1: kimi-code/k3.1-pro, T2: kimi-code/k3.1-pro}
+      models: {T0: kimi-code/k3.1-pro, T1: kimi-code/k3.1-pro, T2: kimi-code/k3.1-pro}
 ```
 
 ## 跨模型外部任务包：一个主会话，任意模型并行干活
@@ -983,12 +983,12 @@ PLAYBOOK 的 `runs_persist`：
 
 **hq 的产出质量和效率首先取决于你能用的模型。** 插件只能在这些模型里挑较合适的模型和思考深度，不能抹平模型之间的差距。同一个目标，在模型较弱的宿主里跑，返工通常更多，难任务可能做不好。
 
-按 2026-12-22 查到的公开评测，各家最强模型的代码得分如下（Artificial Analysis Coding Agent Index v2.1；不含最贵的 `max` 深度，括号里是 `max` 的得分）：
+按 2026-12-28 查到的公开评测，各家最强模型的代码得分如下（Artificial Analysis Coding Agent Index v2.1；不含最贵的 `max` 深度，括号里是 `max` 的得分）：
 
 | 模型 | 代码得分 | 每任务花费 | 建议承接 |
 |---|---|---|---|
 | Claude Opus 5.6 | 60（60） | $3.11 | T0–T4 |
-| Gemini 4 Neon | 59（没有 max） | $6.86 | T0–T4 |
+| Gemini 4 Neon | 59（没有 max） | $9.96 | T0–T4 |
 | GPT-6.3 Astra | 54（55） | $2.15 | T0–T4 |
 | DeepSeek V4.1 Flash | 47（49） | $0.36 | 代码到 T1，其他任务到 T0 |
 | Kimi K3.1 Pro | 39（49） | $2.50 | T0 |

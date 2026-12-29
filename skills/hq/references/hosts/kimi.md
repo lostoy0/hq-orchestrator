@@ -42,13 +42,13 @@ Kimi 在 hq 里**不是宿主**，而是**辅助执行者**：主宿主（运行
 
 | 档位 | 模型 | 说明 |
 |---|---|---|
-| T0 | `kimi-code/kimi-for-coding-highspeed` | K2.7 Code Highspeed，快 |
+| T0 | `kimi-code/k3.1-pro` | 原来的 `kimi-for-coding-highspeed`（K2.7）2027-01-12 20:00（UTC+8）下线，不再推荐。本机列出 K3.2 Flash 后，非代码的 T0 建议换成它（官方模型名 `k3.2-flash`，别名以本机为准） |
 | T1 | `kimi-code/k3.1-pro` | K3.1 Pro（官方文档写 K3 即将从 Kimi Code 下线、改用它；套餐没有它时先用 `kimi-code/k3`） |
 | T2 | `kimi-code/k3.1-pro` | 同上 |
 | T3（需授权） | `kimi-code/k3.1-pro` | K3.1 Pro |
 | T4（需授权） | `kimi-code/k3.1-pro` | K3.1 Pro；和 T3 相同，升档无效时按 `calibration.md` 规则 5 处理 |
 
-**路径二（经 claude CLI）**：模型名按 Kimi Code 官方文档（2026-12-21 存档）：`k3.1-pro`、`k3.1-pro-highspeed`、`kimi-for-coding`（K2.8 Preview）、`kimi-for-coding-highspeed`，能用哪些看套餐。官方给的 Claude Code 深度对应是 low→low、medium 和 high→high、xhigh 和 max→max，所以 T0 传 `low`，其余传 `high`；**不要传 `xhigh`**，它等于 Kimi 的 `max`。
+**路径二（经 claude CLI）**：模型名按 Kimi Code 官方文档（2026-12-28 查询）：`k3.2-flash`、`k3.1-pro`、`k3.1-pro-highspeed`（额度按 2 倍算）、`kimi-for-coding`（现为 K2.8 Preview，2027-01-12 20:00 UTC+8 起指向 K3.2 Flash）；`kimi-for-coding-highspeed` 同一时间下线，不要再用。非代码的 T0 用 `k3.2-flash`，其余用 `k3.1-pro`，能用哪些看套餐。官方给的 Claude Code 深度对应是 low→low、medium 和 high→high、xhigh 和 max→max，所以非代码的 T0 传 `low`，其余传 `high`；**不要传 `xhigh`**，它等于 Kimi 的 `max`。
 
 **能力和深度**（代码分为 Artificial Analysis Coding Agent Index v2.1，在 Kimi Code CLI 里实测；全部数据见 `../model-data.md`）：
 
@@ -59,11 +59,12 @@ Kimi 在 hq 里**不是宿主**，而是**辅助执行者**：主宿主（运行
 
 - **K3.1 Pro 在 high 下够不到 T1（约 45 分）**：T1 及以上派给它时标 `⚠`。同样价位 sonnet 5.6/low 是 48 分、$0.51，所以 Kimi 只适合用掉已有的订阅额度，不适合为省钱或 T3、T4 开。
 - 用户明确要求 `max` 时，在 `config.toml` 的 `[models."<别名>".overrides]` 写 `default_effort = "max"`（官方文档的写法，未实机验证）：多 10 分，花费多约 18%，用时多约 79%。
+- **K3.2 Flash**（2026-12-21 发布）没有代码分，不判断能否做代码；综合分 low 28、high 39、max 44，max 和 K3.1 Pro 的 43 相当，每任务花费约为三分之一（$1.64 对 $4.55）。非代码任务最高到 T0。
 - K2.7 Code Highspeed、K2.8 Preview 和 K3 没有现行口径的数据，不判断胜任档位。
 
 **本节映射的核实状态**（与 `calibration.md`“各宿主映射”的核实状态表同步改；不做每批探测）：
-- 核实日期：2026-12-08（路径一 kimi 2.7.3 实机：模型别名取自账号的 `config.toml`）；2026-12-22（模型名、深度级别和 K3 下线，只读官方文档）
-- 待核实项：路径一表里的 Kimi 模型还没用有 Kimi Code 订阅的账号实跑；路径二的 `--effort` 按官方对应表写，未实跑
+- 核实日期：2026-12-08（路径一 kimi 2.7.3 实机：模型别名取自账号的 `config.toml`）；2026-12-22；2026-12-28（模型名、深度级别和下线日期，只读官方文档）
+- 待核实项：路径一表里的 Kimi 模型还没用有 Kimi Code 订阅的账号实跑；K3.2 Flash 在原生 CLI 里的别名（2026-12-28 本机还没列出）；路径二的 `--effort` 按官方对应表写，未实跑
 
 ## 4. 配置
 
@@ -73,18 +74,18 @@ Kimi 在 hq 里**不是宿主**，而是**辅助执行者**：主宿主（运行
 2. 在主宿主会话里一条命令配好（`--save` 对所有项目生效，换成 `--save-project` 只对当前项目生效）。profile 名就叫 `kimi` 且不写 `cli` 时用的就是原生 CLI：
 
 ```
-/hq --assist kimi --assist-models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro --save
+/hq --assist kimi --assist-models T0=kimi-code/k3.1-pro,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro --save
 /hq --assist codex,kimi --save        # 想让 codex 优先、kimi 兜底时再执行这一条
 ```
 
-终端里等价的命令是 `python3 <hq 技能目录>/scripts/assist-config.py set --scope user --use kimi --profile kimi --models T0=kimi-code/kimi-for-coding-highspeed,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro`。写进文件的内容：
+终端里等价的命令是 `python3 <hq 技能目录>/scripts/assist-config.py set --scope user --use kimi --profile kimi --models T0=kimi-code/k3.1-pro,T1=kimi-code/k3.1-pro,T2=kimi-code/k3.1-pro`。写进文件的内容：
 
 ```yaml
 assist:
   use: [kimi]
   profiles:
     kimi:
-      models: {T0: kimi-code/kimi-for-coding-highspeed, T1: kimi-code/k3.1-pro, T2: kimi-code/k3.1-pro}
+      models: {T0: kimi-code/k3.1-pro, T1: kimi-code/k3.1-pro, T2: kimi-code/k3.1-pro}
 ```
 
 - 不需要 `env_file`，用 `kimi login` 的登录态。以前按路径二保存过 `cli: claude` 的 kimi profile 会照旧走 claude；要换成原生 CLI，用 `--profile kimi --cli kimi` 再保存一次。
