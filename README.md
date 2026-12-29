@@ -983,20 +983,55 @@ Entirely voluntary, never uploaded automatically:
 
 **The quality and efficiency of hq depend first on the models you can use.** The plugin picks a suitable model and thinking depth from what is available; it cannot close the gap between models. On a host with weaker models, the same goal usually takes more rework, and hard tasks may not be done well.
 
-Coding scores of each vendor's strongest model in public benchmarks, as of 2026-12-28 (Artificial Analysis Coding Agent Index v2.1; the costliest `max` depth is excluded, its score is in parentheses):
+The models hq actually recommends, at each thinking depth, from public benchmarks compiled on 2026-12-28 (Artificial Analysis Coding Agent Index v2.1; a few models keep their 12-22 figures). Costs are at API prices, which is not the same as subscription quota use.
 
-| Model | Coding score | Cost per task | Suggested tiers |
-|---|---|---|---|
-| Claude Opus 5.6 | 60 (60) | $3.11 | T0–T4 |
-| Gemini 4 Neon | 59 (no max) | $9.96 | T0–T4 |
-| GPT-6.3 Astra | 54 (55) | $2.15 | T0–T4 |
-| DeepSeek V4.1 Flash | 47 (49) | $0.36 | Code up to T1, other work T0 |
-| Kimi K3.1 Pro | 39 (49) | $2.50 | T0 |
+| Model | Thinking depth | Coding score | Cost per task | Time per task | Tiers where hq uses it |
+|---|---|---|---|---|---|
+| Claude Opus 5.6 | low | 57 | $1.56 | 13.4 min | T2 |
+|  | medium | 58 | $1.64 | 14.9 min | T3, T4 |
+|  | high | 59 | $2.06 | 18.2 min | One try when a T3/T4 task stays unsolved |
+|  | xhigh | 60 | $3.11 | 24.3 min | - |
+|  | max | 60 | $10.92 | 66 min | - |
+| Claude Sonnet 5.6 | low | 48 | $0.51 | 12.9 min | T0 (code, lookups), T1 |
+|  | medium | 50 | $0.66 | 15.4 min | Step up from T1 when unsure |
+|  | high | 54 | $1.00 | 17.6 min | - |
+|  | xhigh | 57 | $1.68 | 24.1 min | - |
+|  | max | 57 | $3.93 | 42.1 min | - |
+| Claude Haiku 5.5 | low | no data | no data | no data | T0 (renames, formatting, copy and config) |
+|  | max | 30 | $2.25 | 78 min | - |
+| GPT-6.3 Astra | low | 34 | $0.52 | 6.1 min | - |
+|  | medium | 50 | $1.05 | 8.1 min | T2 when in a hurry |
+|  | high | 54 | $2.15 | 10.5 min | T3, T4 |
+|  | xhigh | 54 | $3.35 | 14.4 min | - |
+|  | max | 55 | $6.20 | 22.7 min | - |
+| GPT-6.2 Sol | low | 37 | $0.33 | 7.2 min | - |
+|  | medium | 45 | $0.57 | 8.4 min | T0 (code), T1 |
+|  | high | 47 | $0.76 | 10.6 min | - |
+|  | xhigh | 50 | $0.90 | 12.6 min | T2 |
+|  | max | 49 | $1.22 | 17.5 min | - |
+| GPT-6 Luna | medium | no data | no data | no data | T0 (non-code) |
+|  | max | 26 | $0.19 | 23.5 min | - |
+| Gemini Helium | low | 14 | $0.30 | 3.9 min | T0 (non-code) |
+|  | medium | 34 | $0.63 | 8.3 min | T0 (code) |
+|  | high | 47 | $1.27 | 13.8 min | T1 |
+|  | xhigh | 50 | $1.72 | 15.7 min | T2; T3, T4 without Neon ⚠ |
+| Gemini 4 Neon | high | 55 | $4.10 | 23.3 min | - |
+|  | xhigh | 59 | $9.96 | 30.5 min | T3, T4 |
+| DeepSeek V4.1 Flash | low | no data | no data | no data | T0 |
+|  | high | 47 | $0.36 | 16.8 min | T1, T2 ⚠ |
+|  | max | 49 | $0.43 | 19.4 min | T3, T4 in dsh ⚠ |
+| Kimi K3.1 Pro | low | no data | no data | no data | T0 |
+|  | high | 39 | $2.50 | 23.4 min | T1–T4 ⚠ |
+|  | max | 49 | $2.94 | 41.8 min | - |
 
-- **Run hard T3 and T4 tasks on Claude Code, Codex, or Antigravity with Gemini 4 Neon.** Gemini Helium, the default suggestion on Antigravity, scores 50 and suits work up to T2.
+Tiers are for code tasks unless marked "non-code"; T0 is the simplest and T4 the hardest. "-" means not used by default; ⚠ means the model is too weak for that tier and is used only when it is all you have. The native Kimi CLI cannot set a depth, so it runs at its default, high.
+
+- **Deeper thinking does not always pay off**: from low to max, Opus gains only 3 points for 7 times the cost and about 5 times the time. Depth helps Sonnet more, from 48 at low to 57 at xhigh.
+- **The top score is not always the best fit**: Neon / xhigh scores just 1 point above Opus / medium, at about 6 times the cost and 30 minutes per task instead of 15.
+- **Run hard T3 and T4 tasks on Claude Code, Codex, or Antigravity with Gemini 4 Neon.** Gemini Helium tops out at 50 and suits work up to T2.
 - **DeepSeek and Kimi work better as assist workers**: let one of the hosts above coordinate and review, and hand them the simple tasks. DeepSeek scores lower but is very cheap, so it is good value for T1 code; Kimi mainly makes sense for using up a subscription you already have.
 - When a model is too weak for a task's tier, hq flags it with `⚠`. It does not quietly lower the tier or the review bar.
-- Rankings change as models ship, and benchmarks are not your project. Full data, sources and gaps are in `skills/hq/references/model-data.md`; use `/hq-retro` to see the real first-pass rate on your own work.
+- Rankings change as models ship, and benchmarks are not your project. Other models, the general-purpose scores (which apply to non-code tasks), sources and gaps are in [model-data.md](skills/hq/references/model-data.md); use `/hq-retro` to see the real first-pass rate on your own work.
 - The table is a snapshot of that date; the next section says how to update it.
 
 ### Keeping the model data current

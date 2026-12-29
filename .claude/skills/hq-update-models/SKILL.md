@@ -54,8 +54,10 @@ disable-model-invocation: true
 | 子代理模板的深度 | `adapters/tiers.tsv`，改后运行 `bash adapters/render.sh --all` |
 | CLI 支持哪些模型和深度 | `skills/hq/scripts/backends/*.sh` |
 | 包头的深度设置提示 | `skills/hq/scripts/federated-locks.py` 的 `EFFORT_HINTS` |
-| 示例里的模型名、“不同模型的效果差距”一节 | `README.md` 和 `README.zh-CN.md`，两份同步 |
+| 示例里的模型名、“不同模型的效果差距”一节（表和表下结论，见表后说明） | `README.md` 和 `README.zh-CN.md`，两份同步 |
 | 改动记录 | `CHANGELOG.md`“未发布” |
+
+README“不同模型的效果差距”的表每次更新数据时一起改：只列 `PLATFORMS` 里的模型，每个思考深度一行（代码得分、每任务花费、用时、hq 用在哪一档）。有数据的深度和 hq 用到的深度都要列，数字照抄 `model-data.md` 的代码分表，查不到写“没有数据”，不估。“用在哪一档”对照 `PLATFORMS`、`FAMILIES`、`CODE_T0` 和各宿主文档第 3 节。表下结论里的分差、倍数和表尾日期也要重算。
 
 用旧模型名全仓库搜一遍，避免漏改。`.claude/skills/hq*` 里带 `.hq-install.json` 的是发版时生成的副本，不要手改。没实机跑过的写明“未实跑”。
 
