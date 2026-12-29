@@ -60,8 +60,12 @@ import coord_exec as cx                                     # noqa: E402
 from coord_exec import CoordError, dump, now_utc, scrub     # noqa: E402
 
 LOCAL_CLI = {"claude": "claude", "codex": "codex", "antigravity": "antigravity", "deepseek": "dsh"}
-PLATFORM_WIDE = ("cli_missing", "cli_outdated", "untrusted_dir", "not_logged_in", "quota", "project_not_found", "busy", "cloud_disabled")
-BUSY_WAIT_S = 600
+PLATFORM_WIDE = ("cli_missing", "cli_outdated", "untrusted_dir", "not_logged_in", "quota", "project_not_found", "busy", "cloud_disabled",
+                 "project_mismatch", "project_unconfirmed", "env_full", "resource_exhausted")
+PROJECT = ("project_not_found", "project_mismatch", "project_unconfirmed")      # 用户建好项目就好了
+FULL = ("env_full", "resource_exhausted")                                       # 平台没收下消息；等一等会好
+BUSY_WAIT_S = float(os.environ.get("HQ_RECHECK_S", 600))           # 过多久再试；项目和名额的问题每次加倍，最长 6 倍
+SENT_S = 20                  # 输入提示词以后，最多等这么久看 agy 收下没有
 BEAT_S = float(os.environ.get("HQ_BEAT_S", hq.BEAT_MIN * 60))      # 隔多久报一次“派发器还在、本机任务还在跑”
 MAX_FAILS = 3
 PLAN_MAX_MIN = 720           # --plan 最多等这么久，兜底
@@ -147,6 +151,20 @@ class Terminal:
                 self.raw += data
                 if len(self.raw) > 400000:                   # 开头留着：“会话已建好”那一行在开头，丢了就会把模型的话当成报错
                     self.raw = self.raw[:50000] + self.raw[-300000:]
+
+    def type(self, text):
+        """Type one line and press Enter. OSError when the CLI does not read it; without the Enter nothing is sent."""
+        with self.lock:
+            paste = self.raw.rfind(b"\x1b[?2004h") > self.raw.rfind(b"\x1b[?2004l")
+        data = text.encode("utf-8")
+        data = b"\x1b[200~" + data + b"\x1b[201~" if paste else data
+        for part in [data[i:i + 256] for i in range(0, len(data), 256)] + [b"\r"]:
+            if part == b"\r":
+                time.sleep(0.3)                              # 和正文分开送，免得被当成粘贴内容里的换行
+            if not select.select([], [self.fd], [], 10)[1]:
+                raise OSError("CLI 不接收输入")
+            while part:
+                part = part[os.write(self.fd, part):]
 
     def text(self):
         with self.lock:
@@ -457,9 +475,12 @@ class Dispatcher:
         self.retry = {x.strip() for x in a.retry.split(",")} if a.retry else set()
         self.active, self.blocked, self.probes, self.notes = {}, {}, {}, {}
         self.round_over = False                              # 只派一轮时：这一轮派完了，不再认领
+        self.cut = False                                     # 这一轮派到一半断网了：恢复后接着派完
         self.waiting = False                                 # 有任务在等本机资源或平台恢复：远端没变化也要再看
         self.leftover = set()                                # 上次留在本机、还没停掉的任务
         self.gaps = set()                                    # 云端探测没过、已经报告过的任务
+        self.rechecks = {}                                   # 平台 → 因为项目或名额连续停了几次
+        self.halt = []                                       # 收到了退出信号
         self.held = {}                                       # 已开工、还连着本地进程的任务
         self.reconcile = True                                # journal.json has to be compared with the branch
         self.launched = self.fails = self.bad = 0
@@ -592,7 +613,7 @@ class Dispatcher:
         """(backend, probe result) for a platform; probes once per run."""
         if platform not in self.probes:
             be = backend(platform)
-            self.probes[platform] = (be, be.probe(self.dirs) if be else None)
+            self.probes[platform] = (be, (be.probe(self.dirs, checks=True) if hasattr(be, "check") else be.probe(self.dirs)) if be else None)
         return self.probes[platform]
 
     def local_slots(self):
@@ -669,7 +690,107 @@ class Dispatcher:
         return job
 
     # ---------- starting ----------
-    def launch(self, job):
+    def open_seat(self, v):
+        """Open the CLI without the prompt and wait until it names the right cloud project: (seat, None) or (None, problem).
+        Not being able to tell is a problem too. Nothing of the task reaches the CLI here."""
+        be, pr = self.ready(v["platform"])
+        base = "logs/%s-a%d-" % (v["id"], v["attempt"])
+        seat = {"id": v["id"], "be": be, "model": v["model"], "effort": v["effort"], "log": self.home.path(base + "check.log"),
+                "cli_log": self.home.path(base + "%d.cli.log" % time.time_ns())}         # 每次一个新文件：旧日志里的项目名不能算数
+        try:
+            seat["term"] = Terminal(be.argv(dict(seat, slug=self.slug)), pr["cwd"])
+        except OSError as e:
+            return None, ("cli_missing", "启动不了 %s 的 CLI" % v["platform"], str(e))
+        end, since, problem = time.monotonic() + be.OPEN_S, None, None
+        while not problem:
+            alive = seat["term"].alive()
+            got = self.look_at(seat)
+            now = time.monotonic()
+            since = (since or now) if got == "ok" else None
+            if self.halt or self.home.stopped():
+                problem = ("interrupted", "核对云端项目时收到停止，没有发送", "")
+            elif isinstance(got, tuple):
+                problem = got
+            elif not alive:
+                problem = ("cli_failed", "CLI 还没报出云端项目就退出了（退出码 %s），没有发送" % seat["term"].proc.returncode, "")
+            elif since and now - since >= be.SETTLE_S:
+                return seat, None
+            elif now > end:
+                problem = ("project_unconfirmed", "等了 %d 秒，确认不了 agy 用的是不是云端项目 %s，没有发送" % (be.OPEN_S, self.slug), "")
+            else:
+                time.sleep(0.1)
+        seat["term"].kill()
+        self.save_log(seat)
+        return None, problem
+
+    def look_at(self, job):
+        """The backend's verdict on a CLI that is open: None, "ok" or (code, message, detail for this machine only)."""
+        text = job["term"].text()
+        got = job["be"].check(self.cli_text(job, True), text, self.slug)
+        hit = None if isinstance(got, tuple) else job["be"].failure(re.sub(r"\s+", "", text))
+        return hit + ("",) if hit else got
+
+    def refuse(self, v, problem):
+        """The check before claiming did not pass: the task stays as it is, and the platform pauses."""
+        code, message, detail = problem
+        if code == "interrupted":
+            return
+        again = self.rechecks.get(v["platform"])
+        wait = self.block(v["platform"], code, message)
+        self.waiting = self.waiting or wait is not None
+        if again and self.notes.get("refuse:" + v["platform"]) == code:       # 定期重新检查，结果没变：不再报
+            return
+        self.notes["refuse:" + v["platform"]] = code
+        self.bad += 1
+        say("%s 没有认领，任务内容没有发送：%s（%s）%s" % (v["id"], message, code, "。" + detail if detail else ""))
+        self.offer_local(v["id"], v["id"] in self.retry)
+        self.say_block(v["platform"], wait)
+
+    def block(self, platform, code, why):
+        """Stop sending to a platform; returns the seconds until it is tried again, None for the rest of this run."""
+        until, wait = self.blocked.get(platform, (0, "", ""))[0], None
+        if until is None:
+            return None
+        if code == "busy":
+            wait = BUSY_WAIT_S
+        elif code in PROJECT + FULL:
+            if until > time.monotonic():           # 同一次故障里先后失败的几个任务，只算停一次
+                return until - time.monotonic()
+            n = self.rechecks[platform] = self.rechecks.get(platform, 0) + 1
+            wait = BUSY_WAIT_S * min(6, 2 ** (n - 1))
+        self.blocked[platform] = (None if wait is None else time.monotonic() + wait, why, code)
+        return wait
+
+    @staticmethod
+    def say_block(platform, wait):
+        say("%s 的云端先不再派任务%s" % (platform, "，这次运行里都不再试" if wait is None else "，%d 分钟后自动重新检查；已经失败的任务不会自动重派" % max(1, round(wait / 60))))
+
+    def send(self, job, prompt):
+        """Type the prompt into the CLI whose project was confirmed. False when nothing was sent."""
+        be, term = job["be"], job["term"]
+        got = self.look_at(job)                              # 认领要花几秒，发之前再看一眼
+        if got != "ok" or not term.alive():
+            code, message, detail = got if isinstance(got, tuple) else ("project_unconfirmed", "发送前又确认不了云端项目了，没有发送", "")
+            if detail:
+                say("%s：%s" % (job["id"], detail))
+            self.finish(job, "failed", code, message)
+            return False
+        self.journal(job["key"], phase="launching", launched_at=job["launched_at"])
+        try:
+            term.type(prompt)
+        except OSError as e:
+            self.finish(job, "failed", "cli_failed", "提示词没能输入进 CLI，没有发送：%s" % e)
+            return False
+        end, taken = time.monotonic() + SENT_S, False
+        while time.monotonic() < end and term.alive() and not self.halt:       # 发错项目、名额已满，一两秒内就看得出来
+            if isinstance(self.look_at(job), tuple):
+                break
+            if not taken and be.sent(self.cli_text(job, True)):
+                taken, end = True, min(end, time.monotonic() + be.SETTLE_S)
+            time.sleep(0.1)
+        return True
+
+    def launch(self, job, seat=None):
         self.launched += 1
         if job["channel"] == "local":
             return self.launch_local(job)
@@ -677,19 +798,36 @@ class Dispatcher:
         base = self.home.path(os.path.join("logs", job["key"].replace("/", "-")))
         job.update(cli_log=base + ".cli.log", log=base + ".log", launched_at=now_utc(), t0=time.monotonic(), be=be)
         prompt = hq.bootstrap(self.co.branch, job["commit"], job["pack_id"], job["id"], job["attempt"], job["claim"])
-        argv = be.argv(dict(job, prompt=prompt, slug=self.slug))
+        checked = hasattr(be, "check")
+        if checked and not seat:                             # 上次认领了、没来得及启动的：同样要先核对
+            seat, problem = self.open_seat(job)
+            if not seat:
+                if problem[2]:
+                    say("%s：%s" % (job["id"], problem[2]))
+                self.finish(job, "failed", *problem[:2])
+                return None
+        if checked:
+            job.update(term=seat["term"], cli_log=seat["cli_log"])
         if self.home.stopped():                              # 认领之后、启动之前收到停止
             self.finish(job, "failed", "interrupted", "认领后收到停止，没有启动")
             return None
-        self.journal(job["key"], phase="launching", launched_at=job["launched_at"])
-        try:
-            job["term"] = Terminal(argv, pr["cwd"])
-        except OSError as e:
-            say("启动不了 %s：%s" % (argv[0], e))
-            self.finish(job, "failed", "cli_missing", "启动不了 %s 的 CLI" % job["platform"])
-            return None
+        if checked:
+            if not self.send(job, prompt):
+                return None
+        else:
+            argv = be.argv(dict(job, prompt=prompt, slug=self.slug))
+            self.journal(job["key"], phase="launching", launched_at=job["launched_at"])
+            try:
+                job["term"] = Terminal(argv, pr["cwd"])
+            except OSError as e:
+                say("启动不了 %s：%s" % (argv[0], e))
+                self.finish(job, "failed", "cli_missing", "启动不了 %s 的 CLI" % job["platform"])
+                return None
         self.journal(job["key"], phase="launched", pid=job["term"].proc.pid)
         self.active[job["key"]] = job
+        if checked and isinstance(self.look_at(job), tuple):                    # 刚发就看出不对：马上登记，别再派下一个
+            self.watch_cloud(job, None)
+            return None
         say("已启动 %s（%s · %s · %s），等开工标记" % (job["id"], job["platform"], job["model"], job["effort"] or "默认深度"))
         self.put_dispatch(job, "launched")
         return job
@@ -705,20 +843,20 @@ class Dispatcher:
             self.fails, self.round_over = 0, True
             self.unsent.pop(job["key"], None)
             if job["channel"] == "cloud":
+                self.rechecks.pop(job["platform"], None)
                 self.nudger.watch(job)
             if hold:
                 self.held[job["key"]] = dict(job, held=time.monotonic())
             say("已开工 %s；%s" % (job["id"], "本地进程连到交付为止，提前退出不影响云端" if hold else "本地进程已断开，云端继续跑"))
         else:
             self.bad += 1
-            self.fails += 1
+            self.fails += code not in FULL                   # 名额满了会停一阵再试，不算进“连续失败就停”
             say("%s %s：%s（%s）" % ("启动失败" if state == "failed" else "启动不明", job["id"], message, code))
             if state == "failed" and job["channel"] == "cloud":
                 self.offer_local(job["id"], True)
             self.put_dispatch(job, state, code, message, ref)
             if code in PLATFORM_WIDE and job["channel"] == "cloud":
-                self.blocked[job["platform"]] = (time.monotonic() + BUSY_WAIT_S if code == "busy" else None, message, code)
-                say("这次运行先不再往 %s 的云端派任务%s" % (job["platform"], "，10 分钟后再试" if code == "busy" else ""))
+                self.say_block(job["platform"], self.block(job["platform"], code, message))
         self.journal(job["key"])
 
     def offer_local(self, sid, retry):
@@ -751,22 +889,24 @@ class Dispatcher:
             if not v or v["state"] != "started":
                 self.drop(key, hq.STATES[v["state"]] if v else "不再跟踪")
 
-    @staticmethod
-    def save_log(job):
-        """Keep the end of the terminal output with secrets blanked; drop the CLI's own log."""
+    def save_log(self, job):
+        """Keep the end of the terminal output with secrets blanked, and the lines of the CLI's own log that say what
+        happened; drop the rest of that log."""
         try:
             fd = os.open(job["log"], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(cx.SECRET_HINTS.sub("[已隐藏]", scrub(job["term"].text()))[-100000:])
+                if hasattr(job["be"], "evidence"):
+                    fh.write("\n--- CLI 日志里的关键几行 ---\n" + cx.SECRET_HINTS.sub("[已隐藏]", scrub("\n".join(job["be"].evidence(self.cli_text(job, True))))) + "\n")
             os.unlink(job["cli_log"])
         except OSError:
             pass
 
-    def cli_text(self, job):
+    def cli_text(self, job, whole=False):
         try:
             with open(job["cli_log"], "rb") as fh:
                 fh.seek(0, 2)
-                fh.seek(max(0, fh.tell() - 200000))
+                fh.seek(0 if whole else max(0, fh.tell() - 200000))
                 return fh.read().decode("utf-8", "replace")
         except OSError:
             return ""
@@ -785,6 +925,16 @@ class Dispatcher:
         alive, text = job["term"].alive(), job["term"].text()
         log = self.cli_text(job)
         ref = job["be"].created(log) or job["be"].created(text)
+        got = job["be"].check(self.cli_text(job, True), text, self.slug) if hasattr(job["be"], "check") else None
+        if isinstance(got, tuple):                           # 发出去以后再核对一次；这几种都能确定没有正常开始
+            code, message, detail = got
+            if code in PROJECT:
+                say("%s 发进了别的云端项目。%s；会话 %s。断开本地进程不会停掉云端会话：到 Antigravity 打开那个项目，停掉这个会话" % (
+                    job["id"], detail or "实际进了哪个项目，看 " + job["log"], ref or "ID 没查到，按时间找最新的一个"))
+                message += "。任务可能已经发进去：要到那个项目里手动停掉会话，项目名在派发那台机器的终端输出和本机日志里"
+            elif detail:
+                say("%s：%s" % (job["id"], detail))
+            return self.finish(job, "failed", code, message, ref)
         squeezed, maybe = re.sub(r"\s+", "", text), getattr(job["be"], "MAY_HAVE_STARTED", None)
         maybe = bool(maybe and re.search(maybe, squeezed, re.I))
         hit = job["be"].failure(squeezed)                    # 只看界面：CLI 自己的日志里，正常启动也会出现“没登录”
@@ -1015,7 +1165,7 @@ class Dispatcher:
                 self.note_once("fails", "连续 %d 次启动失败，停止派发：先处理上面的原因" % self.fails)
                 return
             plat, channel = v["platform"], self.plan(v, t)
-            gap = self.cloud_gap(plat) if channel == "cloud" else None
+            gap, seat = self.cloud_gap(plat) if channel == "cloud" else None, None
             if channel == "local":
                 why = self.local_gap(v)
                 if why:
@@ -1031,8 +1181,24 @@ class Dispatcher:
                     self.gaps.add(v["id"])
                 continue
             try:
+                if channel == "cloud" and hasattr(self.ready(plat)[0], "check"):
+                    fresh = self.ctx.snap()                  # 打开 CLI 可能就占一个环境名额：先看有没有空位
+                    full = self.room([x for x in fresh.views() if x["id"] != v["id"]], plat)
+                    if full or fresh.paused():
+                        raise CoordError("full" if full else "paused", full or "已停止或暂停", 1)
+                    seat, problem = self.open_seat(v)
+                    if not seat:
+                        self.refuse(v, problem)
+                        if self.halt:
+                            return
+                        continue
+                    if self.notes.pop("refuse:" + plat, None):
+                        say("%s 的云端项目核对通过，恢复派发" % plat)
                 job = self.claim(v, channel)
             except CoordError as e:
+                if seat:                                     # 没认领成：关掉刚打开的 CLI，里面什么都没输入过
+                    seat["term"].kill()
+                    self.save_log(seat)
                 if e.code == "full":
                     self.note_once("full:" + plat, "%s：%s 先等着" % (e, v["id"]))
                     continue
@@ -1042,7 +1208,7 @@ class Dispatcher:
                     say(str(e))
                     continue
                 raise
-            self.launch(job)
+            self.launch(job, seat)
 
     def banner(self):
         a = self.a
@@ -1074,7 +1240,7 @@ class Dispatcher:
         if not self.home.lock():
             raise CoordError("running", "这台机器上已有派发器在跑这个仓库（pid %s），不再起第二个" % self.home.running(), 2)
         self.banner()
-        stop = []
+        stop = self.halt
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):      # 关掉终端窗口也要正常收尾
             signal.signal(sig, lambda *_: stop.append(1))
         last, delay, next_poll, again = None, self.interval, 0, True
@@ -1147,9 +1313,11 @@ class Dispatcher:
                 self.bad += 1
         if snap.paused():
             self.note_once("pause", "协同分支已暂停：%s" % (snap.pause["reason"] or snap.pause["by"]))
-        elif not self.home.stopped() and (self.a.watch or not self.round_over):
+        elif not self.home.stopped() and (self.a.watch or not self.round_over or self.cut):
             self.notes.pop("pause", None)
+            self.cut = True
             self.start_some(snap)
+            self.cut = False
         return self.co.basis["commit"] != snap.commit
 
     def settle(self, snap, views, following=False):
@@ -1174,7 +1342,7 @@ class Dispatcher:
             return bool(snap.paused()) or self.fails >= MAX_FAILS or v["id"] in self.gaps or self.launched >= self.a.limit or (
                 silent and bool(self.room(list(views.values()), v["platform"]))) or (      # 名额全被没消息的任务占着
                 self.where(v) == "local" and not self.home.local_ok(self.a.allow_local)) or (
-                self.where(v) == "cloud" and v["platform"] in self.blocked and self.blocked[v["platform"]][0] is None)
+                self.where(v) == "cloud" and v["platform"] in self.blocked and self.blocked[v["platform"]][2] not in ("busy",) + FULL)
         self.settled = time.monotonic() > self.deadline or all(over(v) for v in views.values() if v["pack_id"] == self.a.pack)
 
     def report(self):
@@ -1294,7 +1462,8 @@ class Dispatcher:
             else:
                 be, pr = self.ready(v["platform"])
                 argv = be.argv({"slug": self.slug, "model": v["model"], "effort": v["effort"], "cli_log": "<日志>", "prompt": "<启动提示词>"})
-                print("- %s：在 %s 运行 %s" % (head, pr["cwd"], " ".join(map(shlex.quote, argv))))
+                print("- %s：在 %s 运行 %s%s" % (head, pr["cwd"], " ".join(map(shlex.quote, argv)),
+                                              "，确认云端项目是 %s 以后才输入启动提示词" % self.slug if hasattr(be, "check") else ""))
                 v["in_flight"] = True
                 views = [v if x["id"] == v["id"] else x for x in views]
         return 0

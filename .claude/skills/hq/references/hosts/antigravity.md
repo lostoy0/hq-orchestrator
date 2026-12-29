@@ -252,7 +252,7 @@ assist:
 
 ## 从本机派到 Antigravity 云端（`dispatch.py`，`../dispatch.md`）
 
-派发器在伪终端里运行 `agy --remote-agent --project <owner/repo> --model <模型> --mode accept-edits --effort <深度> -i "<启动提示词>"`，等协同分支上出现开工标记，默认继续连到任务交付，再对本地进程发 SIGKILL 断开（`--detach`：开工就断开）。
+派发器在伪终端里运行 `agy --remote-agent --project <owner/repo> --model <模型> --mode accept-edits --effort <深度> --log-file <日志>`，不带提示词；从日志确认云端项目就是这个仓库以后，才在同一个终端里输入启动提示词。然后等协同分支上出现开工标记，默认继续连到任务交付，再对本地进程发 SIGKILL 断开（`--detach`：开工就断开）。
 
 - 准备：`agy` 已登录；在仓库目录手工运行过一次 `agy` 并信任该目录；仓库在 Antigravity 云端有对应项目。派发器不替你点信任框，也不改 `trustedWorkspaces`。
 - 用户实测（agy 1.6.3，macOS，2026-12-23）：三个会话并行成功，各在独立虚拟机，容器里已有仓库；从发起到开始执行约 2 分钟；SIGKILL 本地进程后云端跑完，Ctrl-C 会中断云端；`--remote-agent` 不能配 `-p`；日志里的会话 ID 接不回会话，接回用 `/resume` 或 `--continue`。
@@ -265,5 +265,7 @@ assist:
 - **Antigravity 当主会话**（2026-12-25 实测，agy 1.6.4）：本机会话的后台命令结束、`schedule` 到点都会自己醒，所以用后台的 `coord.py wait` 等结果（`../dispatch.md` 第 5 节）。从外面给打开着的本机会话发消息不行：`agy --conversation <ID> -p` 会另起一个进程回答，原界面收不到。默认沙箱不联网，`coord.py` 要申请在沙箱外运行（申请这一步没有实测）。
 - 云端会话自己用 `create_trigger` 定时（`resume_current_conversation=true`，2026-12-25 实测一次）：设置成功，10 分钟和 60 分钟两次到点都没有动静。当云端主会话时别指望它自己醒，让用户回来发 `/hq --sync --status`。
 - 云端会话能用 `agy --remote-agent --conversation <ID> -i "<话>"` 叫醒，但会话自己不知道 ID，日志里 `Created conversation` 后面的也不是能用的那个，所以派发器不叫醒 Antigravity 主会话。接回时不带 `--model` 会变成另一个模型。
-- `--project` 写错时 agy 改用默认云端项目而不报错，派发器认出提示后停下，标 `project_not_found`。
+- `--project` 找不到时 agy 改用这台电脑的默认项目 `CLI Project (<电脑名>)`，不退出，界面上也不一定有提示（agy 1.6.5，2026-12-29 事故：2 个任务里 1 个没有提示）。状态栏在查到项目之前先照抄命令行里的名字，不能当证据。只认日志里 `Using cloud project "<名字>"` 这一行。
+- 不带提示词启动也会写这一行（agy 1.6.4 的 12 份旧日志，约 10 秒后出现），紧接着会预热云端环境。1.6.5 上实机核对过 1 次（2026-12-29，项目名正确）：不带提示词启动能报出项目名，再输入提示词能正常送达。**项目不存在时的 1.6.5 只有事故日志和假 agy，没有再实机跑**；看不出来时结果是不发送。
+- 环境名额满时（1.6.5，3 次）会话建好了但消息发不出去，报 `resource_exhausted: Reached the limit of 15 running environments`，之后不会自己重发，派发器标 `env_full`。
 - 未登录、额度不足、服务忙、模型不可用的识别文字取自 agy 1.6.4 程序内的字符串，**未实机触发过**；正常登录过程中界面和日志也会短暂出现“没有登录”，不算失败；认不出时按超时处理，标启动不明。
