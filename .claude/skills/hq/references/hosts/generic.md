@@ -50,7 +50,7 @@
 
 1. 只装了技能，档位不生效；大目标在降级模式下是串行的，用时会明显长于原生宿主。
 2. OpenCode（v0.4.1）已升级为原生宿主（见 `opencode.md`）。Gemini CLI 从 v0.13.0 起不再支持。
-3. 待核实：Cursor 子代理的文件格式、能否指定模型；`agent -p` 的 `--model` 参数（团队管理员可禁用 headless）。
+3. 待核实：Cursor 子代理的文件格式、能否指定模型；`agent -p` 的 `--model` 参数（团队管理员可禁用 headless）。Cursor 官网 2026-12 起写明已改名 Grok Build；命令行是否跟着改名、能否指定思考深度没有查到，本文仍按 `cursor-agent` 写。
 4. 待核实：Cursor 是否读取 `~/.agents/skills`（登记表暂未计入，Cursor 按 `~/.claude/skills` 覆盖）。
 
 ## 6. 能力缺口补救

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "hq", "scripts")
@@ -293,6 +294,13 @@ class MergedIntoTheDefaultBranch(Files):
 
 
 class SeveralInstalledVersions(Files):
+    def setUp(self):
+        super().setUp()
+        # an empty home: the copies really installed on this machine may be a different version (always so right after a bump)
+        p = mock.patch.dict(os.environ, HOME=self.path("home"))
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_start_run_names_the_other_copy(self):
         self.write(".claude/skills/hq/SKILL.md", "---\nname: hq\n---\n")
         self.write(".claude/skills/hq/VERSION", "0.1.2\n")

@@ -54,7 +54,7 @@ python3 <scripts>/tier_effort.py --tier <T0–T4> --model <模型> --kind <code|
 - `--stuck`：任务满足规则 5“升 high 的条件”时才带，opus 的 T3、T4 由 medium 变成 high；其他模型不受影响。风险和验证难度不再影响深度（旧参数 `--risk`、`--hard-verify` 仍接受，不起作用）。
 - `--model` 也接受平台名和逗号列表（如 `codex,antigravity`）：输出该档首选，其余在 `alternates`。平台到模型的映射（`PLATFORMS`）要和宿主文档第 3 节一致，改一处同时改另一处。
 - 宿主文档第 3 节的映射、PLAYBOOK“选档偏好”和用户明说的深度优先；都没写时才用脚本的结果。模型只支持部分深度时就近取。
-- 依据：Artificial Analysis Coding Agent Index v2.1（2026-12-22 查询）和 Intelligence Index v5.1。做法是让每个模型在同一档达到相近的得分：T1 约 45 分以上、T2 约 50 分、T3 约 54 分以上；代码分不到约 34 分的不建议做代码任务。只在 `max` 才够分的模型不算胜任，因为 `max` 要用户明确要求。评测不是本插件的任务，1–2 分的差距可能是波动；复盘看 metrics 报告 3j 再调。
+- 依据：Artificial Analysis Coding Agent Index v2.1（2026-12-28 查询）和 Intelligence Index v5.1.1。做法是让每个模型在同一档达到相近的得分：T1 约 45 分以上、T2 约 50 分、T3 约 54 分以上；代码分不到约 34 分的不建议做代码任务。只在 `max` 才够分的模型不算胜任，因为 `max` 要用户明确要求。评测不是本插件的任务，1–2 分的差距可能是波动；复盘看 metrics 报告 3j 再调。
 
 映射的核实状态（核实日期和待核实项分列；详情见各宿主文档第 3 节末尾，两处同步改。只在核实后更新，不做每批探测）：
 
@@ -66,7 +66,7 @@ python3 <scripts>/tier_effort.py --tier <T0–T4> --model <模型> --kind <code|
 | OpenCode | 2026-11-25 | 常用模型目录里实际有哪些 variant（第 5 节第 5 项）；按档位的 `hq-t*` 子代理还没实机派发过 |
 | Antigravity | 2026-12-09；2026-12-12；2026-12-21（`gemini-helium` 的思考深度，agy 1.6.1） | 基础账号在 `agy models` 里能列出哪些模型（W 列以本机为准）；A 通道 `flash` / `pro` 在 Helium 上线后是否换了底层模型；Helium 各档还没用本插件的任务实跑 |
 | DeepSeek 后端 | 2026-11-25；2026-12-22 | `CLAUDE_CODE_EFFORT_LEVEL` 与按档位思考深度的关系；思考深度在 DeepSeek 上的实际效果 |
-| Kimi（辅助执行者） | 2026-12-08；2026-12-22 | 路径一表里的 Kimi 模型还没用有 Kimi Code 订阅的账号实跑；路径二的 `--effort` 按官方对应表写，未实跑 |
+| Kimi（辅助执行者） | 2026-12-08；2026-12-22；2026-12-28 | 路径一表里的 Kimi 模型还没用有 Kimi Code 订阅的账号实跑；K3.2 Flash 在原生 CLI 里的别名（2026-12-28 本机还没列出）；路径二的 `--effort` 按官方对应表写，未实跑 |
 | 其他 / 降级模式 | 2026-11-25 | Cursor 命令行 `agent -p` 的 `--model` 参数（团队管理员可禁用 headless） |
 
 - 宿主文档第 3 节是该宿主映射的详细说明；本表的 Claude Code 行与 `hosts/claude-code.md` 保持一致，改一处同时改另一处。
@@ -150,6 +150,7 @@ python3 <scripts>/tier_effort.py --tier <T0–T4> --model <模型> --kind <code|
 12. **T0 的代码和查找汇总任务不用最小的模型（2026-12-22；查找汇总 2026-12-24）**：`kind: code` 的 T0 任务改用 T1 映射的模型和深度（Claude Code 为 sonnet/low，Codex 派 `hq-t1`），档位仍记 T0。Claude Code 上查找、汇总、审阅（`kind: research`、`review`）也用 sonnet/low：综合分 46 对 haiku/low 的 17，用时相当（2.7 对 2.9 分钟），官方文档也提醒 haiku 在 low 下更容易漏搜索、提前停。改文案、改名、格式化、改配置值（`docs`、`config`）照用 T0 映射；其他宿主的非代码任务也照用 T0 映射。T0 和 T1 是同一个模型、只差深度的宿主，用 `tier_effort.py` 给的深度。派给辅助执行者时同样处理。依据：Haiku 5.5 开到 max 代码分也只有 30、每任务 $2.25，sonnet/low 为 48 分、$0.51；GPT-6 Luna max 为 26 分。没有 haiku/low 的数据，低深度更差是推断。
 
 ## 变更记录
+- 未发布（2026-12-28，各宿主主力映射不变，版本号未改）：公开评测数据重查，综合分换成 Intelligence Index v5.1.1。Kimi 的 T0 由即将下线的 `kimi-for-coding-highspeed` 改为 `k3.1-pro`；新增 K3.2 Flash、GLM-5.4、Qwen4 Max；terra、Grok 4.7 的非代码任务定为最高 T0，GLM-5.3-Flash 的改为没有数据；argon 已下线，按 carbon 处理。
 - 0.7.0（2026-12-24）：Claude Code 映射：T2 由 sonnet/medium 改为 opus/low，T4 由 opus/high 改为 opus/medium（T3、T4 默认都用 medium 是用户决定）。规则 5：T3、T4 失败 2 次且有根因或拆小结论才升 opus/high，只试一次，不放宽审核轮数；写明 T3、T4 靠流程区分。规则 9：风险 2、验证难度 2 不再加深；T1 上调固定为 sonnet/medium，T2 上调为 opus/medium。规则 4：opus 的产出至少用 opus/low 审。规则 12：查找汇总用 sonnet/low。新增标记 `escalation:high`、参数 `--stuck`。其他宿主的映射不变。依据为公开评测，待复盘验证。
 - 0.6.0（2026-12-22）：按公开代码评测调整。规则 9：T3 不因拿不准上调，只有风险 2 或验证难度 2 才加到 high；规则 5：T3 失败先调研或拆小；规则 4：T3 的独立审核至少 opus/low；新增规则 12（T0 代码任务用 T1 映射）；新增“指定模型时的思考深度”和 `scripts/tier_effort.py`；Codex 映射 T0 medium、T1 medium、T2 xhigh、T3 high；补全 Kimi、DeepSeek、hydrogen、carbon、argon、GLM、Grok、Qwen、terra 和 Claude 5.5 的分档；DeepSeek 的 T3/T4 由 pro 换成 flash；Kimi 的 T1/T2 由 K3 换成 K3.1 Pro。Claude Code 的 T0–T4 映射表不变。待复盘验证（metrics 报告 3j）。
 - 0.5.8（2026-12-21）：规则 9 的 Claude Code 上调路径 T2 由 sonnet/high 改为 opus/low（限 Opus 5.6）；T0–T4 映射不变。Antigravity 默认模型由 `gemini-4-hydrogen` 换成 `gemini-helium`，T1–T4 的思考深度上调（见 `references/hosts/antigravity.md` 第 3.2 节）。依据为公开评测，待复盘验证。

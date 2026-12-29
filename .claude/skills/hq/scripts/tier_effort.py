@@ -34,22 +34,26 @@ FAMILIES = (
     ("sonnet", r"^(claude[- ])?sonnet$|sonnet[- ]?5[-.]6", ("low", "low", "medium", "xhigh", "xhigh"), "T3", "T3"),
     ("gpt-astra", r"gpt-6\.[23]-astra", ("low", "medium", "medium", "high", "high"), "T4", "T4"),
     ("gpt-sol", r"gpt-6\.[12]-sol", ("low", "medium", "xhigh", "xhigh", "xhigh"), "T2", "T2"),
-    ("gpt-terra", r"gpt-6\.1-terra", ("low", "medium", "xhigh", "xhigh", "xhigh"), UNKNOWN, UNKNOWN),
+    ("gpt-terra", r"gpt-6\.1-terra", ("low", "medium", "xhigh", "xhigh", "xhigh"), UNKNOWN, "T0"),
     ("gpt-luna", r"gpt-6(\.\d+)?-luna", ("medium", "high", "xhigh", "xhigh", "xhigh"), None, "T0"),
     ("gemini-helium", r"gemini-helium", ("low", "high", "xhigh", "xhigh", "xhigh"), "T2", "T2"),
     ("gemini-hydrogen", r"gemini-4-hydrogen", ("low", "high", "high", "xhigh", "xhigh"), "T2", "T2"),
-    ("gemini-carbon", r"gemini-4-carbon", ("medium", "medium", "medium", "high", "high"), "T3", "T2"),
-    ("gemini-argon", r"gemini-4-argon", ("high", "high", "high", "high", "high"), "T1", UNKNOWN),
+    # gemini-4-argon 2026-12-15 下线，请求自动转到 carbon、按 carbon 计价
+    ("gemini-carbon", r"gemini-4-(carbon|argon)", ("medium", "medium", "medium", "high", "high"), "T3", "T2"),
     ("gemini-neon", r"gemini-4-neon", ("low", "medium", "high", "xhigh", "xhigh"), "T4", "T4"),
     ("deepseek-flash", r"deepseek-(v4(\.1)?-)?flash", ("low", "high", "high", "high", "high"), "T1", "T0"),
     ("deepseek-pro", r"deepseek-v4-pro", ("high", "high", "high", "high", "high"), "T0", UNKNOWN),
     ("kimi-k3.1-pro", r"k3\.1-pro", ("low", "high", "high", "high", "high"), "T0", "T0"),
-    ("glm-5.3-flash", r"glm-5\.3-flash", ("high", "high", "high", "high", "high"), "T0", "T0"),
+    ("kimi-k3.2-flash", r"k3\.2-flash", ("low", "high", "high", "high", "high"), UNKNOWN, "T0"),
+    ("glm-5.4", r"glm-5\.4$", ("high", "high", "high", "high", "high"), UNKNOWN, "T0"),
+    ("glm-5.3-flash", r"glm-5\.3-flash", ("high", "high", "high", "high", "high"), "T0", UNKNOWN),
     ("glm-5.3", r"glm-5\.3(-fast)?$", ("high", "high", "high", "high", "high"), "T0", UNKNOWN),
-    ("grok-4.7", r"grok-4\.7", ("high", "xhigh", "xhigh", "xhigh", "xhigh"), "T0", UNKNOWN),
-    ("qwen3.8-max", r"qwen3\.8-max", ("high", "high", "high", "high", "high"), None, UNKNOWN),
+    ("grok-4.7", r"grok-4\.7", ("high", "xhigh", "xhigh", "xhigh", "xhigh"), "T0", "T0"),
+    # 名字末尾的 -max 会先被当成思考深度去掉（SUFFIX），所以这两个的 -max 可有可无
+    ("qwen4-max", r"qwen4(-max)?$", ("xhigh", "xhigh", "xhigh", "xhigh", "xhigh"), UNKNOWN, "T0"),
+    ("qwen3.8-max", r"qwen3\.8(-max)?$", ("high", "high", "high", "high", "high"), None, UNKNOWN),
 )
-# 平台名 → T0–T4 的模型，和 hosts/*.md 第 3 节一致；T0 写成 (代码任务, 其他任务)；claude 的 T0 查找汇总也用代码那个（T0_LOOKUP）。kimi 的 T0 用有数据的 K3.1 Pro。
+# 平台名 → T0–T4 的模型，和 hosts/*.md 第 3 节一致；T0 写成 (代码任务, 其他任务)；claude 的 T0 查找汇总也用代码那个（T0_LOOKUP）。kimi 的 T0 用有代码分的 K3.1 Pro。
 PLATFORMS = {
     "claude": (("sonnet", "haiku"), "sonnet", "opus", "opus", "opus"),
     "codex": (("gpt-6.2-sol", "gpt-6-luna"), "gpt-6.2-sol", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.3-astra"),
@@ -72,8 +76,8 @@ PREFER = {
 PREFER_T0_OTHER = ("antigravity", "claude", "codex", "deepseek", "kimi")
 VENDOR = (("claude", r"claude|opus|sonnet|haiku|fable"), ("codex", r"gpt"), ("antigravity", r"gemini"),
           ("deepseek", r"deepseek"), ("kimi", r"kimi|k3"))
-# T0 的代码任务用 T1 映射（calibration.md 规则 12），low 明显掉分的在这里加深：helium 14 分，sol 37 分；hydrogen 综合分比 helium 低，按同样处理
-CODE_T0 = {"gemini-helium": "medium", "gemini-hydrogen": "medium", "gpt-sol": "medium"}
+# T0 的代码任务用 T1 映射（calibration.md 规则 12），low 明显掉分的在这里加深：helium 14 分，sol 37 分；hydrogen 综合分比 helium 低，按同样处理；k3.2-flash 没有代码分，取默认的 high
+CODE_T0 = {"gemini-helium": "medium", "gemini-hydrogen": "medium", "gpt-sol": "medium", "kimi-k3.2-flash": "high"}
 SUFFIX = re.compile(r"[-#](none|minimal|low|medium|high|xhigh|max|ultra|persistent)$")
 
 

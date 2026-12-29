@@ -25,6 +25,24 @@
 
 ---
 
+## v0.34.0（2026-12-29）
+
+### 模型对比数据更新到 2026-12-28，换掉即将下线的 Kimi T0 模型
+- **改动**（`skills/hq/references/model-data.md`；`skills/hq/scripts/tier_effort.py` 的 `FAMILIES`、`CODE_T0`；`references/hosts/kimi.md`、`antigravity.md` 第 3 节、`generic.md`；`calibration.md` 核实状态表；两份 README 的 Kimi 示例和模型差距表；`tests/test_tier_effort.py`）：
+  - Kimi 的 T0 由 `kimi-for-coding-highspeed`（2027-01-12 下线）改为 `kimi-code/k3.1-pro`；经 claude CLI 接入时，非代码的 T0 用 `k3.2-flash`。
+  - 新增 Kimi K3.2 Flash、GLM-5.4、Qwen4 Max：非代码最高 T0，代码没有数据。
+  - GPT-6.1 Terra、Grok 4.7 的非代码任务由“没有数据”改为最高 T0；GLM-5.3-Flash 的非代码由 T0 改为“没有数据”（现行指数只有 max 的得分）。
+  - 删去已下线的 `gemini-argon`，旧名字按 `gemini-carbon` 处理。
+  - 修复：`qwen3.8-max` 末尾的 `-max` 被当成思考深度去掉，一直认不出来。
+  - 综合分整列换成 Intelligence Index v5.1.1；Gemini 4 Neon xhigh 的代码任务花费由 $6.86 改为 $9.96。
+  - Claude Code、Codex、Antigravity 各档推荐的模型和思考深度不变。
+- **原因/假设**：旧的 Kimi T0 到期后会直接报错；综合指数换了版本，旧分数不能混用。
+- **验收指标**：README 和宿主文档的示例不再用即将下线的模型；新模型能认出并给出正确的胜任判断。
+- **验收判定**：不适用（查表数据和文档，没有对应的运行指标）。
+- **验证方式**：回归：`tests/test_tier_effort.py`（改前 3 个失败，改后通过）。
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
 ## v0.33.0（2026-12-29）
 
 ### 补全模型数据更新命令的说明，改为验证后直接推 main

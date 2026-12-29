@@ -25,7 +25,7 @@
 
 ---
 
-## 未发布
+## v0.34.0（2026-12-29）
 
 ### 模型对比数据更新到 2026-12-28，换掉即将下线的 Kimi T0 模型
 - **改动**（`skills/hq/references/model-data.md`；`skills/hq/scripts/tier_effort.py` 的 `FAMILIES`、`CODE_T0`；`references/hosts/kimi.md`、`antigravity.md` 第 3 节、`generic.md`；`calibration.md` 核实状态表；两份 README 的 Kimi 示例和模型差距表；`tests/test_tier_effort.py`）：
