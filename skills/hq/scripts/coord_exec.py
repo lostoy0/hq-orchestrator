@@ -5,8 +5,8 @@
 
   python3 -I exec.py start  --task <pack>/<会话ID>/a<N> --claim <K> [--branch hq/dispatch] [--remote origin] [--repo .]
                             [--executor <工具>] [--model <模型>] [--depth <思考深度>] [--code-branch <实际推送的分支>]
-  python3 -I exec.py beat   --task … --claim <K> [--step 2/4] [--background [--every 10] [--for 240]]
-                            报进展：只写时间和第几步。--background 在后台定时报“还活着”，交付、取消后自己结束
+  python3 -I exec.py beat   --task … --claim <K> [--step 2/4] [--review-round <第几轮自审>] [--background [--every 10] [--for 240]]
+                            报进展：只写时间、第几步和第几轮自审。--background 在后台定时报“还活着”，交付、取消后自己结束
   python3 -I exec.py result --task … --claim <K> --status DONE|PARTIAL --done T-1,T-2 [--remaining "T-3：中断点"]
                             --base <OLD> --candidate <NEW> [--review …] [--ci …] [--cleanup …] [--risks …]
                             [--minutes <N>] [--code-branch …] [--note-file <说明.md>] …
@@ -598,10 +598,12 @@ def put_beat(co, a, step=None, auto=False):
         if old.get("claim") != a.claim:
             old = {}
         at = [step or old.get("step") or 0, a.steps or old.get("steps") or 0]
-        moved = at != [old.get("step"), old.get("steps")] or not parse_ts(old.get("step_at"))
+        rnd = a.review_round or old.get("review_round")
+        moved = at != [old.get("step"), old.get("steps")] or rnd != old.get("review_round") or not parse_ts(old.get("step_at"))
         return {d + "progress.json": dump({
             "schema": SCHEMA, "kind": "progress", "id": sid, "attempt": n, "claim": a.claim, "at": now, "step": at[0], "steps": at[1],
-            "step_at": now if moved else old["step_at"], "auto": min(9999, int(old.get("auto") or 0) + bool(auto))})}
+            "step_at": now if moved else old["step_at"], "auto": min(9999, int(old.get("auto") or 0) + bool(auto)),
+            **({"review_round": rnd} if rnd else {})})}           # 没自审过就不写：旧版本也认得
     return {"ok": True, "commit": co.transact(build, "进展: %s\n\nHQ-Actor: executor:%s" % (a.task, sid))}
 
 
@@ -610,6 +612,8 @@ def cmd_beat(co, a):
     if a.step and (not m or int(m.group(1)) > int(m.group(2))):
         raise CoordError("bad_step", "--step 要写成 第几步/共几步，例如 2/4", 2)
     step, a.steps = (int(m.group(1)), int(m.group(2))) if m else (None, None)
+    if a.review_round is not None and not 1 <= a.review_round <= 99:
+        raise CoordError("bad_round", "--review-round 要写第几轮，从 1 开始", 2)
     if a.background:
         argv = [sys.executable, "-I", os.path.abspath(__file__), "beat", "--timer", "--task", a.task, "--claim", str(a.claim), "--repo", os.path.abspath(a.repo),
                 "--remote", a.remote, "--branch", a.branch, "--every", str(a.every), "--for", str(a.for_min)] + (["--step", a.step] if a.step else [])
@@ -648,6 +652,7 @@ def main(argv=None):
                 s.add_argument(opt)
         if name == "beat":
             s.add_argument("--step", help="第几步/共几步")
+            s.add_argument("--review-round", type=int, help="马上开始第几轮自审")
             s.add_argument("--background", action="store_true", help="放到后台定时报")
             s.add_argument("--timer", action="store_true", help=argparse.SUPPRESS)
             s.add_argument("--every", type=float, default=10, help="隔几分钟报一次")

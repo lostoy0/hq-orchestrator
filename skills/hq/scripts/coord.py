@@ -99,8 +99,9 @@ PUSH_MIN = 60                 # 超过预计 2 倍、又这么久没推过代码
 MAX_REWORKS = 2               # 交付后最多退回外派重做几次，再不过由主会话收回
 SILENT_WIDE_MIN = 60          # 平台不让后台定时报的，放宽到这么久，还要超过预计用时
 LEASE_MIN = 60                # 一次验收占位的有效期；同一会话每步都会续
-ALARMS = ("lost", "offline", "stuck", "overdue", "undispatched")          # wait 会为这些返回一次；脚本自己不重派、不收回
-SUSPECT = {"lost": "疑似中断", "offline": "电脑可能离线", "stuck": "疑似卡住", "slow": "比预计慢", "overdue": "超时该收回", "undispatched": "没有派发器来取"}
+ALARMS = ("lost", "offline", "stuck", "overdue", "looping", "undispatched")          # wait 会为这些返回一次；脚本自己不重派、不收回
+SUSPECT = {"lost": "疑似中断", "offline": "电脑可能离线", "stuck": "疑似卡住", "slow": "比预计慢", "overdue": "超时该收回", "looping": "自审过多该收回", "undispatched": "没有派发器来取"}
+TAKE_BACK = ("overdue", "looping")          # 还在跑，但该主会话收回
 RECENT_H = 72
 ERROR_CODES = ("no_cloud_channel", "untrusted_dir", "not_logged_in", "quota", "busy", "model_unavailable",
                "project_not_found", "cli_missing", "cli_failed", "start_timeout", "interrupted", "local_refused",
@@ -195,7 +196,7 @@ SCHEMAS = {   # kind → {字段: (检查, 可选?)}；字段清单是固定的�
     "start": dict(_ATT, claim=(_int(0, 99),), started_at=(_ts,), executor=(_s(100),), model=(_s(100),), effort=(_s(40),), code_branch=(BR,),
                   session=(ID, OPT)),
     "result": _RES, "card": _RES,
-    "progress": dict(_ATT, claim=(_int(0, 99),), at=(_ts,), step=(_int(0, 99),), steps=(_int(0, 99),), step_at=(_ts,), auto=(_int(0, 9999),)),
+    "progress": dict(_ATT, claim=(_int(0, 99),), at=(_ts,), step=(_int(0, 99),), steps=(_int(0, 99),), step_at=(_ts,), auto=(_int(0, 9999),), review_round=(_int(1, 99), OPT)),
     "lease": dict(_ATT, holder=(ID,), by=(ID,), at=(_ts,)),
     "dispatcher": {"dispatcher": (ID,), "at": (_ts,), "state": (_one("online", "offline"),), "local": (_bool,)},
     "verdict": dict(_ATT, decision=(_one("accept", "rework", "abandon"),), by=(ID,), at=(_ts,), candidate=(SHA, OPT),
@@ -578,6 +579,9 @@ def health(a, start, task, elapsed, local, now):
         if local:
             return "offline", "电脑可能关机、断网，或派发器停了：%d 分钟没有消息%s" % (quiet, "，" + late if late else "")
         return "lost", "疑似中断：%d 分钟没有消息，也没有新提交%s" % (quiet, "，" + late if late else "")
+    rnd, cap = (pr or {}).get("review_round") or 0, fl.self_review_cap(task.get("risk"))
+    if rnd > cap:
+        return "looping", "自审过多该收回：已经到第 %d 轮，上限 %d 轮，多半是做法不对，再审也收不住" % (rnd, cap)
     if late and pr and still > SILENT_MIN:
         return "stuck", "疑似卡住：还在运行，但 %d 分钟没有进展，%s" % (still, late)
     return ("slow", late + ("，会话还在运行" if pr else "，这个平台没有报进展")) if late else ("", "")
@@ -602,6 +606,7 @@ def next_step(v):
                 "offline": "看那台电脑开着没有、派发器在不在跑：恢复后重开派发器会接着等，不用重派",
                 "stuck": "到平台上打开那个会话看卡在哪：能继续就让它继续，不行就返工（rework）",
                 "overdue": "主会话收回自己做，不用再问用户：coord.py reclaim --id %s --reason \"<原因>\"" % v["id"],
+                "looping": "主会话收回，先查根本原因、换做法再做：coord.py reclaim --id %s --reason \"<原因>\"" % v["id"],
                 "slow": "可以再等等，或到平台上看一眼"}.get(v["suspect"], "等着，不用处理")
     return {"published": "在装了 hq 的电脑上开派发器：dispatch.py --watch%s" % (" --allow-local" if v["where"] == "local" else ""),
             "claimed": "等着，不用处理", "launched": "等着，不用处理",
@@ -710,7 +715,7 @@ def derive_task(p, t, now=None, seen=None):
         attention, why = "human", "不确定有没有启动：%s。先到平台上看有没有在跑，再决定等、--retry 还是取消" % (message or code)
     elif state == "started":
         suspect, why = health(a, start, task, elapsed or 0, where == "local" or bool(claim and claim["channel"] == "local"), now)
-        attention = "hq" if suspect == "overdue" else "human" if suspect else None
+        attention = "hq" if suspect in TAKE_BACK else "human" if suspect else None
     elif state == "published":
         suspect, attention, why = unclaimed(att, task, where == "local", seen, now)
     elif state in ("delivered", "accepted", "rework"):
@@ -722,7 +727,7 @@ def derive_task(p, t, now=None, seen=None):
         "platform": att.get("platform", ""), "model": att.get("model", ""), "effort": att.get("effort", ""), "owner": owner,
         "state": state, "would_be": maybe if state != maybe else None, "attempt": a["n"], "claim": k, "code": code,
         "elapsed_min": elapsed, "est_min": (a.get("attempt") or {}).get("est_min") or task.get("est_min"), "code_branch": (res or start or {}).get("code_branch") or branch_of(t["id"], a),
-        "step": pr.get("step") or None, "steps": pr.get("steps") or None, "beat_at": pr.get("at"), "suspect": suspect,
+        "step": pr.get("step") or None, "steps": pr.get("steps") or None, "review_round": pr.get("review_round"), "beat_at": pr.get("at"), "suspect": suspect,
         "attention": attention, "why": why, "anomalies": bad, "notes": notes, "archived": p["archived"],
         "where": where, "must_local": task.get("must_local", ""),
         "holds_scope": state not in TERMINAL,
@@ -889,8 +894,47 @@ def read_table(ctx, create=False):
     return fl.load_state(ctx.lock_file)
 
 
+def attempt_facts(t):
+    """What each started attempt of one task cost and who did it: the run record takes these instead of hand-copied numbers."""
+    out = []
+    for n in sorted(t["attempts"]):
+        x = t["attempts"][n]
+        att, start, res, ver = x.get("attempt") or {}, x.get("start"), x.get("result") or x.get("card"), x.get("verdict")
+        if not att or not (start or res):
+            continue                                         # 没开工的不算一次尝试
+        end = (res or {}).get("finished_at") or (ver or t["cancel"] or t["discard"] or {}).get("at")
+        mins = (res or {}).get("minutes")
+        if mins is None and start and end:
+            mins = round(max(0.0, (parse_ts(end) - parse_ts(start["started_at"])).total_seconds() / 60.0), 1)
+        out.append({"attempt": n, "model": "%s:%s" % (att["platform"], att["model"]), "effort": att["effort"],
+                    "est_min": att.get("est_min") or (t["task"] or {}).get("est_min"), "minutes": mins, "status": (res or {}).get("status"),
+                    "decision": (ver or {}).get("decision") or ("cancel" if t["cancel"] else None),
+                    "self_review_rounds": fl.self_review_rounds((res or {}).get("review")) or (x.get("progress") or {}).get("review_round")})
+    return out
+
+
+def save_facts(ctx, snap):
+    """.hq/dispatch-facts/<ID>.json for this main session's tasks; record.py finish reads them."""
+    for p, t in snap.tasks():
+        facts = attempt_facts(t) if owner_of(p)[0] == ctx.owner else []
+        path, text = ctx.hq_path("dispatch-facts", t["id"] + ".json"), json.dumps(facts, ensure_ascii=False, indent=2) + "\n"
+        if not facts:
+            continue
+        try:
+            with open(path, encoding="utf-8") as fh:
+                if fh.read() == text:
+                    continue
+        except OSError:
+            pass
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(path + ".tmp", path)
+
+
 def rebuild_locks(ctx, snap):
     """Make the local table say what the branch says. Entries the branch does not know (manual packs) are left alone."""
+    save_facts(ctx, snap)
     os.makedirs(os.path.dirname(os.path.abspath(ctx.lock_file)), exist_ok=True)
     out = {"created": not os.path.isfile(ctx.lock_file), "locked": [], "reserved": [], "released": []}
     with fl.table_lock(ctx.lock_file):
@@ -1371,7 +1415,7 @@ def cell(v):
 def state_text(v):
     s = STATES[v["state"]]
     if v.get("steps"):
-        s += "（第 %d/%d 步）" % (v["step"], v["steps"])
+        s += "（第 %d/%d 步%s）" % (v["step"], v["steps"], "，自审第 %d 轮" % v["review_round"] if v.get("review_round") else "")
     return s + ("·" + SUSPECT[v["suspect"]] if v.get("suspect") else "")
 
 
@@ -1557,7 +1601,7 @@ def cmd_sync(ctx):
     out = {"ok": True, "basis": snap.basis, "owner": me, "busy": [], "locks": locks, "paused": snap.paused(), "problems": snap.problems,
            "review": [], "merge": [], "attention": [], "others": [], "running": [], "waiting": []}
     for v in sorted(views, key=sort_key):
-        brief = {k: v[k] for k in ("id", "pack_id", "title", "state", "attempt", "platform", "model", "effort", "where", "channel", "why", "suspect", "next", "step", "steps", "code_branch", "elapsed_min", "owner")}
+        brief = {k: v[k] for k in ("id", "pack_id", "title", "state", "attempt", "platform", "model", "effort", "where", "channel", "why", "suspect", "next", "step", "steps", "review_round", "code_branch", "elapsed_min", "owner")}
         if v["state"] in TERMINAL:
             continue
         if v["attention"] and v["owner"] != me:
@@ -2049,7 +2093,7 @@ def cmd_rework(ctx):
         task, where = t["task"], pick_where(ctx, {"where": att["where"]})
         check_where(a.id, plat, where, task["must_local"])
         b = {"id": a.id, "title": task["title"], "tasks": task["tasks"], "writes": task["writes"], "convergent": task["convergent"],
-             "branch": att["target"], "est_min": a.est_min or task["est_min"], "must_local": task["must_local"]}
+             "branch": att["target"], "risk": task.get("risk"), "est_min": a.est_min or task["est_min"], "must_local": task["must_local"]}
         info = {"repo": p["pack"]["repo"], "where": where, "pack_id": p["id"], "base_sha": att["base_sha"], "start_from": start, "start_branch": sbr, "attempt": n, "code_branch": br, "est_min": a.est_min,
                 "exists": bool(co.ls_remote("refs/heads/" + br))}
         files, tool, data = attempt_files(ctx, st, b, info, brief, plat, model, effort, " ".join(note.split())[:300])

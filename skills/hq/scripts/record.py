@@ -278,6 +278,10 @@ def cmd_register(a):
                 die("--tier 只能是 T0–T4")
             t.setdefault("tier_changes", []).append({"from": t.get("tier"), "to": a.tier, "reason": a.reason or ""})
             t["tier"] = a.tier
+        was = "%s/%s" % (t.get("model") or "unknown", t.get("effort") or "unknown")
+        now_ = "%s/%s" % (a.model or t.get("model") or "unknown", a.effort or t.get("effort") or "unknown")
+        if now_ != was:                              # 换了模型要留下原来的，否则失败会算到接手的头上
+            t.setdefault("model_changes", []).append({"from": was, "to": now_, "reason": a.reason or ""})
         for k in ("model", "effort"):
             if getattr(a, k):
                 t[k] = getattr(a, k)
@@ -661,6 +665,17 @@ def review_facts(path):
     return out
 
 
+def dispatch_facts(a, tid):
+    """What coord.py wrote down about each started attempt of a dispatched task ([] when it was not dispatched that way)."""
+    p = os.path.join(os.path.dirname(os.path.normpath(a.runs)), "dispatch-facts", tid + ".json")
+    try:
+        with open(p, encoding="utf-8") as fh:
+            v = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    return v if isinstance(v, list) and all(isinstance(x, dict) for x in v) else []
+
+
 def understated(e, fact):
     """Hand-filled review fields of one finish entry that claim less than the review record holds."""
     out = []
@@ -730,12 +745,21 @@ def build_row(a, reg, tid, j, prev, fs, prev_rows=None, batch_entries=None):
     fin = now()
     row["dispatched_at"], row["finished_at"] = t.get("dispatched_at"), fin
     f = fs[tid]
+    if t.get("model_changes"):
+        row["model_changes"] = t["model_changes"]
+    facts = dispatch_facts(a, tid) if t.get("channel") == "F" else []
+    if facts:
+        row["dispatch_attempts"] = facts
+        row["attempts"] = max(row["attempts"], sum(x.get("status") in ("DONE", "PARTIAL") for x in facts))
     if t.get("channel") == "F":
         ext = j.get("external_min")
         if ext is not None:
             total = _add_min(t.get("attempt_min"), _fmt_min(ext))
         elif t.get("reported_min") is not None:
             total = _add_min(t.get("attempt_min"), t["reported_min"])
+        elif facts and facts[-1].get("decision") != "cancel" and any(x.get("minutes") is not None for x in facts):
+            # 外派记录里各次尝试的用时，不用手抄；收回自己做的还有接手那段，这里不知道，不拿一半当总数
+            total = sum(x["minutes"] for x in facts if x.get("minutes") is not None)
         else:
             # F channel runs asynchronously outside HQ: never fall back to HQ local dispatched_at -> end
             total = None

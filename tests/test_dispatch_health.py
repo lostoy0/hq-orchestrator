@@ -124,6 +124,29 @@ class Health(RunBase):
         a["progress"]["at"] = self.ts(3)
         self.assertEqual(coord.health(a, start, {"est_min": 10}, 40, True, self.now(40))[0], "offline")
 
+    def test_self_review_over_the_cap_goes_back_to_the_main_session(self):
+        """x-argus 2026-12-29：执行端自己审了 9 轮，每轮都有同类新问题，主会话到交付才知道。"""
+        repo = self.started(est_min=60)
+        self.tool(repo, "p1-s1", "beat", "--step", "3/4")
+        path = "packs/p1/p1-s1/a1/progress.json"
+        self.assertNotIn("review_round", json.loads(self.show(path)))                   # 没报就不写，旧版本也认得
+        self.tool(repo, "p1-s1", "beat", "--review-round", "0", rc=2)
+        self.tool(repo, "p1-s1", "beat", "--review-round", "2")
+        self.tool(repo, "p1-s1", "beat")                                                # 之后的心跳不丢轮数和步数
+        rec = json.loads(self.show(path))
+        self.assertEqual((rec["review_round"], rec["step"]), (2, 3))
+        v = self.later(1)
+        self.assertEqual((v["suspect"], v["review_round"]), ("", 2))
+        self.assertIn("自审第 2 轮", self.coord("status", text=True))
+        self.tool(repo, "p1-s1", "beat", "--review-round", "3")
+        v = self.later(1)
+        self.assertEqual((v["suspect"], v["attention"]), ("looping", "hq"))
+        self.assertIn("reclaim --id p1-s1", v["next"])
+        a = {"progress": json.loads(self.show(path))}
+        start = json.loads(self.show("packs/p1/p1-s1/a1/start.json"))
+        self.assertEqual(coord.health(a, start, {"est_min": 60, "risk": 2}, 1, False, self.now(1))[0], "")     # 高风险多一轮
+        self.assertIn("looping", coord.ALARMS)
+
     def test_twice_the_estimate_without_a_push_goes_back_to_the_main_session(self):
         """x-argus 2026-12-28：返工预计 70 分钟，跑了 201 分钟没推过代码，一直在报“还活着”。"""
         repo = self.started(est_min=70)

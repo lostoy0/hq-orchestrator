@@ -148,6 +148,8 @@ class Wake(RunBase):
         for _ in range(2):
             n.step(snap, {("p1-s1", 2): dict(v, suspect="overdue")})
         self.assertEqual(told, [["p1-s1/a2/c1/overdue"]])
+        n.step(snap, {("p1-s1", 2): dict(v, suspect="looping")})
+        self.assertEqual(told[1:], [["p1-s1/a2/c1/looping"]])
 
     def test_a_session_that_cannot_be_woken_does_not_block(self):
         self.publish(self.batch(1), pack="p1")

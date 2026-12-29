@@ -3,9 +3,10 @@ import json
 import os
 import re
 import subprocess
+import sys
 import unittest
 
-from dispatch_helper import BRANCH, DispatchBase, coord
+from dispatch_helper import BRANCH, SCRIPTS, DispatchBase, coord
 
 
 class Flow(DispatchBase):
@@ -134,6 +135,43 @@ class Flow(DispatchBase):
         self.assertEqual((got["start_from"], got["start_branch"]), (self.base, ""))
         self.assertIn("从头做", got["next"])
         self.assertEqual(self.coord("reclaim", "--id", "p1-s1", "--reason", "x", repo=self.clone("hq2"), rc=1)["error"], "not_owner")
+
+    def test_prompt_caps_self_review(self):
+        self.publish(self.batch(1), self.batch(2, risk=2), pack="p1")
+        text = self.show("packs/p1/p1-s1/a1/prompt.md")
+        self.assertIn("最多审 2 轮", text)
+        self.assertIn("--review-round <第几轮>", text)
+        self.assertIn("最多审 3 轮", self.show("packs/p1/p1-s2/a1/prompt.md"))
+        self.execute("p1-s2", "src/m2/b.py")
+        self.coord("rework", "--id", "p1-s2", "--note-file", self.write(self.hq, ".hq/in/n.md", "再改"))
+        self.assertIn("最多审 3 轮", self.show("packs/p1/p1-s2/a2/prompt.md"))
+
+    def test_run_record_takes_minutes_models_and_rounds_from_the_branch(self):
+        """外派每次尝试的用时、模型、自审轮数自动进运行记录；失败算在第一次派的模型上。"""
+        self.publish(self.batch(1), pack="p1")
+        rec = os.path.join(SCRIPTS, "record.py")
+
+        def record(cmd, *args, doc=None):
+            r = subprocess.run([sys.executable, rec, cmd, "--run", "20261229-0100-x", "--runs", os.path.join(self.hq, ".hq", "runs")] + list(args),
+                               input=json.dumps(doc) if doc else None, capture_output=True, text=True, cwd=self.hq)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        record("register", "--file", "-", "--repo", self.hq, doc={"project": "d", "host": "claude-code", "base": self.base, "tasks": [
+            {"task_id": "p1-s1", "title": "t", "kind": "code", "risk": "low", "tier": "T2", "channel": "F", "verify_level": "code", "acceptance": "x",
+             "model": "antigravity:gemini-4-carbon", "effort": "high", "est_min": 10, "owns": ["src/m1/**"]}]})
+        done = ("--status", "DONE", "--done", "T-1", "--minutes")
+        cand = self.execute("p1-s1", "src/m1/b.py", status=done + ("25", "--review", "[自审 2 轮] PASS"))
+        self.coord("rework", "--id", "p1-s1", "--note-file", self.write(self.hq, ".hq/in/n.md", "再改"), "--model", "gemini-helium", "--effort", "xhigh", "--est-min", "5")
+        record("register", "--retry", "p1-s1", "--model", "antigravity:gemini-helium", "--effort", "xhigh", "--reason", "换模型")
+        self.execute("p1-s1", "src/m1/c.py", attempt=2, start=cand, status=done + ("7",))
+        self.coord("sync")
+        record("finish", "--file", "-", "--repo", self.hq, doc=[{"task_id": "p1-s1", "review_outcome": "rework", "verify_pass": True, "verify_evidence": "ok",
+                                                                   "issues": {"review": 1, "integration": 0, "user": 0, "severity_max": "minor"}}])
+        with open(os.path.join(self.hq, ".hq", "runs", "20261229-0100-x.jsonl"), encoding="utf-8") as fh:
+            row = [json.loads(x) for x in fh if '"task_id"' in x][-1]
+        self.assertEqual((row["actual_min"], row["attempts"], row["model"]), (32, 2, "antigravity:gemini-helium"))
+        self.assertEqual([(x["model"], x["est_min"], x["minutes"], x["self_review_rounds"], x["decision"]) for x in row["dispatch_attempts"]],
+                         [("antigravity:gemini-4-carbon", 10, 25, 2, "rework"), ("antigravity:gemini-helium", 5, 7, None, None)])
+        self.assertEqual(row["model_changes"][0]["from"], "antigravity:gemini-4-carbon/high")
 
     def test_prompt_asks_for_a_push_after_every_step(self):
         self.publish(self.batch(1), pack="p1")
