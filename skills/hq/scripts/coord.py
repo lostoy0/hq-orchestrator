@@ -105,7 +105,8 @@ TAKE_BACK = ("overdue", "looping")          # 还在跑，但该主会话收回
 RECENT_H = 72
 ERROR_CODES = ("no_cloud_channel", "untrusted_dir", "not_logged_in", "quota", "busy", "model_unavailable",
                "project_not_found", "cli_missing", "cli_failed", "start_timeout", "interrupted", "local_refused",
-               "no_local_slot", "worker_failed", "cloud_disabled", "cli_outdated")
+               "no_local_slot", "worker_failed", "cloud_disabled", "cli_outdated",
+               "project_mismatch", "project_unconfirmed", "env_full", "resource_exhausted")
 
 
 # ---------- schemas ----------

@@ -23,7 +23,7 @@ class RunBase(DispatchBase):
         os.makedirs(self.fake)
         self.mode("ok")
         os.environ.update(HQ_AGY_BIN=os.path.join(FAKE_BIN, "agy"), FAKE_AGY_DIR=self.fake, FAKE_ORIGIN=self.origin,
-                          HQ_AGY_SETTINGS=os.path.join(self.tmp, "none.json"))
+                          HQ_AGY_SETTINGS=os.path.join(self.tmp, "none.json"), HQ_AGY_SETTLE_S="0.4")
         self.allow(self.hq)
 
     def mode(self, text):
@@ -75,7 +75,7 @@ class Cloud(RunBase):
         self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]), ("gemini-helium", "medium"))
         self.assertEqual(argv[argv.index("--mode") + 1], "accept-edits")              # 云端改文件不逐个弹授权
         self.assertEqual((c["p1-s1"]["tty"], c["p1-s1"]["cols"], c["p1-s1"]["answers"]), (True, 160, {"[6n": "[1;1R", "[c": "[?62;c"}))
-        self.assertNotIn("\n", argv[-1])
+        self.assertNotIn("\n", c["p1-s2"]["prompt"])
         self.assertFalse(os.path.exists(os.path.join(self.fake, "cancelled")))       # 从不发 Ctrl-C
         for x in self.calls():
             self.assertRaises(ProcessLookupError, os.kill, x["pid"], 0)               # 本地进程已断开
@@ -173,14 +173,16 @@ class Cloud(RunBase):
                 return
 
     def test_failures_are_told_apart_and_nothing_is_retried(self):
-        for i, (mode, state, code) in enumerate((("trust", "failed", "untrusted_dir"), ("login", "failed", "not_logged_in"),
-                                                 ("quota", "failed", "quota"), ("busy", "failed", "busy"), ("noproject", "failed", "project_not_found"),
+        for i, (mode, state, code) in enumerate((("trust", "published", ""), ("login", "published", ""),       # 发送前就看得出来的：不认领
+                                                 ("quota", "failed", "quota"), ("busy", "failed", "busy"), ("noproject", "published", ""),
                                                  ("crash", "failed", "cli_failed"))):
             n = i + 1
             self.publish(self.batch(n), pack="p%d" % n)
             self.mode(mode)
             self.run_d("--once", "--pack", "p%d" % n, rc=1)
             self.assertEqual(self.states()["p%d-s%d" % (n, n)], (state, code), mode)
+            if state == "published":
+                self.coord("cancel", "--id", "p%d-s%d" % (n, n), "--reason", "测完了")
         k = len(self.calls())
         self.run_d("--once")
         self.assertEqual(len(self.calls()), k)

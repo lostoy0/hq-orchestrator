@@ -111,6 +111,9 @@ class Guards(RunBase):
     def test_cli_output_stays_on_this_machine(self):
         self.publish(self.batch(1), pack="p1")
         agy = self.write(self.tmp, "agy2", "#!/bin/sh\n[ \"$1\" = --version ] && { echo 1; exit 0; }\n"
+                         "while [ $# -gt 0 ]; do case \"$1\" in --project) P=$2;; --log-file) L=$2;; esac; shift; done\nstty raw\n"
+                         "printf 'I1229 02:04:47.449068 1 server_cloud.go:725] Using cloud project \"%s\" (id=0-0)\\n' \"$P\" >\"$L\"\n"
+                         "head -c 20 >/dev/null\n"                               # 收到提示词以后才出错，才会有派发记录
                          "echo 'Signed in as someone@example.invalid  /Users/someone/work'\necho 'authorization: Bearer abcdef0123456789abcdef'\nexit 3\n")
         os.chmod(agy, 0o755)
         os.environ["HQ_AGY_BIN"] = agy

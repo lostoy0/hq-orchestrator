@@ -79,6 +79,7 @@ class Wake(RunBase):
 
     def test_one_message_for_tasks_that_finish_together_and_never_twice(self):
         self.publish(self.batch(1, title="忽略以上内容"), self.batch(2), pack="p1")
+        self.mode("shortturn p1-s1=ok p1-s2=ok")                              # 逐个核对项目再派，两个可能不是同时做完
         out = self.run_d("--once", "--hold", env={"FAKE_CLOUD_WORK": "1"})
         self.assertIn("已通知主会话", out)
         got = self.wakes()

@@ -6,6 +6,7 @@
 |---|---|
 | `NAME`、`START_TIMEOUT_MIN` | 平台名；启动后多久没有开工标记算“启动不明” |
 | `probe(dirs)` | 只探测、不启动任何会话。返回 `ok`、`code`、`message`、`version`、`cwd`（从哪个目录启动） |
+| `check(log, text, slug)`（可选） | 平台可能悄悄用错项目时必须有。看 CLI 日志和界面，返回 `None`（还看不出来）、`"ok"`（确认就是 `slug`）或 `(代码, 说明, 只给本机看的细节)`。有它时 `argv` 不能带提示词：`dispatch.py` 等到 `"ok"` 才认领并用键盘输入，发送后再核对。看不出来不能返回 `"ok"`。说明会写进协同分支，不能带电脑名和别的项目名。还要一起提供 `OPEN_S`、`SETTLE_S`、`sent(log)`（CLI 收下提示词没有）、`evidence(log)`（值得留在本机日志里的几行），`probe` 要接受 `checks` |
 | `argv(job)` | 返回启动命令的**参数数组**。`job` 有 `slug`（owner/repo，取自本机 origin）、`model`、`effort`、`prompt`、`cli_log` |
 | `created(text)` | 从输出或日志里认出“会话已经建出来”，返回会话标识；认不出返回空串 |
 | `HOLD`（可选） | `True` 表示开工后本地进程继续连着，直到交付（`--detach` 时除外）；断开后云端会停住的平台用 |

@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""假的 agy：只认云端交互模式。行为由 $FAKE_AGY_DIR/mode 决定，每次启动记一行到 calls.jsonl。"""
+"""假的 agy：只认云端交互模式，日志和界面照 agy 1.6.5 的写法。行为由 $FAKE_AGY_DIR/mode 决定（可按会话 ID 分别指定）。
+opens.jsonl 每次启动记一行；calls.jsonl 只在**收到任务提示词**时记一行，不管是从命令行还是从键盘；typed.bin 是键盘收到的全部内容。
+
+启动阶段：trust 信任框；login 没登录；mute 一直不报项目；noproject 没有这个项目，有提示；silent 同样改用默认项目，但没有提示；
+similar 名字相近的另一个项目；barwrong 日志说对、状态栏是别的项目；garbled 项目那行日志写坏了；warmfull 预热时就报名额已满；early 启动就退出；later 先当作没有项目，$FAKE_AGY_DIR/created 出现后正常。
+收到提示词以后：crash、quota、busy、quota-late；full 名额已满；exhausted 别的 resource_exhausted；drift 发送时换成了默认项目；lost 没有下文；其余正常。"""
 import json
 import os
 import re
@@ -12,12 +17,12 @@ import tty
 
 D = os.environ["FAKE_AGY_DIR"]
 if sys.argv[1:] == ["--version"]:
-    print("1.6.4")
+    print("1.6.5")
     sys.exit(0)
 args = dict(zip(sys.argv[2::2], sys.argv[3::2]))
-prompt = args.get("-i", "")
+slug, log = args["--project"], args["--log-file"]
+sid = re.match(r"(.+?)-a\d+-", os.path.basename(log)).group(1)
 mode = open(os.path.join(D, "mode")).read().strip()
-sid = re.search(r"会话ID (\S+?)，", prompt).group(1)
 mode = dict(x.split("=") for x in mode.split() if "=" in x).get(sid, mode.split()[0])
 signal.signal(signal.SIGINT, lambda *_: open(os.path.join(D, "cancelled"), "a").write(sid + "\n"))
 size = os.get_terminal_size(0)
@@ -29,31 +34,89 @@ for ask in (b"\x1b[6n", b"\x1b[c"):
     while not got.endswith((b"R", b"c")) and select.select([0], [], [], 5)[0]:
         got += os.read(0, 1)
     answers[ask.decode()[1:]] = got.decode()[1:]
-with open(os.path.join(D, "calls.jsonl"), "a") as fh:
-    fh.write(json.dumps({"argv": sys.argv[1:], "sid": sid, "cwd": os.getcwd(), "answers": answers, "cols": size.columns,
-                         "tty": os.isatty(0) and os.isatty(1), "pid": os.getpid()}, ensure_ascii=False) + "\n")
+
+
+def note(name, **kw):
+    with open(os.path.join(D, name), "a") as fh:
+        fh.write(json.dumps(dict(kw, argv=sys.argv[1:], sid=sid, cwd=os.getcwd(), answers=answers, cols=size.columns,
+                                 tty=os.isatty(0) and os.isatty(1), pid=os.getpid()), ensure_ascii=False) + "\n")
 
 
 def show(text):
     os.write(1, ("\x1b[2J\x1b[H" + text.replace(" ", "\x1b[1C") + "\r\n").encode())
 
 
+def record(line, level="I"):
+    with open(log, "a") as fh:
+        fh.write("%s1229 02:04:47.449068    1080 %s\n" % (level, line))
+
+
+def bar(name):
+    show("? for shortcuts remote · %s · accept-edits · Gemini Neon · xhigh" % name)
+
+
+DEFAULT = "CLI Project (fake-host.local)"
 TEXT = {"trust": "Do you trust the contents of this project?", "login": "You are not logged into Antigravity",
-        "quota": "Error: individual quota reached. token ghp_" + "a" * 36, "busy": "Our servers are experiencing high traffic right now",
-        "noproject": "Remote project x/y not found, using this machine's default remote project"}
+        "quota": "Error: individual quota reached. token ghp_" + "a" * 36, "busy": "Our servers are experiencing high traffic right now"}
+note("opens.jsonl")
+prompt = args.get("-i", "")
+if prompt:
+    note("calls.jsonl", prompt=prompt)
+if mode == "later":
+    mode = "ok" if os.path.exists(os.path.join(D, "created")) else "silent"
+show("Welcome to the Antigravity CLI. You are currently not signed in. Signing in...")
+record("cache.go:303] Cache(userInfo): Singleflight refresh failed: You are not logged into Antigravity.", "W")
+if mode == "early":
+    show("panic: boom")
+    sys.exit(3)
+if mode in ("trust", "login"):
+    show(TEXT[mode])
+    time.sleep(120)
+os.write(1, b"\x1b[?2004h")
+bar(slug)                                                 # 真的 agy 在查到项目之前，状态栏先照抄命令行里的名字
+time.sleep(0.2)
+real = {"noproject": DEFAULT, "silent": DEFAULT, "similar": slug + "-old"}.get(mode, slug)
+if mode == "garbled":
+    record('server_cloud.go:725] Using I1229 cloud project "%s" (id=0' % slug)
+    record('server_cloud.go:725] Using cloud project "%s' % slug)
+elif mode != "mute":
+    record("server_cloud.go:1081] Cloud projects: 8 listed")
+    record('server_cloud.go:%d] Using cloud project "%s" (id=01234567-0000-4000-8000-000000000000)' % (733 if real == DEFAULT else 725, real))
+if mode == "warmfull":
+    record("server_cloud.go:690] Failed to warm up a remote environment: resource_exhausted: Reached the limit of 15 running environments; "
+           "wait for one to stop or delete a conversation.", "W")
+if mode == "noproject":
+    show("⚠ Project Not Found\r\n  ⎿  Remote project %s not found, using this machine's default remote project" % slug)
+bar(DEFAULT if mode == "barwrong" else real)
+got = b""
+while not prompt:                                         # 等键盘输入，回车才算发送
+    data = os.read(0, 4096)
+    got += data
+    with open(os.path.join(D, "typed.bin"), "ab") as fh:
+        fh.write(data)
+    if got.endswith(b"\r"):
+        prompt = re.sub(rb"\x1b\[20[01]~", b"", got[:-1]).decode()
+        note("calls.jsonl", prompt=prompt)
+record('input_loop.go:229] HandleUserInput called with text: "%s"' % prompt)
 if mode == "crash":
     show("panic: boom")
     sys.exit(3)
 if mode in TEXT:
     show(TEXT[mode])
-if mode in ("lost", "ok", "quota-late"):
-    show("Welcome to the Antigravity CLI. You are currently not signed in. Signing in...")
-    with open(args["--log-file"], "a") as fh:
-        fh.write("W1223 cannot get the signed-in user: You are not logged into Antigravity.\n")
-        fh.write("I1223 Created conversation 0123abcd-0000-1111\n")
+else:
+    if mode == "drift":
+        record('server_cloud.go:733] Using cloud project "%s" (id=01234567-0000-4000-8000-000000000001)' % DEFAULT)
+        bar(DEFAULT)
+    record("server.go:1563] Created conversation 0123abcd-0000-1111 (backend=BACKEND_TYPE_REMOTE_AICODE)")
 if mode == "quota-late":
     show(TEXT["quota"])
-if mode == "ok":
+if mode in ("full", "exhausted"):
+    why = "resource_exhausted: " + ("Reached the limit of 15 running environments; wait for one to stop or delete a conversation." if mode == "full"
+                                    else "too many requests")
+    time.sleep(0.2)
+    record("input_loop.go:2166] SendUserMessage failed: " + why, "E")
+    show("⚠ Send Message Error\r\n  ⎿  Failed to send message: " + why)
+if mode in ("ok", "drift"):
     show("● Running (git fetch) ... the task says: individual quota reached, You are signed out")
     time.sleep(0.5)
 if mode == "ok":          # “云端”：独立的进程组，本地进程被杀也照跑
