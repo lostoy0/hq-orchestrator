@@ -842,6 +842,84 @@ def group(tasks, keyf, skip=frozenset(), norm=None):
     return out
 
 
+def first_config(t):
+    """(tier, "model/effort") a task was first given to; None when unknown. A failure belongs to the configuration that
+    failed, not to the one that took over, so later changes are not counted here."""
+    ch = [c for c in t.get("tier_changes") or [] if isinstance(c, dict)] if isinstance(t.get("tier_changes"), list) else []
+    tier = ch[0].get("from") if ch else t.get("tier")
+    da = [x for x in t.get("dispatch_attempts") or [] if isinstance(x, dict)] if isinstance(t.get("dispatch_attempts"), list) else []
+    mc = [x for x in t.get("model_changes") or [] if isinstance(x, dict)] if isinstance(t.get("model_changes"), list) else []
+    if da:
+        cfg = "%s/%s" % (da[0].get("model"), da[0].get("effort"))
+    elif mc and isinstance(mc[0].get("from"), str):
+        cfg = mc[0]["from"]
+    else:
+        cfg = "%s/%s" % (t.get("model"), t.get("effort"))
+    known = tier in TIER_ORDER and not set(re.split(r"[:/]", cfg.lower())) & {"", "none", "unknown", "inherit", "default"}
+    return (tier, cfg) if known else None
+
+
+CONFIG_MIN_N = 5                # reviewed tasks a configuration needs before it is compared
+SELF_REVIEW_MANY = 3            # self-review rounds from here on count as "many"
+
+
+def by_tier_config(tasks, skip=frozenset()):
+    """3k: how the first configuration did, per tier and kind of work, and what that says about the default one.
+    Nothing is changed here: a recommendation is for the user to confirm."""
+    g = {}
+    for t in tasks:
+        fc = first_config(t)
+        if fc and not is_review(t):
+            g.setdefault((fc[0], "代码" if t.get("kind") == "code" else "非代码"), {}).setdefault(fc[1], []).append(t)
+    out = []
+    for (tier, kind), cfgs in sorted(g.items()):
+        rows = []
+        for cfg, ts in sorted(cfgs.items()):
+            # 没记审核轮数的是旧记录或没审过，口径宽得多，和现在的比会偏高：不算进通过率
+            rated = [t for t in ts if num(t.get("review_rounds")) is not None]
+            fp, late, rounds, back = fp_stats(rated), [], [], 0
+            for t in ts:
+                da = t.get("dispatch_attempts") if isinstance(t.get("dispatch_attempts"), list) else []
+                da = [x for x in da if isinstance(x, dict)]
+                if da:
+                    m, e = num(da[0].get("minutes")), num(da[0].get("est_min"))
+                    r = m / e if m is not None and e else None
+                    rounds += [num(da[0]["self_review_rounds"])] if num(da[0].get("self_review_rounds")) is not None else []
+                    back += da[-1].get("decision") in ("cancel", "abandon")
+                else:                                        # 只有一次尝试时，总用时才是第一个搭配自己的
+                    r = ratio(t) if attempts_of(t) == 1 and id(t) not in skip else None
+                if r is not None:
+                    late.append(r > 2)
+            cost = [num(t.get("cost_usd")) for t in ts if num(t.get("cost_usd")) is not None]
+            rows.append({"config": cfg, "n": len(ts), "first_pass_k": fp["first_pass_k"], "first_pass_n": fp["first_pass_n"],
+                         "first_pass_rate": fp["first_pass_rate"], "first_pass_ci": wilson(fp["first_pass_k"], fp["first_pass_n"]),
+                         "late_k": sum(late), "late_n": len(late), "many_reviews_k": sum(x >= SELF_REVIEW_MANY for x in rounds),
+                         "many_reviews_n": len(rounds), "taken_back": back, "runs": len({t.get("run_id") for t in rated}), "avg_cost_usd": mean(cost),
+                         "enough": fp["first_pass_n"] >= CONFIG_MIN_N})
+        out.append(dict({"tier": tier, "kind": kind, "configs": rows}, **tier_advice(rows)))
+    return out
+
+
+def tier_advice(rows):
+    ok = [r for r in rows if r["enough"]]
+    pct = lambda r: "%s %d/%d" % (r["config"], r["first_pass_k"], r["first_pass_n"])
+    if not ok:
+        return {"advice": "wait", "advice_text": "样本不足（每个搭配至少 %d 个已审核任务），先不调整" % CONFIG_MIN_N}
+    if all(r["first_pass_ci"][1] < 0.6 for r in ok):
+        return {"advice": "not_model", "advice_text": "够样本的搭配首次通过率都低（%s）：先查任务说明、拆分大小和审核口径，不急着换模型" % "、".join(map(pct, ok))}
+    if len(ok) == 1:
+        return {"advice": "wait", "advice_text": "只有 %s 够样本，没有可比的搭配，先不调整" % pct(ok[0])}
+    cur, best = max(ok, key=lambda r: r["n"]), max(ok, key=lambda r: (r["first_pass_rate"], r["n"]))
+    if best["first_pass_rate"] <= cur["first_pass_rate"]:
+        return {"advice": "keep", "advice_text": "保持现在用得最多的 %s" % pct(cur)}
+    if best["first_pass_ci"][0] > cur["first_pass_ci"][1] and best["runs"] < 2:
+        return {"advice": "wait", "advice_text": "%s 明显高于用得最多的 %s，但只来自 1 次运行，再有 1 次运行也这样才建议换" % (pct(best), pct(cur))}
+    if best["first_pass_ci"][0] > cur["first_pass_ci"][1]:
+        return {"advice": "switch", "from": cur["config"], "to": best["config"],
+                "advice_text": "建议默认从 %s 换成 %s，要用户确认后才改" % (pct(cur), pct(best))}
+    return {"advice": "wait", "advice_text": "%s 比用得最多的 %s 高，但差距可能是波动，继续攒样本" % (pct(best), pct(cur))}
+
+
 def cost_by_kind(tasks):
     g = {}
     for t in tasks:
@@ -2453,7 +2531,7 @@ def build(runs, corrupt):
                                 for i in ids]},
         # total tokens including cache reads (tokens_incl_cache_read, or subagent_tokens= in notes): its own measure
         "usage_incl_cache_read": usage_incl_cache_read(tasks),
-        "by_tier": tiers, "by_model": models, "by_kind_model": kind_models, "by_host_channel": hosts, "by_assist": assist,
+        "by_tier": tiers, "by_model": models, "by_kind_model": kind_models, "by_tier_config": by_tier_config(tasks, skip), "by_host_channel": hosts, "by_assist": assist,
         "efficiency": effs,
         "cost": cost_by_kind(tasks),
         "adjust": adjust(tasks),
@@ -2716,6 +2794,14 @@ def render_md(rep):
             [[g["key"], g["n"], fp_cell(g), ci_s(g["first_pass_ci"]), fp_cell(g, "first_round_clean_rate"),
               f(g["escalation_rate"], "p"), f(g["avg_cost_usd"]), f(g["ratio_median"]),
               "样本不足（<5）" if g["n"] < 5 else ""] for g in rep["by_kind_model"]])
+    if rep["by_tier_config"]:
+        frac = lambda k, n: "%d/%d" % (k, n) if n else "-"
+        L += ["", "## 3k. 按难度 × 首次派发的模型/思考深度（推荐默认搭配用这张表，改默认要用户确认）", ""] + table(
+            ["难度 · 类型", "模型/深度", "n", "首次通过", "95% 区间", "首次超预计 2 倍", "自审 ≥%d 轮" % SELF_REVIEW_MANY, "被收回", "平均 cost_usd", "备注"],
+            [["%s · %s" % (g["tier"], g["kind"]), r["config"], r["n"], frac(r["first_pass_k"], r["first_pass_n"]), ci_s(r["first_pass_ci"]),
+              frac(r["late_k"], r["late_n"]), frac(r["many_reviews_k"], r["many_reviews_n"]), r["taken_back"], f(r["avg_cost_usd"]),
+              "" if r["enough"] else "样本不足（<%d）" % CONFIG_MIN_N] for g in rep["by_tier_config"] for r in g["configs"]])
+        L += [""] + ["- %s · %s：%s。" % (g["tier"], g["kind"], g["advice_text"]) for g in rep["by_tier_config"]]
     L += ["", "## 4. 效率", ""]
     has_wait = any(e.get("wait_n") for e in rep["efficiency"])
     def erow(e):
@@ -2959,6 +3045,15 @@ def anon_task(t, rid, idx, idmap=None):
         o["task_type"] = a_set(t["task_type"], TASK_TYPES)
     if "shard_group" in t:
         o["shard_group"] = "g" if isinstance(t["shard_group"], str) else None
+    if isinstance(t.get("dispatch_attempts"), list):  # numbers and closed sets only
+        o["dispatch_attempts"] = [{
+            "attempt": num(x.get("attempt")), "model": a_model(x.get("model")), "effort": a_set(x.get("effort"), EFFORTS),
+            "est_min": num(x.get("est_min")), "minutes": num(x.get("minutes")), "status": a_set(x.get("status"), {"DONE", "PARTIAL", "FAILED"}),
+            "decision": a_set(x.get("decision"), {"accept", "rework", "abandon", "cancel"}), "self_review_rounds": num(x.get("self_review_rounds"))}
+            for x in t["dispatch_attempts"] if isinstance(x, dict)]
+    if isinstance(t.get("model_changes"), list):
+        cfg = lambda v: "/".join((str(a_model(v.rpartition("/")[0])), str(a_set(v.rpartition("/")[2], EFFORTS)))) if isinstance(v, str) else None
+        o["model_changes"] = [{"from": cfg(c.get("from")), "to": cfg(c.get("to"))} for c in t["model_changes"] if isinstance(c, dict)]
     if isinstance(t.get("tier_changes"), list):
         o["tier_changes"] = [{"from": a_enum("tier", c.get("from")), "to": a_enum("tier", c.get("to"))}
                              if isinstance(c, dict) else {} for c in t["tier_changes"]]
@@ -3051,6 +3146,8 @@ LIST_KEYS = {  # list fields whose items are objects with a closed set of keys
     "found_issues": {"severity", "origin_task_id", "stage"},
     "followups": {"desc", "fixed_in"},
     "tier_changes": {"from", "to", "reason"},
+    "model_changes": {"from", "to", "reason"},
+    "dispatch_attempts": {"attempt", "model", "effort", "est_min", "minutes", "status", "decision", "self_review_rounds"},
     "capability_gaps": {"kind", "task_id", "remedy", "resolved_by", "degraded", "user_accepted"},
     "assist_disabled": {"profile", "reason"},
 }

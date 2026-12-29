@@ -49,6 +49,8 @@
 | cost_usd | 数字或 null | 花费（美元），**主要成本指标** | 同上 |
 | attempts | 整数 ≥ 1 | 尝试次数（首次为 1）；审核退回同一 worker 修复 major 后重新交付时（含经 `message_worker` 复用原空闲 worker 原地修复）同样加 1。缺失、null、布尔（`true` 不是 1）、文字（`"1"`）、0 或小数都算“尝试次数未知”：不算一次通过，也不算未通过 | 每次重试或审核退回修 major 重交付时累加 |
 | tier_changes | `[{from,to,reason}]` | 档位变更历史，无变更为 `[]`。`to` 比 `from` 高是升档，低是降档；同档（如辅助执行者交回主宿主同档）两者都不算；`from`/`to` 缺失或不是 `T0`–`T4` 的算“方向不明” | 每次升降档时追加 |
+| model_changes | `[{from,to,reason}]`（可选，v0.33.0 起） | `register --retry` 换了模型或深度时自动追加，`from`/`to` 写 `<模型>/<深度>`；没换过就没有这个字段 | 重试时 |
+| dispatch_attempts | `[{attempt,model,effort,est_min,minutes,status,decision,self_review_rounds}]`（可选，v0.33.0 起） | 经协同分支外派的每次尝试，`record.py finish` 从 `.hq/dispatch-facts/<任务号>.json` 读，不手填。`minutes` 是这次尝试的用时，`decision` 取 `accept`/`rework`/`abandon`/`cancel`，`self_review_rounds` 是执行端自己审了几轮，没报就是 null，和 `review_rounds`（HQ 侧冷审）是两回事。没手报用时时，各次 `minutes` 的和就是 `actual_min`；最后被收回的（`cancel`）不加，因为缺接手那段 | 收尾时 |
 | handoffs | 整数 | 中途交接给其他会话/模型的次数 | 发生交接时累加 |
 | derived_tasks | 整数 | 由本任务派生出的新任务数 | 审核时 |
 | checkpoints | 整数 | 子会话发出 CHECKPOINT 的次数 | 收到时累加 |
@@ -209,6 +211,10 @@
 - 按验证级别（3g）：每级的验证到位率、漏到合并/漏到用户的问题数每任务、漏网 major 数、返工率。所有任务都没有 `verify_level`（只有 `unknown` 一行）时不出这一节。n ≥ 5 且漏网 > 0.3 个/任务，或出现漏网 major 时给出信号。
   - **漏网 major 按发现环节算**（2026-12-15 起；按 `found_issues[].stage` 分流）：major 是在合并或用户环节发现的才算漏网（JSON `escaped_major`）。判断顺序：优先尊重 `issues.severity_by_stage`（`integration` 或 `user` 为 major 即漏网；未在 `severity_by_stage` 写明 `integration` 时若被审核任务归因了合入后 major 亦算漏网；之后环节的严重度都写了且都不是 major 即没漏）；未写 `severity_by_stage` 时，被审核任务以 `stage == "integration"`（或旧数据未写 `stage` 且来源任务 `issues.review == 0`）归因了 major 的算合并环节、漏网（`stage == "review"` 的合入前冷审不算漏网）；都没有时只看 `severity_max`——审核没发现问题、之后才发现的，major 只能是之后的，算漏网；之后没发现问题的，不算；审核和之后**都**发现了问题的，以及 `severity_max` 是 major 而三个环节计数都是 0（没记计数）的，分不出来，计入“漏网 major 未知”（`escaped_major_unknown`，md 3g 出现时多一列），不算漏网、出一条提示补记 `severity_by_stage` 的信号。依据：审核拦住 major、用户又报了一个 minor 的同一任务，旧口径算成漏到用户的 major（CX-D8）；合入前独立冷审 `found_issues` 拦下的 major 旧口径无条件短路判为漏网（2026-12-21 复盘）。总体 `quality` 也有 `escaped_major`、`escaped_major_unknown`。
 - 按任务类型 × 模型/思考深度（3j，JSON `by_kind_model`，2026-12-22 起；键为 `<kind> · <model>/<effort>`，字段同 `by_model`）：同一个模型做代码和非代码任务水平不同，判断选档映射用这张表；n < 5 标“样本不足”。全部任务都没写 `kind` 时不出这张表。
+- 按难度 × 首次派发的模型/思考深度（3k，JSON `by_tier_config`，v0.33.0 起）：推荐各难度的默认搭配用这张表。
+  - 每个任务算在**第一次**派发的难度和搭配上（`dispatch_attempts` 第一项，其次 `model_changes`、`tier_changes` 第一项的 `from`，都没有才用当前值），接手的不替失败的背账。审核任务和模型未知、`inherit` 的不算；代码和非代码分开。
+  - 列：首次通过（同“一次通过率”，只算记了 `review_rounds` 的任务；没记的是旧口径，偏高，不能拿来比）、首次用时超过预计 2 倍、自审 ≥ 3 轮、被收回。同一格里多次尝试又没有逐次用时的，不算进超时一列。
+  - 结论 `advice`：每个搭配至少 5 个已审核任务才比较。`not_model` 够样本的搭配 95% 区间上限都低于 60%，先查任务说明、拆分和审核口径；`switch` 最好的搭配区间下限高于用得最多的那个的上限，且来自至少 2 次运行，建议换，**要用户确认**；`keep` 用得最多的就是最好的；`wait` 样本不足，或差距可能是波动。
 - 按规则标记（3h）：notes 里只识别前后不紧挨英文字母、数字、`_`（前面也不能是 `:`）的标记，`not rate_limited_at_all` 不算。每个 flag 的一次通过率、返工率、升档率、平均 cost_usd，另有“(无标记)”基线行（归入条件：不含调档或异常规则标记 `bias:*`、`downgrade:*`、`rate_limited`、`assist_unavailable:*`、`escalation:noop`、`escalation:high`，排除 `billing:*`、`model:inherit`、`effort_env:*` 等纯环境元标签）。规则 9 上调的任务排除审核任务和带 `model:inherit`（实际未生效分档切换）的任务后，有效分档样本 n ≥ 5 且一次通过率 100%、返工 0 时给出信号；规则 11 授权降档的非审核任务（n ≥ 3）一次通过率 < 60% 时给出信号。
 - 常驻模式推荐（6c）：按（项目，`started_at`，`standing_seq`）排序后，同一项目、`standing_seq` 连续的两批算前后批（`started_at` 相同或缺失时按序号，与文件顺序无关）；推荐过（前一批 `recommended_next` > 0）的批数、下一批 `from_recommendation` 为真的批数、采纳率、完工声明数（`recommended_next` 是数字 0；`false` 不算）。推荐过 ≥ 5 次且采纳率 < 30% 时给出信号。
 - 待修追踪（6e，v0.3.3；有 `followups` 时才出）：待修项总数、未修数（`fixed_in` 为 null、空串或缺失）、已修数（`fixed_in` 是非空字符串），并列出未修项（`[run_id/task_id] desc`）。JSON `followups`：`total`、`open`、`fixed`、`open_items`。

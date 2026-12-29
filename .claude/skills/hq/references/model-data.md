@@ -83,6 +83,6 @@
 
 ## 更新办法
 
-在 hq-orchestrator 仓库里运行 `/hq-update-models`，它按下面的步骤做完并开 PR：
+在 hq-orchestrator 仓库里运行 `/hq-update-models`，它按下面的步骤做完，本地验证通过后直接合并并推送 main（不开 PR）：
 
 查新数据 → 改上面的表和查询日期 → 按“分档规则”改 `FAMILIES` → 跑 `tests/test_tier_effort.py`（会检查每个模型族都在本文件里）→ 宿主文档第 3 节的映射有变时一起改。

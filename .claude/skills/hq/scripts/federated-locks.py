@@ -1859,6 +1859,33 @@ def _beat_cmd(b, d, rest):
     return 'python3 -I "$TASK_TOOL" beat --branch %s --task %s/%s/a%d --claim <认领号> %s' % (d["coord"], d["pack_id"], b["id"], d["attempt"], rest)
 
 
+SELF_REVIEW_RE = re.compile(r"自审\s*(\d{1,2})\s*轮")            # 交付结论开头的 [自审 N 轮]
+
+
+def self_review_cap(risk):
+    """How many times an executor may review its own work: the same limits as review-protocol.md section 4."""
+    return 3 if risk == 2 and not isinstance(risk, bool) else 2
+
+
+def self_review_rounds(text):
+    """N from "[自审 N 轮] …" at the start of a review conclusion; None when the executor did not say."""
+    m = SELF_REVIEW_RE.search((text or "")[:40])
+    return int(m.group(1)) if m else None
+
+
+def _self_review(b, d):
+    cap = self_review_cap(b.get("risk"))
+    return [
+        "- 自审：你的环境能开只读的子会话或子代理，就让它只看 diff 和验收标准审查；不能就在卡片写“未独立审查”。"
+        "**最多审 %d 轮**（改完再审算新的一轮），第 2 轮起只看上一轮的问题和这次的修复，不重新全量审。%s" % (
+            cap, "每轮开审前报一次：`%s`。" % _beat_cmd(b, d, "--review-round <第几轮>") if d else ""),
+        "  - 第 %d 轮仍有 Critical、High，或影响验收、数据、权限的问题：**停下，不要再改再审**。把已完成的部分提交推送，按 PARTIAL 交付，"
+        "在“未完成任务”写清还剩什么问题、各轮是不是同一类、你判断的根本原因。派发方会决定换做法还是换人接手。" % cap,
+        "  - 只剩小问题：记进“衍生/遗留风险”，直接交付，不为它再开一轮。",
+        "  - 审查结论最前面写明实际审了几轮，例如 `[自审 1 轮] PASS（0 Critical / 0 High）`。",
+    ]
+
+
 def _dispatch_start(b, d, target, base, br):
     """第 0 节里协同分支派发专用的几条：取基线、取登记工具、登记开工。"""
     more = list(dict.fromkeys(([br] if d.get("exists") else []) + ([d["start_branch"]] if d.get("start_branch") else [])))
@@ -1886,7 +1913,7 @@ def _dispatch_finish(b, d, tasks):
          "- 完成全部或部分任务并已推送时（上文说的“卡片”就是这条命令的各个参数；没做完用 `--status PARTIAL` 和 `--remaining \"<任务ID：中断点>\"`）：",
          "```bash",
          _exec_cmd(b, d, "result", ' --status DONE --done "<从 %s 里选已完成的>" --base <OLD> --candidate <NEW> '
-                                   '--review "<独立只读审查结论，或“未独立审查”>" --ci "<运行的命令与结果摘要>" --cleanup "<worktree 是否已清理>" '
+                                   '--review "[自审 <N> 轮] <独立只读审查结论；没做就只写“未独立审查”>" --ci "<运行的命令与结果摘要>" --cleanup "<worktree 是否已清理>" '
                                    '--risks "<写界外发现的问题、做的假设；没有写 none>"' % tasks),
          "```",
          "- `<OLD>`、`<NEW>` 是写界终检里记下的两个提交。实际推送的分支不是 %s 时，加 `--code-branch <实际分支>`。要附更长的说明就写成仓库外的文件，加 `--note-file <文件>`。" % d["code_branch"],
@@ -1961,7 +1988,7 @@ def _build_prompt(b, ctx):
     L.append("- 不要为了通过而删除、跳过测试或放宽断言。需求有歧义时选最符合目标的解释继续，把假设写进卡片。")
     L.append("- 写界自检（开发中随时做）：`git status --short` 和 `git diff --no-renames --name-only %s HEAD` 列出的每个文件都必须在第 2 节的写界内，"
              "改名、移动、删除的旧路径也算。推送前还有一次终检，见第 5 节。" % base)
-    L.append("- 自审：你的环境能开只读的子会话或子代理，就让它只看 diff 和验收标准做一次审查；不能就在卡片写“未独立审查”。")
+    L += _self_review(b, d)
     L.append("")
     L.append("## 5. 提交与推送")
     L.append("- 在分支 %s 上提交。提交说明：标题遵守仓库自己的提交规范（如 Conventional Commits），正文写清改了什么、怎么验证的，"
@@ -2018,7 +2045,7 @@ def _build_prompt(b, ctx):
     L.append("未完成任务: none | <任务ID：中断点>")
     L.append("目标分支与提交: %s @ <OLD>..<NEW>（写界终检里记下的两个提交的 sha，推送后不要重新取；实际推送的分支：<分支名>）" % target)
     L.append("改动文件数与摘要: <git diff --stat <OLD> <NEW> 的最后一行>")
-    L.append("独立只读审查: <审查结论，或“未独立审查”>")
+    L.append("独立只读审查: [自审 <N> 轮] <审查结论；没做就只写“未独立审查”>")
     L.append("本地CI验证: <运行的命令与结果摘要>")
     L.append("清理状态: <worktree 是否已清理>")
     L.append("衍生/遗留风险: none | <写界外发现的问题、做的假设>")

@@ -25,7 +25,7 @@
 
 ---
 
-## 未发布
+## v0.33.0（2026-12-29）
 
 ### 补全模型数据更新命令的说明，改为验证后直接推 main
 - **改动**（两份 README 的命令速查、新增“定期更新模型对比数据”一节、仓库结构；`.claude/skills/hq-update-models/SKILL.md`；`references/model-data.md`“更新办法”）：写明 `/hq-update-models` 的用法、限制和建议频率；完成后不再开 PR，本地验证全部通过后合并推送 main，仍不发版、不改版本号。
