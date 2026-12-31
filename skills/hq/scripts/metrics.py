@@ -842,20 +842,100 @@ def group(tasks, keyf, skip=frozenset(), norm=None):
     return out
 
 
+CHANNEL_PREFIX_RE = re.compile(r"^(?:codex|kimi|claude-code|claude|opencode|cursor|dsh|antigravity):(?=.)", re.I)
+
+
+def split_effort(model, effort):
+    """(model, effort) with an effort misspelled into the model name taken out ("m/xhigh" without an effort). A
+    recorded effort always wins; "provider/model" names are left alone."""
+    if isinstance(model, str):
+        head, _, tail = model.strip().rpartition("/")
+        e = effort.strip().lower() if isinstance(effort, str) else ""
+        if head and tail.lower() in EFFORTS and e in ("", "unknown", tail.lower()):
+            return head, tail.lower() if e in ("", "unknown") else effort
+    return model, effort
+
+
+def bare_model(model):
+    return CHANNEL_PREFIX_RE.sub("", model.strip())
+
+
+def split_config(cfg):
+    """"model/effort" (model_changes[].from) -> (model, effort), the model name cleaned by split_effort()."""
+    model, sep, effort = cfg.rpartition("/")
+    return split_effort(model, effort) if sep else (cfg, None)
+
+
+def model_names(tasks):
+    """model -> the name reports use. A channel prefix ("codex:") is redundant, and dropped, when the same model is
+    also recorded under another spelling; a model with one spelling keeps it (it says which CLI ran it)."""
+    seen = {}
+    for t in tasks:
+        cfgs = [(t.get("model"), t.get("effort"))]
+        cfgs += [(x.get("model"), x.get("effort")) for x in _dicts(t.get("dispatch_attempts"))]
+        for m, e in cfgs:
+            if isinstance(m, str):
+                m = split_effort(m, e)[0]
+                seen.setdefault(bare_model(m), set()).add(m)
+        for x in _dicts(t.get("model_changes")):
+            if isinstance(x.get("from"), str):
+                m = split_config(x["from"])[0]
+                seen.setdefault(bare_model(m), set()).add(m)
+    return {m: (m if len(ms) == 1 else bare) for bare, ms in seen.items() for m in ms}
+
+
+def _dicts(v):
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+
+def config_key(t, names):
+    """"model/effort" of a task as the by-model tables group it."""
+    m, e = split_effort(t.get("model"), t.get("effort"))
+    return "%s/%s" % (names.get(m, m) if isinstance(m, str) else "unknown", e if isinstance(e, str) else "unknown")
+
+
+# a task split off for one repair round: "B-118-R4fix", "B-118-R2"; a plain "-R1" may be a name of its own
+ROUND_ROW_RE = re.compile(r"^(.+?)[-_]R(?:\d+[-_]?fix|[2-9]|\d{2,})$", re.I)
+
+
+def base_task_id(tid):
+    """The task a repair-round row belongs to, or the id itself."""
+    m = ROUND_ROW_RE.match(tid) if isinstance(tid, str) else None
+    return m.group(1) if m else tid
+
+
+def base_tasks(tasks):
+    """[(task, [its repair-round rows])] within one run. A round row whose base task is not recorded in the run is left
+    out: which configuration came first is not known."""
+    key = lambda t, tid: (t.get("project"), t.get("run_id"), tid)
+    out = [(t, []) for t in tasks if base_task_id(t.get("task_id")) == t.get("task_id")]
+    base = {}
+    for t, rounds in out:
+        if isinstance(t.get("task_id"), str):
+            base.setdefault(key(t, t["task_id"]), (t, rounds))
+    for t in tasks:
+        b = base_task_id(t.get("task_id"))
+        if b != t.get("task_id") and key(t, b) in base:
+            base[key(t, b)][1].append(t)
+    return out
+
+
 def first_config(t):
     """(tier, "model/effort") a task was first given to; None when unknown. A failure belongs to the configuration that
     failed, not to the one that took over, so later changes are not counted here."""
-    ch = [c for c in t.get("tier_changes") or [] if isinstance(c, dict)] if isinstance(t.get("tier_changes"), list) else []
+    ch, da, mc = _dicts(t.get("tier_changes")), _dicts(t.get("dispatch_attempts")), _dicts(t.get("model_changes"))
     tier = ch[0].get("from") if ch else t.get("tier")
-    da = [x for x in t.get("dispatch_attempts") or [] if isinstance(x, dict)] if isinstance(t.get("dispatch_attempts"), list) else []
-    mc = [x for x in t.get("model_changes") or [] if isinstance(x, dict)] if isinstance(t.get("model_changes"), list) else []
     if da:
-        cfg = "%s/%s" % (da[0].get("model"), da[0].get("effort"))
+        model, effort = split_effort(da[0].get("model"), da[0].get("effort"))
     elif mc and isinstance(mc[0].get("from"), str):
-        cfg = mc[0]["from"]
+        model, effort = split_config(mc[0]["from"])
     else:
-        cfg = "%s/%s" % (t.get("model"), t.get("effort"))
+        model, effort = split_effort(t.get("model"), t.get("effort"))
+    cfg = "%s/%s" % (model, effort)
     known = tier in TIER_ORDER and not set(re.split(r"[:/]", cfg.lower())) & {"", "none", "unknown", "inherit", "default"}
+    # "m/high" recorded with another effort contradicts itself: neither configuration can be credited
+    if known and "/" in model and model.rpartition("/")[2].lower() in EFFORTS:
+        known = False
     return (tier, cfg) if known else None
 
 
@@ -866,18 +946,23 @@ SELF_REVIEW_MANY = 3            # self-review rounds from here on count as "many
 def by_tier_config(tasks, skip=frozenset()):
     """3k: how the first configuration did, per tier and kind of work, and what that says about the default one.
     Nothing is changed here: a recommendation is for the user to confirm."""
-    g = {}
-    for t in tasks:
+    g, names, split = {}, model_names(tasks), {}
+    for t, rounds in base_tasks([t for t in tasks if not is_review(t)]):
         fc = first_config(t)
-        if fc and not is_review(t):
-            g.setdefault((fc[0], "代码" if t.get("kind") == "code" else "非代码"), {}).setdefault(fc[1], []).append(t)
+        if fc:
+            model, _, effort = fc[1].rpartition("/")
+            cfg = "%s/%s" % (names.get(model, model), effort)
+            g.setdefault((fc[0], "代码" if t.get("kind") == "code" else "非代码"), {}).setdefault(cfg, []).append(t)
+            split[id(t)] = rounds
     out = []
     for (tier, kind), cfgs in sorted(g.items()):
         rows = []
         for cfg, ts in sorted(cfgs.items()):
             # 没记审核轮数的是旧记录或没审过，口径宽得多，和现在的比会偏高：不算进通过率
             rated = [t for t in ts if num(t.get("review_rounds")) is not None]
-            fp, late, rounds, back = fp_stats(rated), [], [], 0
+            # 按轮拆出修复行的任务不是一次通过
+            fp = fp_stats([dict(t, attempts=max(2, attempts_of(t) or 0)) if split[id(t)] else t for t in rated])
+            late, rounds, back = [], [], 0
             for t in ts:
                 da = t.get("dispatch_attempts") if isinstance(t.get("dispatch_attempts"), list) else []
                 da = [x for x in da if isinstance(x, dict)]
@@ -890,7 +975,8 @@ def by_tier_config(tasks, skip=frozenset()):
                     r = ratio(t) if attempts_of(t) == 1 and id(t) not in skip else None
                 if r is not None:
                     late.append(r > 2)
-            cost = [num(t.get("cost_usd")) for t in ts if num(t.get("cost_usd")) is not None]
+            cost = [[num(x.get("cost_usd")) for x in [t] + split[id(t)]] for t in ts]
+            cost = [sum(c) for c in cost if None not in c]
             rows.append({"config": cfg, "n": len(ts), "first_pass_k": fp["first_pass_k"], "first_pass_n": fp["first_pass_n"],
                          "first_pass_rate": fp["first_pass_rate"], "first_pass_ci": wilson(fp["first_pass_k"], fp["first_pass_n"]),
                          "late_k": sum(late), "late_n": len(late), "many_reviews_k": sum(x >= SELF_REVIEW_MANY for x in rounds),
@@ -2467,11 +2553,11 @@ def build(runs, corrupt):
     skip = frozenset(id(t) for e in effs if e["inconsistent"] for t in runs[e["run_id"]]["tasks"])
     norm = normalized_ratios(runs, skip)
     tiers = group(tasks, lambda t: t["tier"] if isinstance(t.get("tier"), str) else "unknown", skip, norm)
-    models = group(tasks, lambda t: "%s/%s" % (t["model"] if isinstance(t.get("model"), str) else "unknown",
-                                               t["effort"] if isinstance(t.get("effort"), str) else "unknown"), skip, norm)
+    names = model_names(tasks)
+    models = group(tasks, lambda t: config_key(t, names), skip, norm)
     s_ = lambda t, k: t[k] if isinstance(t.get(k), str) else "unknown"
     # the same model does code and non-code work at different quality, so tier mappings are judged per kind (3j)
-    kind_models = group(tasks, lambda t: "%s · %s/%s" % (s_(t, "kind"), s_(t, "model"), s_(t, "effort")), skip, norm)
+    kind_models = group(tasks, lambda t: "%s · %s" % (s_(t, "kind"), config_key(t, names)), skip, norm)
     hosts = group(tasks, lambda t: "%s/%s" % (s_(t, "host"), s_(t, "channel")), skip, norm)
     extra, unattr, unattr_major = attribute_runs(runs)
     # 辅助执行者（v0.5.0 可选字段 assist）：null/缺失时 F 通道单列为 fed/<tier>，其余记为 main/<tier>（主宿主自己的模型）
