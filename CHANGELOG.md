@@ -149,6 +149,7 @@
 - **复盘报告**：无（人工改动）
 - **复盘记录**：2026-12-29 观察中：5 条带 self_review_rounds 的 F 任务均未超上限；3k 表正常渲染，但 5 条收回本机的 F 任务顶层 actual_min 仍为 null
 - **复盘记录**：2026-12-30 观察中：r1d 4 个 F 通道任务 3 个有 dispatch_attempts 且 self_review_rounds ≤ 2，2 个有 actual_min，2 个被收回/取消者仍 null；3k 已能出结论（但受同模型前缀混拼污染）
+- **复盘记录**：2026-12-30 观察中：x-wallet 20261229-0150-v1-batch 3k 表新增本机 A 通道样本（T2·代码 3/6→3/7、T3·代码 0/17→1/18、T4·代码 0/12→1/13）
 
 ## v0.32.0（2026-12-28）
 
@@ -194,6 +195,7 @@
 - **状态**：待验证
 - **复盘报告**：无（人工改动）
 - **复盘记录**：2026-12-29 观察中：本 run 执行独立审核 52 次、记录未执行 0 次
+- **复盘记录**：2026-12-30 观察中：x-wallet 20261229-0150-v1-batch 独立审核执行 52 → 64 次（high 61/lines 2/other 1，616 发现 / 146 major），记录未执行仍 0
 
 ## v0.30.1（2026-12-27）
 
@@ -210,6 +212,7 @@
 - **复盘报告**：`.hq/retro/2026-12-27.md`（在执行复盘的项目 x-argus 里，不在本仓库）
 - **复盘记录**：2026-12-29 人工判定：20261229-0150-v1-batch 存在 auth03-pr2b 跨字段矛盾（M1L4>L3 标 major:1 vs -rev 7 条 minor）、3 条 -rev 误写 severity_max=major 及 auth02-7b3b-rev 缺 issues
 - **复盘记录**：2026-12-30 人工判定：214 条任务 0 误记 pass、0 review_conflict；但缺 <0.30.1 基线且仍有 review_mismatch=35、missing_review_rounds=24
+- **复盘记录**：2026-12-30 人工判定：x-wallet 20261229-0150-v1-batch Wave 4/5 新增 25 项任务未新增跨字段矛盾或 --lint 告警，issues 覆盖率 98.8% → 99.1%（105/106）
 
 ### 连续 3 轮有 Medium 及以上就告警，触及上限或发散后禁止单点续修
 - **改动**（`skills/hq/scripts/record.py` 的 `alerts`；`skills/hq/references/review-protocol.md` 第 4 节）：`finish` 和 `status` 新增告警 `review_divergence`，判断与复盘信号“严重度不降”相同；第 4 节加硬边界：即使 PLAYBOOK 授权自主加轮，加的轮也只能做根因重构和增量复审。
@@ -217,7 +220,7 @@
 - **验收指标**：上线后 ≥ 10 个非审核任务里，冷审 > 5 轮且没有根因重构记录的为 0（人工核对）；T3 的 actual/est 中位数 ≤ 1.5；漏网 major 为 0。
 - **验收判定**：`by_tier[key=T3].ratio_median <= 1.5 n>=10 since=0.30.1`；`quality.overall.escaped_major <= 0 n>=10 since=0.30.1`
 - **验证方式**：指标（告警触发与不误报已由 `tests/test_retro_20261227.py` 覆盖并实跑通过）
-- **状态**：待验证
+- **状态**：已撤回（2026-12-30 复盘：只撤回效果说法、代码保留；20261229-0150-v1-batch quality.overall.escaped_major = 1 > 0 n=106 未达到，溯源至 auth03-pr2 Mac 缺 packages/risk-policy/node_modules 引发的 integration/major；by_tier[key=T3].ratio_median = 0.40 <= 1.5 n=36 达到且 8 个 ≥3 轮任务均在 3 轮内收敛）
 - **复盘报告**：`.hq/retro/2026-12-27.md`（在执行复盘的项目 x-argus 里，不在本仓库）
 - **复盘记录**：2026-12-29 样本不足：20261229-0150-v1-batch T3 ratio_median=0.44(n=21) 达标，6 个 ≥3 轮任务均未超 3 轮，但 3 条 doc 审核行（sim01-facts-rev/shell01-classifier-rev/auth02-pr8-rev）误标 severity_max=major 致 escaped_major_unknown=3
 - **复盘记录**：2026-12-30 样本不足：T3 actual/est=0.19 (n=82) 达标；rr>5 仅 B-166-R6fix（有根因重构）；仍缺 24 条 severity_by_stage 与 40 条未归因 major
@@ -247,6 +250,7 @@
 - **复盘报告**：`.hq/retro/2026-12-27.md`（在执行复盘的项目 x-argus 里，不在本仓库）
 - **复盘记录**：2026-12-29 人工判定：20261229-0150-v1-batch 的 run 行仍缺 project/host/capability_gaps（及 tasks/ended_at）
 - **复盘记录**：2026-12-30 人工判定：r1b–r1f 5 个历史 run 未执行 close 致总体 missing_run_meta=5、capability_gaps 3/8 (37.5%)，最近连续 2 个已 close 的 run（r1g/r1h）均为 0 与 100%，距连续 3 个差 1 个
+- **复盘记录**：2026-12-30 人工判定：x-wallet 20261229-0150-v1-batch 新增 25 条 task 行均填 project/host，run 尚未 close 故 run 行仍缺元数据（missing_run_meta=1）
 
 ### 日志反映实际：没填的不当 0，事后问题有处记，审核和集成以事实为准
 - **改动**（`skills/hq/scripts/metrics.py`、`skills/hq/scripts/record.py`；`skills/hq/SKILL.md` 第 7–9 步；`metrics-schema.md`、`review-protocol.md` 第 9 节）：
@@ -276,6 +280,7 @@
 - **验证方式**：观察，到期 2027-03-31（脚本行为已由 `tests/test_runs_persist.sh`、`tests/test_monitor_fidelity.py` 覆盖并实跑通过）
 - **状态**：待验证
 - **复盘报告**：无（人工改动，2026-12-27 监控审核）
+- **复盘记录**：2026-12-30 观察中：x-wallet 连续第 1/2 次成功接续上次复盘报告 .hq/retro/2026-12-29.md 并给出成效结论
 
 ## v0.30.0（2026-12-25）
 
@@ -519,6 +524,7 @@
 - **复盘记录**：2026-12-27 待人工核对：`VERSION` 回退已实证生效（`since=0.25.4` 37/37 run 覆盖 100%，15 个 run 经无 `.hq-install.json` 的 `~/.gemini/skills/hq/VERSION` 写入），但账号级 `~/.gemini/skills/hq/CHANGELOG.md` 仍缺失且停在 `0.29.0`
 - **复盘记录**：2026-12-29 人工判定：0.34.0 写入成功，无版本未知 run；云端待续核
 - **复盘记录**：2026-12-30 人工判定：8/8 run 100% 记录版本、runs_without_version 为空；但 .claude/skills/hq 仍 0.34.0，账号级 CHANGELOG.md 未核验，3 组测试未复跑
+- **复盘记录**：2026-12-30 人工判定：x-wallet Antigravity 云端容器 ~/.gemini/skills/hq/VERSION=0.35.0 存在，但同目录 CHANGELOG.md 仍缺失；本仓仍仅 1 个 run（0.34.0，还差 2 个）
 
 ### 模型假设隔离、`by_assist` 分离 F 通道与审核覆盖率修复：`model:assumed`、`assumed_model_n`、`fed/<tier>`、`review_wait_min` 自动计算与 `review_rounds_coverage` 分母修正
 - **改动**（`skills/hq/references/federated-sessions.md`、`skills/hq/references/metrics-schema.md`、`skills/hq/scripts/record.py`、`skills/hq/scripts/metrics.py`、`skills/hq/SKILL.md`、`tests/test_retro_20261221.py`）：
@@ -669,6 +675,7 @@
 - **复盘记录**：2026-12-27 观察中（到期 2027-03-15）：`--check-changelog` 准确分流 27 条、保留 145 条旧条目未重分类，并正确拦住 3 条缺“通过”的回归条目
 - **复盘记录**：2026-12-29 观察中：本次已正确分流 30 条并保留 145 条旧条目
 - **复盘记录**：2026-12-30 观察中：本次准确分流 30 条（4 可结案/15 观察中/6 人工判定/3 样本不足/2 待人工核对），保留 145 条旧条目未重分类
+- **复盘记录**：2026-12-30 观察中：x-wallet 上次 5 条回写后分类表由 30 → 25 条，保留 145 条无验证方式旧条目
 
 ### 第 3 波 E2：`/hq-retro` 状态回写通道：先读上一次复盘报告，回传提示词只带状态有变化的条目和未决证据
 - **改动**：`skills/hq-retro/SKILL.md`：路径约定写明复盘报告的文件名格式（`<YYYY-MM-DD>[-N].md`，不含导出和其他评审报告）；第 1 步新增“读上一次复盘报告”（建议、被否决的建议、未决证据；否决过的不再提，除非有新证据并写明）；第 2 步把 `--check-changelog` 结果和上次的否决记录、未决证据交给独立复盘子代理；第 3 步改为直接采用整项结论和建议状态，按验证方式分行（可结案、达到、未达到、样本不足、待人工核对、人工判定、观察中、未观测暂缓、无法解析），写明“无事故不结案”和旧条目不批量改状态；第 4 步清单加“阶段运行”一项；输出的第 2 节分“状态回写”“未决证据”两小节，新增第 7 节“被否决的建议”（用户否决后补记）；提示词改为在有建议、有状态变化或有未决证据任一项时输出，不再只看有没有新建议；提示词模板加“状态回写（只列状态有变化的条目）”“未决证据（只追加复盘记录）”两段，约束里写明状态没变的条目不动，新条目要写验证方式。测试入口与 CI 一致、普通改动不升版本、发版用 `scripts/bump-version.sh`：第 0 波 F11 已改好，核对无缺口，本次未改。按改后抽样补了三处：数据太少时不出建议，但回归类可结案、观察类到期暂缓照常回写；第 1 步的“运行数”只算执行批次，不含阶段运行；只有状态回写和未决证据的提示词不新增 CHANGELOG 条目。
@@ -679,6 +686,7 @@
 - **状态**：待验证
 - **复盘报告**：`.hq/retro/2026-12-15-cross-review.md`
 - **复盘记录**：2026-12-29 观察中：本次首次按新通道产出状态回写与未决证据
+- **复盘记录**：2026-12-30 观察中：x-wallet 首次完整跑通读上次报告 → 仅回传状态变化（1 条）与有新证据未决证据（10 条）
 
 ### 第 3 波 E3：阶段数据进复盘：`metrics.py` 按蓝图编号汇总阶段运行的字段和缺失率
 - **改动**：`skills/hq/scripts/metrics.py` 新增 `stage_runs`：有 `stage` 字段的 run 记录按蓝图编号分组（`<蓝图 run_id>-<阶段>` 归到 `stage: blueprint` 的 run，最长前缀优先；其他归“未归入蓝图”），每组列各阶段的 `stage_mode`、`review_rounds`、`review_findings`、`open_assumptions` 和合计，以及蓝图 `stages_run` 里没有 run 记录的阶段；整体给出每个字段的缺失率（无效值算缺失）和阶段记录缺失率。阶段 run 不足 3 条时只列观察，不出按阶段的汇总和信号；够 3 条时出按阶段的评审轮数中位数和意见合计，缺失超过一半的字段出一条“数据不足”信号。报告新增 6g 节，JSON 在 `stages`（没有阶段 run 时为 null，旧报告不变）。`references/metrics-schema.md`、`references/stages/common.md` 第 8 节、`docs/design-stages.md` 去掉“metrics.py 不汇总”的说法；`/hq-retro` 清单第 19 项读 6g 节。
@@ -1509,6 +1517,7 @@
 - **复盘记录**：2026-12-27 待人工核对：条件 2（`code` 级漏网 major=0, n=17）满足；条件 1 在 17 条 `code` 级 `verify_evidence` 中未见异常路径定向断言；条件 3 无 `<0.24.5` 版本 run 可比
 - **复盘记录**：2026-12-29 样本不足：code.escaped_major=0（n=4，还差 1 条）
 - **复盘记录**：2026-12-30 样本不足：code 级 7 条漏网 major 未知 + 40 条未归因 major；抽查 31 条非审核 code 级仅 2 条含关键词（均非定向断言实测格式）、84 条非审核 high 级 0/84 命中
+- **复盘记录**：2026-12-30 待人工核对：x-wallet 20261229-0150-v1-batch n=4 → 5（新增 env2-linux-devbox），by_verify_level[key=code].escaped_major=0 达到；人工条件 2 满足、条件 1 未见定向断言（disc01 R89-8/R89-R2-1 涉及取消/超时路径）、条件 3 无 <0.24.5 run 对照
 
 ---
 
@@ -1898,6 +1907,7 @@
 - **复盘记录**：2026-12-27 待人工核对：`degraded_unapproved=0 (n=12)` 已达标；但 12/12 均写 `[]`（0 实际缺口），台账登记的 3 项缺口未写入 run 行
 - **复盘记录**：2026-12-29 样本不足：run 行缺 capability_gaps，10 项 resource_exhausted 未入运行记录
 - **复盘记录**：2026-12-30 待人工核对：degraded_unapproved=0 (n=3)，r1g/r1h 登记 7 个缺口（6/7 侦察期），r1b–r1f 5 个 run 缺 capability_gaps
+- **复盘记录**：2026-12-30 样本不足：x-wallet 20261229-0150-v1-batch n=81 → 106；Wave 5 key06-pr1b 新增工具链缺口（Gradle 离线 jar、CocoaPods 1.16.2 vs 1.17.0、无 iOS 模拟器，verify_pass=partial），未写入 run.capability_gaps
 
 ## v0.11.2（2026-11-30）
 
