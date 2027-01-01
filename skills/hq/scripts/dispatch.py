@@ -138,9 +138,16 @@ def owned(pats, path):
     return any(path == p or path.startswith(p + "/") or _pat_match(p.split("/"), path.split("/")) for p in pats)
 
 
-def self_commit_problems(co, base, head, owns):
-    """Why the commits base..head must not be pushed; [] when every one of them stays in scope. Each commit is looked at,
-    not just the end result: pushing publishes the whole history, including what a later commit removed again."""
+def printable(text):
+    """A path that is not UTF-8 holds surrogates, which a record cannot store."""
+    return os.fsencode(text).decode("utf-8", "backslashreplace")
+
+
+def self_commit_problems(co, start, head, owns, clean):
+    """Why the commits start..head must not be pushed; [] when every one of them stays in scope. Each commit is looked at,
+    not just the end result: pushing publishes the whole history, including what a later commit removed again.
+    start: where the worker began; what is before it is on the remote already. clean: the target commit to compare with, so
+    that putting an out-of-scope file back to what the target has (or removing one it lacks) is not held against a rework."""
     pats = [re.sub(r"^(\./)+", "", x.strip()).rstrip("/") for x in owns or []]
     pats = [x for x in pats if x]
     if not pats:
@@ -150,9 +157,17 @@ def self_commit_problems(co, base, head, owns):
     except ValueError:
         max_mb = 10.0
     out, blobs = {}, {}
+    real = {"GIT_NO_REPLACE_OBJECTS": "1"}                   # 推送发出去的是真实对象，不看 git replace 换上的
+
+    def undone(path, mode, blob):
+        rc, raw, err = co.git("--literal-pathspecs", "ls-tree", "-z", clean, "--", path, env=real)
+        if rc != 0:
+            raise CoordError("git_failed", err, 3)
+        was = raw.split(b"\t")[0].decode("ascii").split()
+        return (was[0], was[2]) == (mode, blob) if was else mode == "000000"
     try:
-        for sha in co.out("rev-list", "%s..%s" % (base, head)).split():
-            rc, raw, err = co.git("diff-tree", "-r", "-m", "--root", "--no-commit-id", "--no-renames", "--no-abbrev", "--raw", "-z", sha)
+        for sha in co.out("rev-list", "%s..%s" % (start, head), env=real).split():
+            rc, raw, err = co.git("diff-tree", "-r", "-m", "--root", "--no-commit-id", "--no-renames", "--no-abbrev", "--raw", "-z", sha, env=real)
             if rc != 0:
                 raise CoordError("git_failed", err, 3)
             recs = raw.split(b"\0")
@@ -160,7 +175,8 @@ def self_commit_problems(co, base, head, owns):
                 _old, mode, _a, blob, status = meta.decode("ascii").lstrip(":").split()
                 path = os.fsdecode(pb)
                 if not owned(pats, path):
-                    out.setdefault(path, "写界外")
+                    if not undone(path, mode, blob):
+                        out.setdefault(path, "写界外")
                 elif status == "D":
                     continue
                 elif mode == "160000":
@@ -170,13 +186,13 @@ def self_commit_problems(co, base, head, owns):
                 elif mode.startswith("100"):
                     blobs[blob] = path
         if blobs and max_mb > 0:
-            for line in co.out("cat-file", "--batch-check=%(objectname) %(objectsize)", input="\n".join(blobs).encode("ascii")).splitlines():
+            for line in co.out("cat-file", "--batch-check=%(objectname) %(objectsize)", input="\n".join(blobs).encode("ascii"), env=real).splitlines():
                 blob, size = line.split()
                 if int(size) > max_mb * 1048576:
                     out.setdefault(blobs[blob], "%.1f MB，超过大小阈值 %g MB" % (int(size) / 1048576.0, max_mb))
     except (CoordError, ValueError) as e:
         return ["提交区间核对不了：%s" % e]
-    return ["%s（%s）" % x for x in sorted(out.items())]
+    return ["%s（%s）" % (printable(p), why) for p, why in sorted(out.items())]
 
 
 class Terminal:
@@ -1100,7 +1116,8 @@ class Dispatcher:
             say("cli-worker 没有启动 %s：%s" % (job["id"], cx.SECRET_HINTS.sub("[已隐藏]", " ".join(err.split()))[-400:]))
             self.finish(job, "failed", "local_refused", "cli-worker.sh 拒绝启动（退出码 %d），原因在派发那台机器的终端输出里" % rc)
             return None
-        self.journal(job["key"], phase="launched")
+        job["start"] = start
+        self.journal(job["key"], phase="launched", start=start)
         self.active[job["key"]] = job
         say("已在本机启动 %s（%s · %s · %s）" % (job["id"], job["platform"], job["model"], job["effort"]))
         ns, self.fails = self.exec_ns(job), 0
@@ -1122,6 +1139,17 @@ class Dispatcher:
             return False
         job["next"] = time.monotonic() + 10 * self.interval
         return None
+
+    def check_own(self, job, head):
+        """self_commit_problems of what this attempt added."""
+        co, base = self.co, job["base"]
+        start, tip = job.get("start") or base, "refs/remotes/%s/%s" % (co.remote, job["target"])      # 旧版本的日志没有 start
+        try:
+            hq.fetch_target(self.ctx, job["target"])
+        except CoordError:
+            pass                                             # 用上次取到的；连不上时反正也推不上去
+        rc, out, _ = co.git("merge-base", start, tip)
+        return self_commit_problems(co, start, head, job.get("owns"), out.decode("ascii").strip() if rc == 0 else base)
 
     def watch_local(self, job, view):
         wid = job.get("worker") or job["id"]
@@ -1156,7 +1184,7 @@ class Dispatcher:
         done = finished and commit.get("result") == "committed"
         own = int(commit.get("ahead") or 0)                  # worker 自己提交过，代提交就没有东西可提交：核对过再算交付
         own = own if finished and commit.get("result") == "no_changes" and own > 0 and head != job["base"] else 0
-        bad = self_commit_problems(co, job["base"], head, job.get("owns")) if own else []
+        bad = self.check_own(job, head) if own else []
         done = done or own > 0 and not bad
         pushed = done and self.push_work(job, head, br)
         if pushed is None:
@@ -1166,7 +1194,7 @@ class Dispatcher:
         elif done:
             extra = commit.get("unowned") or []
             risks = ["worker 自提交 %d 个提交，已核验写界" % own] if own else []
-            risks += ["归属外的改动没有提交：%s" % ", ".join(map(str, extra))[:500]] if extra else []
+            risks += ["归属外的改动没有提交：%s" % printable(", ".join(map(str, extra)))[:500]] if extra else []
             rec.update(status="DONE", done=job["tasks"], remaining="none", target="", base=job["base"], candidate=head,
                        diff_stat=co.out("diff", "--no-renames", "--shortstat", job["base"], head) or "0 files changed", review="未独立审查",
                        ci=cx.NOT_PROVIDED, cleanup="worktree 保留在本机 .hq/worktrees/%s" % wid,

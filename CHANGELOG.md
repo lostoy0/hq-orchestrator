@@ -89,7 +89,7 @@
 - **复盘报告**：`.hq/retro/2026-12-31-2.md`（在执行复盘的项目 x-texas-holdem 里，不在本仓库）
 
 ### 本机任务自己提交过代码，核对写界后照常交付
-- **改动**（`skills/hq/scripts/dispatch.py` 的 `watch_local`、新函数 `self_commit_problems`；`tests/test_dispatch_run.py`）：本机任务正常结束、代提交报 `no_changes`、但分支上有它自己的提交时，逐个提交核对写界、密钥文件名和单文件大小（和 `cli-worker.sh` 同一套规则，测试核对两份一致）。通过就按 DONE 推送，`risks` 写明自提交个数；不通过就不推送，记 FAILED/blocked 并列出路径。中途提交过、后来又删掉的越界文件或密钥也会被拦，因为推送会带上全部历史。
+- **改动**（`skills/hq/scripts/dispatch.py` 的 `watch_local`、新函数 `self_commit_problems`；`tests/test_dispatch_run.py`）：本机任务正常结束、代提交报 `no_changes`、但分支上有它自己的提交时，逐个提交核对写界、密钥文件名和单文件大小（和 `cli-worker.sh` 同一套规则，测试核对两份一致）。通过就按 DONE 推送，`risks` 写明自提交个数；不通过就不推送，记 FAILED/blocked 并列出路径。中途提交过、后来又删掉的越界文件或密钥也会被拦，因为推送会带上全部历史。只核对这次尝试新增的提交，返工时已经推过的历史不重复算；把越界文件改回目标分支的样子不算越界。
 - **原因/假设**：3 个 run 里 4 个本机 agy 任务（r1d/p261230-f3b8-b-330、r1i/p261231-r1j-b-148、r1i/p261231-r1j-b-301、r1l/p261231-r1l1-b-403）已经做完并自己提交，却被记成 aborted (no_changes)。
 - **验收指标**：发布后 ≥ 3 个本机 F 通道 agy 任务，因自提交被记成 aborted (no_changes) 的次数为 0。
 - **验收判定**：不适用：失败原因在协同分支上，不进运行数据。

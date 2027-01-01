@@ -443,6 +443,44 @@ class WorkerCommitsItself(RunBase):
         rec, _ = self.run_codex(":", rc=1)
         self.assertEqual((rec["status"], rec["reason"]), ("FAILED", "aborted"))
 
+    def again(self, first, second, rc=0):
+        """Attempt 1 leaves its last change to the wrapper (that path is not checked); attempt 2 commits by itself."""
+        self.write(self.seed, "src/m3/team.py", "t\n")
+        self.run_codex(first)
+        self.assertEqual(self.states(), {"p1-s1": ("delivered", "")})
+        self.coord("sync")
+        self.coord("rework", "--id", "p1-s1", "--note-file", self.write(self.hq, ".hq/in/n.md", "再改"))
+        self.write(self.tmp, "bin/codex", "#!/bin/sh\ncat >/dev/null\n%s\necho '{}'\n" % second)
+        self.run_d("--once", "--allow-local", rc=rc, env={
+            "PATH": os.path.join(self.tmp, "bin") + os.pathsep + os.environ["PATH"], "HQ_FAKE_MEM_AVAIL_MB": "12000", "HQ_FAKE_MEM_TOTAL_MB": "16000",
+            "HQ_FAKE_LOAD1": "0", "HQ_FAKE_MEM_PRESSURE": "1", "HQ_FAKE_DISK_FREE_MB": "90000"})
+        return json.loads(self.show("packs/p1/p1-s1/a2/result.json"))
+
+    MERGE = ("git -C %s add -A; git -C %s commit -qm team; git -C %s push -q origin HEAD:main; git fetch -q origin; git merge -q --no-edit origin/main; "
+             "echo n=1 > src/m1/new.py")
+
+    def test_rework_is_not_blamed_for_what_was_already_pushed(self):
+        rec = self.again(self.MERGE % ((self.seed,) * 3), "echo n=2 > src/m1/new.py; git add -A; git commit -qm fix")
+        self.assertEqual(rec["status"], "DONE", rec)
+        self.assertIn("自提交 1 个提交", rec["risks"])
+
+    def test_rework_may_undo_an_out_of_scope_file(self):
+        rec = self.again("echo z > extra.txt; echo y > shared.txt; git add -A; git commit -qm c; echo n=1 > src/m1/new.py",
+                         "git rm -q extra.txt; git checkout -q %s -- shared.txt; git commit -qm undo" % self.base)
+        self.assertEqual(rec["status"], "DONE", rec)
+
+    def test_rework_may_not_delete_what_others_merged(self):
+        rec = self.again(self.MERGE % ((self.seed,) * 3), "git rm -q src/m3/team.py; git commit -qm bad", rc=1)
+        self.assertEqual((rec["status"], rec["reason"]), ("FAILED", "blocked"), rec)
+        self.assertIn("src/m3/team.py", rec["note"])
+
+    def test_file_name_that_is_not_utf8_is_reported_not_a_crash(self):
+        self.refused("echo z > \"$(printf 'x\\377.txt')\"; git add -A; git commit -qm c", "x\\xff.txt")
+
+    def test_replaced_commit_does_not_hide_what_is_pushed(self):
+        self.refused("echo k > src/m1/.env; git add -fA; git commit -qm bad; B=$(git rev-parse HEAD); git rm -q src/m1/.env; echo n > src/m1/n.py; "
+                     "git add -A; git commit -qm good; C=$(git commit-tree HEAD^{tree} -p $B^ -m clean); git replace $B $C", "src/m1/.env")
+
     def test_rules_are_the_ones_of_cli_worker(self):
         """两份规则必须同口径：同一批路径，两边的判断逐个相同。"""
         with open(os.path.join(SCRIPTS, "cli-worker.sh"), encoding="utf-8") as fh:
