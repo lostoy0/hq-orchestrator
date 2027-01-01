@@ -3168,8 +3168,9 @@ def anon_task(t, rid, idx, idmap=None):
             o[k] = a_enum(k, t[k])
     if "plan_tier" in t:
         o["plan_tier"] = a_enum("tier", t["plan_tier"])
-    if isinstance(t.get("chain"), str):
-        o["chain"] = (idmap or {}).get(t["chain"])
+    for k in ("chain", "fixes_task"):
+        if isinstance(t.get(k), str):
+            o[k] = (idmap or {}).get(t[k])
     if "model" in t:
         o["model"] = a_model(t["model"])
     if "assist" in t:
@@ -3295,7 +3296,7 @@ def anonymize(runs):
                 idmaps[rid].setdefault(t["task_id"], "t%d" % (i + 1))
     for rid, r in runs.items():
         h, idmap = anon_id(rid), dict(idmaps[rid])
-        for oid in [o for t in r["tasks"] for o in [t.get("chain")] + [x.get("origin_task_id") for x in found_issues(t)]]:
+        for oid in [o for t in r["tasks"] for o in [t.get("chain"), t.get("fixes_task")] + [x.get("origin_task_id") for x in found_issues(t)]]:
             got = resolve(rid, oid)
             if isinstance(got, tuple) and oid not in idmap:  # an origin in another run keeps pointing there
                 there = idmaps[got[0]][got[1]["task_id"]]
@@ -3532,6 +3533,17 @@ def start_run(directory, rid):
     except OSError as e:
         res["problems"].append("没有写入 %s：%s" % (path, e))
         return res
+    res["open_runs"] = sorted(r.get("rid", k) for k, r in runs.items() if r["tasks"]
+                              and not any((r["run"] or {}).get(x) is not None for x in ("ended_at", "integration_pass")))
+    close = [x for x in res["open_runs"] if os.path.isfile(os.path.join(directory, x + ".tasks.json"))]
+    if close:
+        res["warnings"].append("%d 个旧 run 有任务记录但没有收口（还在跑的不用管）：%s"
+                               % (len(close), "；".join("python3 %s close --runs %s --run %s --file <run 判断.json>"
+                                                       % (os.path.join(SKILL_DIR, "scripts", "record.py"), directory, x) for x in close)))
+    bare = [x for x in res["open_runs"] if x not in close]
+    if bare:
+        res["warnings"].append("%d 个旧 run 没有收口，也没有登记表，close 用不了：%s。按 metrics-schema.md“run 记录”补一条 run 行"
+                               % (len(bare), "、".join(bare)))
     copies = other_copies(ver)
     if copies:
         res["warnings"].append("这次记的版本是 %s（%s），但还有别的 hq 副本版本不同：%s。规则按哪份执行，版本就该记哪份，否则按版本"
@@ -3592,7 +3604,7 @@ TASK_FIELD_TYPES = {
     "est_min": "num0", "actual_min": "num0", "cost_usd": "num0", "unit_min_est": "num0", "overhead_min": "num0",
     "test_min": "num0", "review_wait_min": "num0",
     "user_manual_adjust": "bool", "scope_violation": "bool", "drift": "bool", "resplit": "bool",
-    "flags": "strs", "chain": "str", "dispatched_at": "ts", "finished_at": "ts",
+    "flags": "strs", "chain": "str", "fixes_task": "str", "cost_missing_reason": "str", "revised_at": "ts", "dispatched_at": "ts", "finished_at": "ts",
 }
 RUN_FIELD_TYPES = {
     "run_id": "str", "project": "str", "goal": "str", "plugin_version": "str", "plugin_version_at_start": "str",

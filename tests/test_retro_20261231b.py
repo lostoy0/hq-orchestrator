@@ -147,7 +147,7 @@ class Minutes(Case):
     def test_dispatched_task_taken_back_keeps_the_minutes_it_has(self):
         self.one("f1", RID, channel="F")
         self.facts("f1", {"minutes": 12, "decision": "rework"}, {"minutes": 8, "decision": "cancel"})
-        d = self.rec("finish", [self.j("f1")])
+        d = self.rec("finish", [self.j("f1", handoffs=1)])
         self.assertEqual(self.lines("task")[-1]["actual_min"], 20)
         self.assertIn("external_min", json.dumps(d["warnings"]))
 
@@ -157,13 +157,13 @@ class Minutes(Case):
         self.one("m1", RID, channel="main")
         d = self.rec("finish", [self.j("f1"), self.j("w1"), self.j("m1")])
         hits = [w for w in d["warnings"] if "actual_min" in w]
-        self.assertEqual([h.split()[0] for h in hits], ["f1", "w1"])
+        self.assertEqual([h.split()[0] for h in hits], ["f1", "w1", "m1"])
 
     def close_with(self, spans, **doc):
         """spans: {task: (channel, start minute, minutes)}"""
         for tid, (ch, _, _) in spans.items():
             self.one(tid, RID, channel=ch)
-        self.rec("finish", [self.j(tid) for tid in spans])
+        self.rec("finish", [self.j(tid, cost_missing_reason="x") for tid in spans])
         p = os.path.join(self.runs, RID + ".jsonl")
         out = []
         for d in map(json.loads, open(p, encoding="utf-8")):

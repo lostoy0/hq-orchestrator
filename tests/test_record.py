@@ -144,6 +144,12 @@ class FinishTest(RecordBase):
 
     def test_a_channel_without_worker_dir_gets_times_from_the_script(self):
         self.register([task("t1")])
+        p = os.path.join(self.tmp, ".hq", "runs", self.rid + ".tasks.json")
+        with open(p, encoding="utf-8") as fh:
+            reg = json.load(fh)
+        reg["tasks"]["t1"]["active_min"] = 7        # 刚登记就收尾是 0 分钟，会记成缺失
+        with open(p, "w", encoding="utf-8") as fh:
+            json.dump(reg, fh)
         d = self.finish([self.judgement("t1")])
         self.assertTrue(d["ok"], d)
         row = self.rows()[-1]
