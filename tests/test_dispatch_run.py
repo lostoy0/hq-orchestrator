@@ -474,6 +474,15 @@ class WorkerCommitsItself(RunBase):
         self.assertEqual((rec["status"], rec["reason"]), ("FAILED", "blocked"), rec)
         self.assertIn("src/m3/team.py", rec["note"])
 
+    def test_rewound_target_does_not_excuse_a_deletion(self):
+        old = self.base
+        self.write(self.seed, "src/m3/team.py", "t\n")
+        for x in (("add", "-A"), ("commit", "-qm", "team"), ("push", "-q", "origin", "HEAD:main")):
+            self.git(*x, cwd=self.seed)
+        self.git("pull", "-q", "origin", "main")
+        rec, _ = self.run_codex("git rm -q src/m3/team.py; git commit -qm bad; git -C %s push -qf origin %s:main" % (self.seed, old), rc=1)
+        self.assertEqual((rec["status"], rec["reason"]), ("FAILED", "blocked"), rec)
+
     def test_file_name_that_is_not_utf8_is_reported_not_a_crash(self):
         self.refused("echo z > \"$(printf 'x\\377.txt')\"; git add -A; git commit -qm c", "x\\xff.txt")
 

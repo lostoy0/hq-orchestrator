@@ -1111,13 +1111,14 @@ class Dispatcher:
             args += ["--effort", job["effort"]]
         for x in job["owns"]:
             args += ["--owns", x]
+        job["start"] = start
+        self.journal(job["key"], start=start)
         rc, _out, err = self.worker(*args)
         if rc != 0:
             say("cli-worker 没有启动 %s：%s" % (job["id"], cx.SECRET_HINTS.sub("[已隐藏]", " ".join(err.split()))[-400:]))
             self.finish(job, "failed", "local_refused", "cli-worker.sh 拒绝启动（退出码 %d），原因在派发那台机器的终端输出里" % rc)
             return None
-        job["start"] = start
-        self.journal(job["key"], phase="launched", start=start)
+        self.journal(job["key"], phase="launched")
         self.active[job["key"]] = job
         say("已在本机启动 %s（%s · %s · %s）" % (job["id"], job["platform"], job["model"], job["effort"]))
         ns, self.fails = self.exec_ns(job), 0
@@ -1147,9 +1148,14 @@ class Dispatcher:
         try:
             hq.fetch_target(self.ctx, job["target"])
         except CoordError:
-            pass                                             # 用上次取到的；连不上时反正也推不上去
-        rc, out, _ = co.git("merge-base", start, tip)
-        return self_commit_problems(co, start, head, job.get("owns"), out.decode("ascii").strip() if rc == 0 else base)
+            if job["target"] in co.ls_remote("refs/heads/" + job["target"]):
+                raise                                        # 只是这次没取到：和推送断网一样，等下一轮，不拿旧的目标分支比
+        real = {"GIT_NO_REPLACE_OBJECTS": "1"}
+        rc, out, _ = co.git("merge-base", start, tip, env=real)
+        clean = out.decode("ascii").strip() if rc == 0 else base
+        if co.git("merge-base", "--is-ancestor", base, clean, env=real)[0] != 0:
+            clean = base                                     # 目标分支被退回过：不和比基线更旧的比
+        return self_commit_problems(co, start, head, job.get("owns"), clean)
 
     def watch_local(self, job, view):
         wid = job.get("worker") or job["id"]
