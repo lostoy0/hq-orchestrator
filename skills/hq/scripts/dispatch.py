@@ -147,8 +147,8 @@ def self_commit_problems(co, start, head, owns, clean, known=()):
     """Why the commits start..head must not be pushed; [] when every one of them stays in scope. Each commit is looked at,
     not just the end result: pushing publishes the whole history, including what a later commit removed again.
     start: where the worker began; what is before it is on the remote already. clean: the target commit to compare with, so
-    that putting an out-of-scope file back to what the target has (or removing one it lacks) is not held against a rework. known: commits that are
-    on the target already (the worker merged it); only the merge itself is looked at, against `clean`."""
+    that putting an out-of-scope file back to what the target has (or removing one it lacks) is not held against a rework.
+    known: commits that are on the target already (the worker merged it); only the merge itself is looked at, against `clean`."""
     pats = [re.sub(r"^(\./)+", "", x.strip()).rstrip("/") for x in owns or []]
     pats = [x for x in pats if x]
     if not pats:
@@ -1147,23 +1147,27 @@ class Dispatcher:
         return rc != 0 or out.strip() != b"1" or head != commit.get("sha")
 
     def check_own(self, job, head, wrapped):
-        """(number of commits the worker made itself, self_commit_problems of what this attempt added)."""
+        """(number of commits the worker made itself, self_commit_problems of what this attempt added); None: look again later."""
         co, base = self.co, job["base"]
         start, tip = job.get("start") or base, "refs/remotes/%s/%s" % (co.remote, job["target"])      # 旧版本的日志没有 start
+        real, rc = {"GIT_NO_REPLACE_OBJECTS": "1"}, 1        # 目标分支没了：本机留下的 tip 可能被 worker 挪过，不能拿来比
         try:
             hq.fetch_target(self.ctx, job["target"])
-        except CoordError:
-            if job["target"] in co.ls_remote("refs/heads/" + job["target"]):
-                raise                                        # 只是这次没取到：和推送断网一样，等下一轮，不拿旧的目标分支比
-        real = {"GIT_NO_REPLACE_OBJECTS": "1"}
-        rc, out, _ = co.git("merge-base", head, tip, env=real)
+            rc, out, _ = co.git("merge-base", head, tip, env=real)
+        except CoordError as e:
+            if job["target"] in co.ls_remote("refs/heads/" + job["target"]):      # 断网会在这里抛出，等下一轮
+                job["fetches"] = job.get("fetches", 0) + 1
+                if job["fetches"] >= 5:                      # 远端好好的，是本机取不下来：不拖住别的任务
+                    return 1, ["取不到目标分支 %s，核对不了：%s" % (job["target"], cx.SECRET_HINTS.sub("[已隐藏]", scrub(" ".join(str(e).split())))[-300:])]
+                job["next"] = time.monotonic() + 10 * self.interval
+                return None
         clean = out.decode("ascii").strip() if rc == 0 else base
         if co.git("merge-base", "--is-ancestor", base, clean, env=real)[0] != 0:
             clean = base                                     # 目标分支被退回过：不和比基线更旧的比
         known = [tip] if rc == 0 else []
         rc, out, _ = co.git("rev-list", "--count", head, "^" + start, *["^" + x for x in known], env=real)
         n = int(out) - wrapped if rc == 0 else 1
-        return max(n, 1), self_commit_problems(co, start, head, job.get("owns"), clean, known)
+        return n, self_commit_problems(co, start, head, job.get("owns"), clean, known) if n else []
 
     def watch_local(self, job, view):
         wid = job.get("worker") or job["id"]
@@ -1198,8 +1202,11 @@ class Dispatcher:
         done = finished and commit.get("result") == "committed"
         own, bad = 0, []                                     # worker 自己提交过的，代提交不看：核对过再算交付
         if (done or finished and commit.get("result") == "no_changes") and self.own_commits(job, head, commit):
-            own, bad = self.check_own(job, head, done)
-            done = not bad
+            got = self.check_own(job, head, done and head == commit.get("sha"))
+            if got is None:
+                return
+            own, bad = got
+            done = not bad and (done or own > 0)             # 只是跟上了目标分支，自己什么都没做：不算交付
         pushed = done and self.push_work(job, head, br)
         if pushed is None:
             return

@@ -498,6 +498,27 @@ class WorkerCommitsItself(RunBase):
         rec, _ = self.run_codex(self.MERGE % ((self.seed,) * 3) + "; git add -A; git commit -qm mine")
         self.assertEqual(rec["status"], "DONE", rec)
 
+    def test_a_moved_local_ref_hides_nothing_when_the_target_is_gone(self):
+        self.refused("echo k > src/m1/.env; echo z > extra.txt; git add -fA; git commit -qm c; git update-ref refs/remotes/origin/main HEAD; "
+                     "git -C %s update-ref -d refs/heads/main" % self.origin, "src/m1/.env", "extra.txt")
+
+    FORWARD = "git -C %s add -A; git -C %s commit -qm team; git -C %s push -q origin HEAD:main; git fetch -q origin; git merge -q --ff-only origin/main"
+
+    def test_only_pulling_in_the_target_is_not_a_delivery(self):
+        self.write(self.seed, "src/m3/team.py", "t\n")
+        rec, _ = self.run_codex(self.FORWARD % ((self.seed,) * 3), rc=1)
+        self.assertEqual((rec["status"], rec["reason"]), ("FAILED", "aborted"), rec)
+
+    def test_pulling_in_the_target_is_not_counted_as_own_commits(self):
+        self.write(self.seed, "src/m3/team.py", "t\n")
+        rec, _ = self.run_codex(self.FORWARD % ((self.seed,) * 3) + self.LEFT)
+        self.assertEqual((rec["status"], rec["risks"]), ("DONE", "none"), rec)
+
+    def test_a_target_that_cannot_be_fetched_does_not_hold_the_dispatcher_forever(self):
+        self.write(self.seed, "src/m3/team.py", "t\n")
+        self.refused("echo n=1 > src/m1/new.py; git add -A; git commit -qm c; git -C %s add -A; git -C %s commit -qm team; git -C %s push -q origin HEAD:main; "
+                     'touch "$(git rev-parse --git-common-dir)/refs/remotes/origin/main.lock"' % ((self.seed,) * 3), "取不到目标分支")
+
     def test_dropping_a_target_change_in_the_merge_is_blocked(self):
         self.write(self.seed, "src/m3/team.py", "t\n")
         rec, _ = self.run_codex(self.MERGE.replace("git merge -q --no-edit", "echo b > src/m1/b.py; git add -A; git commit -qm b; git merge -q --no-edit -s ours")

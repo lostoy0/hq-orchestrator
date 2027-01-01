@@ -195,11 +195,12 @@ class Wake(RunBase):
         self.publish(self.batch(1), pack="p1")
         self.run_d("--once", env={"FAKE_CLOUD_WORK": "1"})
         self.until(lambda: self.states()["p1-s1"][0] == "delivered", "交付")
+        sent = self.wakes()                                  # 机器忙时，派发的那台可能在退出前就看到交付并通知了，这不算错
         home = os.path.join(self.tmp, "other-mac")
         os.environ["HQ_DISPATCH_HOME"] = home
         self.allow(self.hq)
         self.run_d("--once")
-        self.assertEqual(self.wakes(), [])
+        self.assertEqual(self.wakes(), sent)
 
     def test_switched_off_in_the_playbook(self):
         self.write(self.hq, ".hq/PLAYBOOK.md", "# P\n\n```yaml\nfederated:\n  dispatch_notify: false\n```\n")
