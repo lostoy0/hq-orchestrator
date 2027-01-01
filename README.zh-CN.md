@@ -660,12 +660,12 @@ python3 "$D/federated-locks.py" render-prompt --file .hq/federated-locks.json --
    python3 "$D/dispatch.py" --setup --watch
    ```
    （Antigravity 在 `agy 1.6.7` macOS 实测本地与 `--remote-agent` 均不继承父目录信任，每个仓库目录需各自信任一次。）
-3. 回到主会话：`/hq --sync` 收结果，检查越界、审核、合入，和贴卡片时一样。随时用 `/hq --sync --status` 看全部任务；终端里是 `python3 "$D/coord.py" status`。无被动通知宿主可用 `/hq --watch`（或 `federated.auto_watch: auto`）挂短切片后台 `coord.py wait --timeout 8 --wake-on actionable --check-pending`，含空转停止护栏（超时 JSON 自带 `counts`/`active`/`max_silent_min`/`paused`）。审核不过先退回，最多两次；第 2 次返工仍不过，或超过预计 2 倍且 1 小时没推代码，由主会话收回自己接着做。未达返工上限的正常冷审返工不计入连续真失败刹车；`relay_max_total: 0` 表示不设硬性累计个数上限。
+3. 回到主会话：`/hq --sync` 收结果，检查越界、审核、合入，和贴卡片时一样。随时用 `/hq --sync --status` 看全部任务；终端里是 `python3 "$D/coord.py" status`。无被动通知宿主可用 `/hq --watch`（或 `federated.auto_watch: auto`）挂短切片后台 `coord.py wait --timeout <分钟> --wake-on actionable --check-pending`（本机默认 15、云端默认 8），含按累计时长触发的空转停止护栏（超时 JSON 自带 `counts`/`active`/`max_silent_min`/`paused`）。审核不过先退回，最多两次；第 2 次返工仍不过，或超过预计 2 倍且 1 小时没推代码，由主会话收回自己接着做。未达返工上限的正常冷审返工不计入连续真失败刹车；`relay_max_total: 0` 表示不设硬性累计个数上限。
 
 主会话就开在你本机时，第 2、3 步可以并成一条命令：`python3 "$D/dispatch.py" --plan <计划.json>`，它发布、派发，等每个任务都有结果再退出。
 
 - 任务的状态只从 GitHub 上读，不经过派发器：你的电脑断电断网，云端主会话照样知道云端任务做到哪、做完没有。状态里会写第几步、多久没消息，并标出疑似中断、疑似卡住、电脑可能离线、没有派发器来取，每种都写下一步怎么办。只提示，不自动重派。
-- 主会话能自己定时检查：Codex、Claude 云端主会话实测到点会自己醒。Antigravity 云端 `create_trigger` 实测没醒；2027-01-01 实测 Antigravity 云端非 daemon 后台命令结束可自动唤醒，但存在约 10 分钟硬上限，故短切片采用 `--timeout 8` 并对退出码 `-1`/空输出做兜底补查（真实任务交付闭环与长休眠未实机运行）；否则回来发一句 `/hq --sync --status` 就能看到。
+- 主会话能自己定时检查：Codex、Claude 云端主会话实测到点会自己醒。Antigravity 云端 `create_trigger` 实测没醒；2027-01-01 实测（样本 `n=1`）Antigravity 云端非 daemon 后台命令结束可自动唤醒，但存在约 10 分钟硬上限（精确 600s），故云端默认 `--timeout 8` 并在遇退出码 `-1`/空输出时补查状态且自适应缩片；本机形态 B 无 10 分钟上限，默认 `--timeout 15`（真实任务交付闭环与长休眠未实机运行）；否则回来发一句 `/hq --sync --status` 就能看到。
 - 同一份结果只会有一个会话在验收和合入，另一个会看到“另一个会话正在处理”。
 
 - 任务和主会话用同一个模型也能派：在 Codex 里用 `--model codex`，在 Antigravity 里用 `--model antigravity`，每个任务各开一个云端会话，不占主会话的机器。
