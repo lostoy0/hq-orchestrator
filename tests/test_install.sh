@@ -218,7 +218,7 @@ inst --uninstall; rc=$?
 if command -v git >/dev/null 2>&1; then
   fresh; rm -rf "$T/src" "$T/boot" "$T/cache"; mkdir -p "$T/src" "$T/boot"
   (cd "$REPO" && tar cf - --exclude=.git .) | (cd "$T/src" && tar xf -)
-  (cd "$T/src" && git init -q && git add -A && git -c user.email=t@t -c user.name=t commit -qm s && git tag v9.9.9) >/dev/null 2>&1
+  (cd "$T/src" && git init -q && git config gc.auto 0 && git config maintenance.auto false && git add -A && git -c user.email=t@t -c user.name=t commit -qm s && git tag v9.9.9) >/dev/null 2>&1
   cp "$INST" "$T/boot/install.sh"
   HOME="$T/h" HQ_REPO_URL="$T/src" HQ_REF=v9.9.9 HQ_CACHE_DIR="$T/cache" bash "$T/boot/install.sh" --host claude >"$T/out" 2>&1; rc=$?
   [ $rc = 0 ] && [ -f "$T/cache/v9.9.9/install.sh" ] && [ -f "$T/h/.claude/skills/hq/SKILL.md" ] && ok "引导下载后安装" || bad "bootstrap" "rc=$rc $(tail -2 "$T/out")"
@@ -237,7 +237,7 @@ if command -v git >/dev/null 2>&1; then
   rm -rf "$T/src2" "$T/old" "$T/cache2"; mkdir -p "$T/src2" "$T/old"
   (cd "$REPO" && tar cf - --exclude=.git .) | (cd "$T/src2" && tar xf -)
   (cd "$T/old" && git init -q && echo x >f && git add f && git -c user.email=t@t -c user.name=t commit -qm o && git tag v0.0.1 && git tag v0.9.0-rc1) >/dev/null 2>&1
-  (cd "$T/src2" && git init -q && git add -A && git -c user.email=t@t -c user.name=t commit -qm a && git tag v0.0.1 \
+  (cd "$T/src2" && git init -q && git config gc.auto 0 && git config maintenance.auto false && git add -A && git -c user.email=t@t -c user.name=t commit -qm a && git tag v0.0.1 \
     && sed -i.bak 's/^HQ_VERSION=.*/HQ_VERSION=9.10.0/' install.sh && rm -f install.bak && git -c user.email=t@t -c user.name=t commit -qam b && git tag v9.10.0 \
     && git tag v9.9.0 HEAD~1) >/dev/null 2>&1
   lat() { HOME="$T/h" HQ_REPO_URL="$1" HQ_CACHE_DIR="$T/cache2" bash "$INST" "${@:2}" >"$T/out" 2>&1; }

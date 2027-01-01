@@ -541,7 +541,9 @@ class WorkerCommitsItself(RunBase):
         self.assertEqual((rec["status"], rec["reason"]), ("FAILED", "blocked"), rec)
 
     def test_file_name_that_is_not_utf8_is_reported_not_a_crash(self):
-        self.refused("echo z > \"$(printf 'x\\377.txt')\"; git add -A; git commit -qm c", "x\\xff.txt")
+        # 直接写进索引、不在磁盘上建文件：macOS 的文件系统不允许这种文件名。第二个提交删掉它，工作区保持干净
+        self.refused("B=$(echo z | git hash-object -w --stdin); printf '100644 %s\\tx\\377.txt\\0' \"$B\" | git update-index -z --index-info; "
+                     "git commit -qm c; printf '0 %040d\\tx\\377.txt\\0' 0 | git update-index -z --index-info; git commit -qm d", "x\\xff.txt")
 
     def test_replaced_commit_does_not_hide_what_is_pushed(self):
         self.refused("echo k > src/m1/.env; git add -fA; git commit -qm bad; B=$(git rev-parse HEAD); git rm -q src/m1/.env; echo n > src/m1/n.py; "
