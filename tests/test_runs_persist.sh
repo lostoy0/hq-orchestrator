@@ -271,5 +271,29 @@ run "$T/v1" save commit >/dev/null 2>&1
 check "commit 方式也带上复盘报告" "$(cd "$T/v1" && git show --name-only --format= HEAD | tr '\n' ' ')" \
   ".hq/retro/2026-12-27.md .hq/runs/v.jsonl "
 
+# 18. 自主决策日志 decisions.jsonl 随 save branch / save commit / fetch 持久化，且分叉不覆盖
+newremote dec; mkr dec "$T/dec1"; mkr dec "$T/dec2"
+echo '{"type":"run","run_id":"d1"}' >"$T/dec1/.hq/runs/d1.jsonl"
+printf '%s\n' '{"schema":"hq-decision/1","run_id":"d1","chosen":"a"}' >"$T/dec1/.hq/decisions.jsonl"
+out=$(run "$T/dec1" save branch 2>&1); rc=$?
+check "decisions.jsonl 随 save branch 保存退出码 0" "$rc|$(git --git-dir="$T/dec.git" show hq/runs:decisions.jsonl 2>&1)" \
+  '0|{"schema":"hq-decision/1","run_id":"d1","chosen":"a"}'
+out=$(run "$T/dec2" fetch 2>/dev/null); rc=$?
+check "本地无 decisions.jsonl 时 fetch 落到 .hq/decisions.jsonl" "$rc|$(cat "$T/dec2/.hq/decisions.jsonl" 2>/dev/null)" \
+  '0|{"schema":"hq-decision/1","run_id":"d1","chosen":"a"}'
+case $out in *"decisions=1"*) ok "fetch 报告 decisions=1";; *) bad "fetch 未报告 decisions=1" "$out";; esac
+printf '%s\n' '{"schema":"hq-decision/1","run_id":"d2","chosen":"local"}' >"$T/dec2/.hq/decisions.jsonl"
+run "$T/dec2" fetch >/dev/null 2>&1
+check "本地已有 decisions.jsonl 时不被覆盖" "$(cat "$T/dec2/.hq/decisions.jsonl")" '{"schema":"hq-decision/1","run_id":"d2","chosen":"local"}'
+check "远端版本另存到 decisions-archive.jsonl" "$(cat "$T/dec2/.hq/decisions-archive.jsonl" 2>/dev/null)" '{"schema":"hq-decision/1","run_id":"d1","chosen":"a"}'
+echo '{"type":"run","run_id":"d2"}' >"$T/dec2/.hq/runs/d2.jsonl"
+err=$(run "$T/dec2" save branch 2>&1 >/dev/null); rc=$?
+check "decisions.jsonl 分叉时不覆盖，退出码 5" "$rc|$(git --git-dir="$T/dec.git" show hq/runs:decisions.jsonl)" \
+  '5|{"schema":"hq-decision/1","run_id":"d1","chosen":"a"}'
+case $err in *decisions.jsonl*) ok "分叉错误列出 decisions.jsonl";; *) bad "分叉错误未列出 decisions.jsonl" "$err";; esac
+run "$T/dec1" save commit >/dev/null 2>&1
+check "commit 方式也带上 decisions.jsonl" "$(cd "$T/dec1" && git show --name-only --format= HEAD | tr '\n' ' ')" \
+  ".hq/decisions.jsonl .hq/runs/d1.jsonl "
+
 echo "passed=$pass failed=$fail"
 [ $fail -eq 0 ]

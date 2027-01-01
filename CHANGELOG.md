@@ -25,6 +25,57 @@
 
 ---
 
+## 未发布
+
+### 常驻连续推进一等模式（批间自动规划与接力）
+- **改动**（`skills/hq/SKILL.md`、`skills/hq/references/modes/standing.md`、`skills/hq/references/dispatch.md`、`skills/hq/references/playbook-template.md`、`skills/hq/references/handoff-template.md`、`skills/hq/scripts/preflight.py`、`skills/hq/scripts/coord.py`）：
+  - 新增 `/hq --stay --auto [off]` 与 PLAYBOOK `standing.auto_continue: false|true`，在 `.hq/LEDGER.md` 头部持久化 `auto_continue: on|off`，并在 `/hq --handoff` 交接模板中继承；有明确任务源时批间自动规划并派发（协同分支走 `coord.py publish --auto`），仅在全部完工、Hard Stops、安全刹车、暂停或 `autonomy: confirm-plan` 时停下；首次无目标进入仍等用户选择。
+  - `preflight.py` 补齐 `standing` 与 `federated` 全量默认值解析（含 YAML 布尔归一化与 `set_nested` 子键追踪，避免影响 `dispatch_branch` 来源判断），并解析台账头部 `auto_continue`/`auto_watch`。
+  - `coord.py` 的 `relay_brakes()` 区分正常冷审返工（未达返工上限）与真失败（`failed`/`abandoned`/`dispatch_unknown`/`anomaly`/触发 `reclaim` 收回/超返工上限），并支持 `relay_max_total: 0` 表示不设硬性累计个数上限。
+- **原因/假设**：长期运行中每批完工仍默认停下等用户回复“按推荐”，且严格冷审下正常 R1 返工会误触 `relay_max_failures` 刹车。改后连续推进不再无谓中断，同时保留全部安全刹车与默认兼容行为。
+- **验收指标**：多批常驻协同运行中，正常 R1/R2 冷审返工触发 `relay_failures` 误刹次数为 0；开启 `auto_continue: on` 且无 Hard Stops 时批间人工确认停顿为 0（人工核对）。
+- **验收判定**：不适用：`relay_brakes` 误刹次数与批间人工停顿不在运行记录 JSONL 字段内。
+- **验证方式**：观察，到期 2027-04-01（脚本行为由 `tests/test_preflight.py` 与 `tests/test_automation_enhancements.py` 覆盖并实跑通过）
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+### 无被动通知宿主主动轮询监控闭环（`coord.py wait` 增强）
+- **改动**（`skills/hq/scripts/coord.py`、`skills/hq/references/dispatch.md`、`skills/hq/references/hosts/antigravity.md`、`skills/hq/references/modes/federated.md`、`skills/hq/references/playbook-template.md`、`skills/hq/SKILL.md`）：
+  - 新增 `/hq --watch [off]`、强化 `/hq --sync --watch`，在 PLAYBOOK 新增 `federated.auto_watch: auto|on|off`（`auto` 在无 `notify` 且支持后台命令的宿主自动启用）。
+  - `coord.py wait` 新增 `--wake-on actionable|all`（默认 `all` 兼容旧行为；`actionable` 忽略例行 `started` 仅在交付/失败/不明/异常与 `ALARMS` 唤醒）、`--check-pending`（首轮立即返回本主会话未被其他会话占位的待处理项，避免漏事件竞态）及超时精简摘要（`counts`/`active`/`max_silent_min`/`paused`）。
+  - 统一 `dispatch.md` 第 5 节与 `hosts/antigravity.md` 中 Antigravity 云端（形态 A）的矛盾描述，明确 15 分钟短切片后台 `wait` 规约、空转停止护栏与云端容器休眠/回收边界，并标明多切片云端闭环尚未实机运行。
+- **原因/假设**：无被动通知宿主在 `publish` 后缺少自动轻量轮询闭环，且旧 `coord.py wait` 会被例行 `started` 频繁无效唤醒并膨胀上下文。
+- **验收指标**：主动轮询模式下例行 `started` 导致的无效唤醒次数为 0；超时返回后不再需要额外执行 `coord.py status`（人工核对，且云端形态 A 多切片自动唤醒待实机验证）。
+- **验收判定**：不适用：唤醒事件分布不在运行记录 JSONL 字段内。
+- **验证方式**：观察，到期 2027-04-01（脚本行为由 `tests/test_automation_enhancements.py` 覆盖并实跑通过；Antigravity 云端多切片闭环未实机运行）
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+### 常规战术决策自主化与结构化决策日志
+- **改动**（`skills/hq/SKILL.md`、`skills/hq/references/modes/standing.md`、`skills/hq/references/review-protocol.md`、`skills/hq/references/playbook-template.md`、`skills/hq/scripts/record.py`、`skills/hq/scripts/runs-persist.sh`）：
+  - 在 `SKILL.md` 与对应参考文档明确划分 4 类 Hard Stops（新增禁止代签人工审核署名、未经授权改 CI/权限/合入 `main`、发散型返工上限/安全刹车）与常规战术决策（Tactical Autonomy，禁止停下询问，直接执行并留痕），云端未配 `runs_persist` 默认按 `branch` 保存并首次告知可改。
+  - `record.py` 新增 `decision` 子命令（追加写 `.hq/decisions.jsonl`，支持 `--list`/`--all-runs`/`--markdown` 与字段校验）；`ledger` 在存在 `<!-- hq:decisions -->` 标记时自动渲染摘要；`close` 未显式传 `decisions` 时按日志条数回填；`runs-persist.sh` 同步持久化与取回 `decisions.jsonl`。
+- **原因/假设**：常规战术决策仍容易触发保守性停顿询问，且缺少结构化可审计的决策记录。改后可减少误停顿并支持事后追溯或纠偏。
+- **验收指标**：之后 ≥ 3 个 run 中，非 Hard Stop 的常规战术停顿为 0，`decisions.jsonl` 经 `runs-persist.sh` 正常保存（人工核对）。
+- **验收判定**：不适用：停顿原因与决策日志完整性需人工核对。
+- **验证方式**：观察，到期 2027-04-01（脚本行为由 `tests/test_automation_enhancements.py` 与 `tests/test_runs_persist.sh` 覆盖并实跑通过）
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+### 派发器一键只读预检、单命令交互初始化与 `agy` 精确信任核实
+- **改动**（`skills/hq/scripts/dispatch.py`、`skills/hq/scripts/cloud-backends/antigravity.py`、`skills/hq/scripts/cloud-backends/claude.py`、`skills/hq/references/dispatch.md`、`skills/hq/references/hosts/antigravity.md`、`skills/hq/references/modes/federated.md`）：
+  - 新增只读预检 `dispatch.py --preflight [--only <平台>] [--allow-local] [--json]`：一次汇总仓库授权、`local_allowed`、平台 CLI 与目录信任缺口并输出唯一一条 `--setup --watch` 初始化命令。
+  - 新增交互初始化 `dispatch.py --setup [--watch] [--allow-local] [--only <平台>]`：强校验真实 TTY，一次由用户本人输入 `yes` 完成授权（可选本机执行），对未信任目录征得同意后前台拉起官方 CLI 由用户本人确认退出并立即复检 `trusted()`，带 `--watch` 时原地进入常驻派发循环；绝不修改 `settings.json` / `.claude.json` 或代点信任框。
+  - 实机核实 `agy 1.6.7`（macOS，2027-01-01）：本地与 `--remote-agent` 模式均不继承父目录信任，据此将 `cloud-backends/antigravity.py` 的 `trusted()` 改为精确匹配（保留 worktree 回退主仓库目录）并同步文档。
+- **原因/假设**：新项目首次启用派发器需要分开跑 `--authorize`、`--authorize --allow-local`、事后踩到 `untrusted_dir` 再手工处理信任最后再启动 `--watch`，链路过碎；且旧 `trusted()` 误判父目录继承。
+- **验收指标**：新项目启用派发器只需运行 `--setup --watch` 一条命令即可完成授权、信任引导并进入常驻派发，且脚本从不修改第三方 CLI 的信任配置文件。
+- **验收判定**：不适用：初始化交互链路与真实 CLI 信任确认不在运行记录 JSONL 字段内。
+- **验证方式**：观察，到期 2027-04-01（`--preflight`、`--setup` 非 TTY 拒绝/PTY 交互及不改 `settings.json` 断言由 `tests/test_automation_enhancements.py` 覆盖并实跑通过；真实 `agy`/`claude` 交互式 `--setup` 待新仓库实机跑一次）
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+---
+
 ## v0.36.0（2027-01-01）
 
 ### 同一个模型不再拆成几行，审核任务不再抄被审任务的累计返工

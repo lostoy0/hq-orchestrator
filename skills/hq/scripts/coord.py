@@ -4,7 +4,7 @@
   coord.py status   [--pack P] [--platform X] [--state S] [--all] [--brief] [--json]     只读，可直接在终端运行
   coord.py publish  --plan <计划.json> [--where auto|local] [--pack-id ID] [--auto] [--dry-run]    发布一批（写界冲突、密钥、直推都会拒绝）
   coord.py sync     [--discover] [--from-branch <会话ID>=<分支>]                          重建本地锁表，取回候选并跑归并门禁，列出要处理的事
-  coord.py wait     [--timeout 分钟] [--interval 秒] [--all]                             阻塞到有新的开工、交付或失败，返回一行 JSON
+  coord.py wait     [--timeout 分钟] [--interval 秒] [--wake-on actionable|all] [--check-pending] [--all]  阻塞到有新事件，返回一行 JSON
   coord.py accept   --id ID --review "<独立审核结论>|none"                               验收：重跑门禁，确认候选没变
   coord.py premerge --id ID                                                              合入前最后核对，输出要合入的提交
   coord.py integrated --id ID --commit <合入后的提交> [--into <分支>] [--squash]          登记已集成，释放写界
@@ -92,6 +92,7 @@ STATES = {
 TERMINAL = ("integrated", "cancelled", "abandoned")
 IN_FLIGHT = ("claimed", "launched", "started", "dispatch_unknown")
 EVENT_STATES = ("started", "delivered", "failed", "dispatch_unknown", "anomaly")
+ACTIONABLE_STATES = ("delivered", "failed", "dispatch_unknown", "anomaly")
 CLAIM_STALE_MIN = 30          # 认领或启动后这么久没有下文，算启动不明
 BEAT_MIN = 10                 # 执行端和派发器隔多久报一次“还在”
 SILENT_MIN = 30               # 一直在报的，这么久没消息就算疑似出事
@@ -785,10 +786,15 @@ class Ctx:
 
 def read_playbook(top):
     try:
-        fed = _load("hq_preflight", "preflight.py").read_playbook(top)["auth"].get("federated")
+        pb = _load("hq_preflight", "preflight.py").read_playbook(top)
+        fed = pb["auth"].get("federated") or {}
+        explicit = set((pb.get("set_nested") or {}).get("federated") or ())
     except Exception:                                      # a broken PLAYBOOK must not decide the branch silently
         raise CoordError("playbook", "读不了 %s/.hq/PLAYBOOK.md 的授权区" % top, 2)
-    return {k: v for k, v in (fed or {}).items() if v not in (None, "") and not (isinstance(v, str) and v.startswith("<"))}
+    out = {k: v for k, v in fed.items() if v not in (None, "") and not (isinstance(v, str) and v.startswith("<"))}
+    if "dispatch_branch" not in explicit:
+        out.pop("dispatch_branch", None)
+    return out
 
 
 def resolve_branch(arg, playbook):
@@ -1198,10 +1204,39 @@ def fetch_target(ctx, *branches):
     co.fetch_refs(*["+refs/heads/%s:refs/remotes/%s/%s" % (b, co.remote, b) for b in dict.fromkeys(branches)])
 
 
+def _int_opt(pb, key, default, allow_zero=False):
+    v = pb.get(key)
+    if v is None or v == "":
+        return default
+    try:
+        if isinstance(v, bool):
+            raise ValueError
+        num = int(v)
+    except (TypeError, ValueError):
+        raise CoordError("playbook", "PLAYBOOK 的 %s 不是合法整数: %r" % (key, v), 2)
+    if num < 0 or (num == 0 and not allow_zero):
+        raise CoordError("playbook", "PLAYBOOK 的 %s 须为%s整数: %r" % (key, "非负" if allow_zero else "正", v), 2)
+    return num
+
+
+def is_reclaimed(co, snap, p, t, v):
+    """True when a cancelled task was reclaimed by the main session (via holds/ or the cancel commit message)."""
+    if v["state"] != "cancelled" or not t["cancel"]:
+        return False
+    hid = ("%s-hq" % t["id"])[-64:].lstrip("-._")
+    if (v["owner"], hid) in snap.holds:
+        return True
+    rc, out, _ = co.git("log", "-1", "--diff-filter=A", "--format=%s", snap.commit, "--", "packs/%s/%s/cancel.json" % (p["id"], t["id"]))
+    return rc == 0 and out.decode("utf-8", "replace").strip().startswith("收回 ")
+
+
 def relay_brakes(ctx, snap, n):
-    """Limits of automatic hand-over: per round, in total since the last batch a person asked for, and failures in a row."""
+    """Limits of automatic hand-over: per round, in total since the last batch a person asked for (0 = no cap),
+    and consecutive true failures (normal cold-review reworks under MAX_REWORKS do not trip the brake)."""
     me, pb = ctx.owner, ctx.playbook
-    per, total, fails = (int(pb.get(k) or d) for k, d in (("relay_max_round", 5), ("relay_max_total", 20), ("relay_max_failures", 3)))
+    per = _int_opt(pb, "relay_max_round", 5, allow_zero=False)
+    total = _int_opt(pb, "relay_max_total", 20, allow_zero=True)
+    fails = _int_opt(pb, "relay_max_failures", 3, allow_zero=False)
     if snap.paused():
         raise CoordError("paused", "已暂停（%s，%s）：自动接力不再发布" % (snap.pause["by"], snap.pause["reason"] or "没写原因"), 1)
     if n > per:
@@ -1212,13 +1247,24 @@ def relay_brakes(ctx, snap, n):
         if not p["pack"]["auto"]:
             break
         since += len(p["pack"]["tasks"])
-    if since + n > total:
+    if total > 0 and since + n > total:
         raise CoordError("relay_limit", "自动接力累计已发布 %d 个，上限 %d：请用户确认后手动发布一批再继续" % (since, total), 1)
-    done = sorted((v for v in snap.views() if v["owner"] == me and v["state"] in ("failed", "rework", "abandoned", "delivered", "accepted", "integrated")),
-                  key=lambda v: v["updated_at"])
-    tail = done[-fails:]
-    if len(tail) == fails and all(v["state"] in ("failed", "rework", "abandoned") for v in tail):
-        raise CoordError("relay_failures", "最近连续 %d 个任务失败或返工（%s）：自动接力停下，先看原因" % (fails, "、".join(v["id"] for v in tail)), 1)
+    outcomes = []
+    for p, t in snap.tasks():
+        v = derive_task(p, t)
+        if v["owner"] != me:
+            continue
+        reworks = sum(1 for x in t["attempts"].values() if (x.get("verdict") or {}).get("decision") == "rework")
+        bad = (v["state"] in ("failed", "abandoned", "dispatch_unknown", "anomaly")
+               or (v["state"] == "cancelled" and is_reclaimed(ctx.co, snap, p, t, v))
+               or (v["state"] == "rework" and reworks > MAX_REWORKS))
+        good = v["state"] in ("delivered", "accepted", "integrated")
+        if bad or good:
+            outcomes.append((v["updated_at"], v["id"], bad, v))
+    outcomes.sort(key=lambda x: (x[0], x[1]))
+    tail = outcomes[-fails:]
+    if len(tail) == fails and all(x[2] for x in tail):
+        raise CoordError("relay_failures", "最近连续 %d 个任务失败（%s）：自动接力停下，先看原因" % (fails, "、".join(x[3]["id"] for x in tail)), 1)
 
 
 def cmd_publish(ctx):
@@ -1662,28 +1708,98 @@ def sync_text(o):
     return "\n".join(L)
 
 
+def _event_row(v):
+    return {k: v[k] for k in ("id", "pack_id", "title", "state", "attempt", "platform", "model", "code", "why", "suspect", "next", "owner")}
+
+
+def wait_summary(ctx, snap, views, now):
+    """Compact status summary included with wait responses so callers need not invoke `status` after timeout."""
+    scoped = [v for v in views if (ctx.a.all or v["owner"] == ctx.owner) and v["state"] not in TERMINAL]
+    buckets = {"running": 0, "waiting": 0, "delivered": 0, "accepted": 0, "attention": 0}
+    silences = []
+    for v in scoped:
+        if v["state"] == "delivered":
+            buckets["delivered"] += 1
+        elif v["state"] == "accepted":
+            buckets["accepted"] += 1
+        elif v["attention"]:
+            buckets["attention"] += 1
+        elif v["in_flight"]:
+            buckets["running"] += 1
+        else:
+            buckets["waiting"] += 1
+        if v["state"] in ("published", "claimed", "launched", "started"):
+            _p, t = snap.find(v["id"])
+            at = t["attempts"].get(v["attempt"]) or {}
+            if v["state"] == "started":
+                cands = [(at.get("start") or {}).get("started_at"), (at.get("progress") or {}).get("at"), at.get("code_at")]
+            elif v["state"] in ("claimed", "launched"):
+                cands = [(at.get("dispatch", {}).get(v["claim"]) or {}).get("updated_at"), (at.get("claims", {}).get(v["claim"]) or {}).get("claimed_at")]
+            else:
+                cands = [(at.get("attempt") or {}).get("created_at") or v["created_at"]]
+            ages = [minutes_since(ts, now) for ts in cands if ts]
+            ages = [x for x in ages if x is not None]
+            if ages:
+                silences.append(min(ages))
+    return {"counts": buckets, "active": len(scoped), "max_silent_min": round(max(silences), 1) if silences else None,
+            "paused": bool(snap.paused())}
+
+
+def _pending_events(ctx, snap, views):
+    """Tasks owned by this session that already need action on entry (excluding results leased by another live session
+    and freshly published local tasks whose suspect is still empty)."""
+    out = []
+    for v in views:
+        if not (ctx.a.all or v["owner"] == ctx.owner) or v["state"] in TERMINAL:
+            continue
+        if v["state"] in ("delivered", "accepted"):
+            _p, t = snap.find(v["id"])
+            at = t["attempts"].get(v["attempt"]) or {}
+            if lease_left(ctx, at)[0] is not None:
+                continue
+            out.append(_event_row(v))
+        elif v["state"] in ("rework", "failed", "dispatch_unknown", "anomaly") or v["suspect"] in ALARMS:
+            out.append(_event_row(v))
+    return out
+
+
 def cmd_wait(ctx):
     a = ctx.a
     deadline = time.monotonic() + a.timeout * 60
     seen, last, err, fails = read_cursor(ctx).get("states", {}), None, None, 0
     me = ctx.owner
+    watch_states = ACTIONABLE_STATES if a.wake_on == "actionable" else EVENT_STATES
+    first, summary = True, None
     while True:
         try:
             snap = ctx.snap()
             err, fails = None, 0
-            views = snap.views()
+            now = datetime.datetime.now(datetime.timezone.utc)
+            views = snap.views(now)
             events = []
             for v in views:
                 old = seen.get(v["id"]) or []
                 same = old[:3] == [v["attempt"], v["claim"], v["state"]]
                 worse = v["suspect"] in ALARMS and old[3:] != [v["suspect"]]
-                if (not same and v["state"] in EVENT_STATES or worse) and (a.all or v["owner"] == me):
-                    events.append({k: v[k] for k in ("id", "pack_id", "title", "state", "attempt", "platform", "model", "code", "why", "suspect", "next", "owner")})
+                if (not same and v["state"] in watch_states or worse) and (a.all or v["owner"] == me):
+                    if a.wake_on == "actionable" and v["state"] in ("delivered", "accepted"):
+                        _p, t = snap.find(v["id"])
+                        at = t["attempts"].get(v["attempt"]) or {}
+                        if lease_left(ctx, at)[0] is not None:
+                            continue
+                    events.append(_event_row(v))
+            summary = wait_summary(ctx, snap, views, now)
             last = snap.basis
+            pend = _pending_events(ctx, snap, views) if (first and a.check_pending) else []
+            first = False
             seen = {v["id"]: [v["attempt"], v["claim"], v["state"], v["suspect"]] for v in views}
             write_cursor(ctx, snap, views)
             if events:
-                return {"ok": True, "event": "changed", "basis": snap.basis, "events": events}
+                have = {e["id"] for e in events}
+                events.extend(e for e in pend if e["id"] not in have)
+                return dict({"ok": True, "event": "changed", "basis": snap.basis, "events": events}, **summary)
+            if pend:
+                return dict({"ok": True, "event": "pending", "basis": snap.basis, "events": pend}, **summary)
         except CoordError as e:
             if e.code != "fetch_failed":
                 raise
@@ -1691,7 +1807,8 @@ def cmd_wait(ctx):
         left = deadline - time.monotonic()
         if left <= 0:
             a.exit_code = 124
-            return {"ok": err is None, "event": "timeout", "basis": last, "error": err}
+            return dict({"ok": err is None, "event": "timeout", "basis": last, "error": err},
+                        **(summary or {"counts": None, "active": None, "max_silent_min": None, "paused": None}))
         time.sleep(min(left, a.interval * min(8, 2 ** max(0, fails - 1))))
 
 
@@ -2347,7 +2464,10 @@ def parser():
     cmd("publish", cmd_publish, ("--plan", req), place, ("--pack-id",), ("--auto", flag), ("--dry-run", flag),
         ("--push", {"choices": ("branch", "direct")}), ("--repo-id", {"help": "仓库名 owner/repo（默认从 origin 读）"}))
     cmd("sync", cmd_sync, ("--discover", flag), ("--take", flag), ("--from-branch", {"action": "append"}))
-    cmd("wait", cmd_wait, ("--timeout", {"type": float, "default": 30}), ("--interval", {"type": float, "default": 20}), ("--all", flag))
+    cmd("wait", cmd_wait, ("--timeout", {"type": float, "default": 30}), ("--interval", {"type": float, "default": 20}),
+        ("--wake-on", {"choices": ("actionable", "all"), "default": "all", "help": "唤醒条件：all（默认，含 started）或 actionable（只在需要处理的状态和告警上唤醒）"}),
+        ("--check-pending", dict(flag, help="启动首轮立即检查归属本主会话且尚未收口的待处理任务，有则立刻返回")),
+        ("--all", flag))
     cmd("accept", cmd_accept, ("--id", req), ("--review", req), ("--candidate",), ("--note",), ("--allow-empty", flag))
     cmd("premerge", cmd_premerge, ("--id", req), ("--allow-empty", flag))
     cmd("integrated", cmd_integrated, ("--id", req), ("--commit", req), ("--into",), ("--squash", flag), ("--note",))

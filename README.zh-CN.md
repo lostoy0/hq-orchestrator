@@ -53,15 +53,15 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.36.0/ins
 | 命令 | 作用 | 例子（可直接复制） |
 |---|---|---|
 | `/hq <目标>` | 统筹完成一个目标（一批） | `/hq 给 api 加导出 CSV，并补齐测试和文档` |
-| `/hq --stay [目标]` | 常驻模式：本会话一批接一批地统筹，直到你说“退出常驻”；不给目标时先探索项目、给出推荐再等你选 | `/hq --stay`<br>`/hq --stay 先把导出 CSV 做完` |
+| `/hq --stay [--auto [off]] [目标]` | 常驻模式：本会话一批接一批地统筹，直到你说“退出常驻”；`--auto` 开启批间连续推进（`auto_continue: on`），有明确任务源时不等回复自动规划并派发下一批；不给目标时先探索项目、给出推荐再等你选 | `/hq --stay`<br>`/hq --stay --auto 先把导出 CSV 做完` |
 | `/hq --backlog [清单路径] [版本或任务]` | 按 `/hq-plan` 产出的计划清单执行；不给版本时取第一个还有待办的版本 | `/hq --backlog R1`<br>`/hq --backlog B-003,B-004`<br>`/hq --backlog docs/plan/backlog.json R2` |
 | `/hq --pack [N] [--model <平台名,…\|auto\|模型名>] [--push branch\|direct] [--sop lite\|full] [目标]` | 任意宿主可用：拉出一批可并行的外部任务包（默认最多 5 个），每包 = 模型中立的启动提示词 + 开工报备；你手动发给任意模型的会话执行，完工卡片贴回 HQ 审核归并。没开工的包会预留写界，下次打包不重叠。详见[跨模型外部任务包](#跨模型外部任务包一个主会话任意模型并行干活) | `/hq --pack`<br>`/hq --pack 3 --model auto`<br>`/hq --pack 2 --model codex,antigravity 给 api 加导出 CSV` |
 | `/hq --coordinate [目标]` / `--coordinate off` | 只统筹模式，默认不开：主会话只规划、派发、审核、合并（合并小冲突和几行的小修除外），直到你关掉。发布任务包不会自动打开 | `/hq --coordinate`<br>`/hq --coordinate off` |
 | `/hq --fed` | 联邦多会话模式（F 通道）：开启全局写锁、成对启动包与收口自动接力；可和 `--stay`、`--backlog` 组合 | `/hq --stay --fed`<br>`/hq --fed --backlog R1` |
 | `/hq --lock` | 登记外部会话的写锁；直接粘贴 `【HQ 开工报备】` 也会自动触发 | `/hq --lock` 后粘贴开工报备 |
 | `/hq --pack [N] --publish [--where auto\|local]` | 和 `--pack` 一样选任务，但推到协同分支 `hq/dispatch`，不用手工贴。详见[自动派发和回收](#自动派发和回收) | `/hq --pack 3 --model antigravity --publish` |
-| `/hq --dispatch [--once\|--watch\|--dry-run\|--status\|--stop\|--resume]` | 在你本机运行：认领已发布的任务包，启动云端会话（支持 Antigravity、Claude Code 和 Codex），或在本机跑 | `/hq --dispatch --watch --only antigravity` |
-| `/hq --sync [--status\|--watch]`（不带卡片） | 从协同分支收结果；`--status` 只看全部任务状态；`--watch` 等到有变化再收 | `/hq --sync --status` |
+| `/hq --dispatch [--preflight\|--setup [--watch]\|--once\|--watch\|--dry-run\|--status\|--stop\|--resume]` | 在你本机运行：`--preflight` 只读预检授权/CLI/目录信任；`--setup --watch` 一条终端命令完成授权、交互式 CLI 信任引导并原地启动常驻；否则认领任务包启动云端或本机任务 | `/hq --dispatch --preflight`<br>`/hq --dispatch --setup --watch --only antigravity` |
+| `/hq --watch [off]` / `/hq --sync [--status\|--watch]`（不带卡片） | 从协同分支收结果；`--status` 只读查看状态；`--watch` 启动短切片后台轮询（`--wake-on actionable --check-pending`，`/hq --watch off` 关闭） | `/hq --sync --status`<br>`/hq --watch` |
 | `/hq --sync` | 拉取外部会话的提交、零越界审计、审核合入并释锁，自动给出下一批包；直接粘贴 `【HQ 同步汇报卡片】` 也会自动触发 | `/hq --sync` 后粘贴同步卡片 |
 | `/hq --unlock <会话ID>` | 释放中止的外部会话的写锁，或撤销没开工的预留包；未完成任务回到就绪队列 | `/hq --unlock S2` |
 | `/hq --handoff` | 更新交接手册，输出新 HQ 一键接班提示词（含活跃外部锁和全部规约） | `/hq --handoff` |
@@ -130,7 +130,7 @@ $hq --assist antigravity 给 api 加导出 CSV   # Codex
 
 - **不给目标**：只输入 `/hq --stay` 时，它先探索项目（台账、路线图、TODO、open issue、最近提交、测试状态等；项目大时派只读子任务去看），给出带编号和来源的推荐任务，然后等你选：回复“做 1、3”只做选中的，回复“按推荐”全部做，或者直接说你自己的目标。进入时一定等你选，不会自动开始。没找到明确的待办时，它会说明查过哪些地方，请你给目标。
 - **继续下一批**：直接说下一个目标，例如“下一批：给导出加权限校验”。每批做完会汇报，末尾写“常驻中，等待下一个目标”；中间提问不会退出。
-- **自动推荐**：每批汇报后推荐下一批（最多 5 条，每条附来源、预计档位和用时），来源是台账待办、之前对话里没做完的事、路线图、TODO、open issue 和失败的测试。一条可执行的都没有、总目标也已达成时，它会明确说“项目当前所有任务都已执行完毕，没有更多可执行任务了”，并列出检查过哪些来源。它不会为凑数编任务；要密钥、部署或需要你操作的事单独列出。想让它不等回复一直做下去，就说“按推荐自动继续”（仍受预算和停止条件约束）。
+- **自动推荐与连续推进**：每批汇报后推荐下一批（最多 5 条，每条附来源、预计档位和用时），来源是台账待办、之前对话里没做完的事、路线图、TODO、open issue 和失败的测试。一条可执行的都没有、总目标也已达成时，它会明确说“项目当前所有任务都已执行完毕，没有更多可执行任务了”，并列出检查过哪些来源。它不会为凑数编任务；要密钥、部署或需要你操作的事单独列出。用 `/hq --stay --auto`（关闭用 `--auto off`）或 PLAYBOOK `standing.auto_continue: true` 开启连续推进：台账头部持久化 `auto_continue: on|off`（压缩、重启、`/hq --handoff` 后不丢失），有明确任务源时每批归并后不等回复直接规划并派发下一批（协同分支走 `coord.py publish --auto`），仅在完工、硬停止、安全刹车或暂停时停下；首次无目标进入仍等你选。
 - **退出 / 安全收口**：说“退出常驻”“安全停下”“收口并推送”或输入 `/hq --stop`（可带 `--push` / `--no-push` / `--now`）：在最近安全边界停下、更新进度与台账（改 `mode: off` 保留恢复能力）、分级校验并安全提交推送，并输出标准终止/同步汇报文案。只想要一份状态/完工汇报文案而不中断执行时用 `/hq --report`（或 `/hq --report final`）。
 
 **接管一个已经开着的会话**：会话启动后才装的技能，通常要重开会话才会出现在 `/hq` 里。不想重开时，在那个会话里输入下面这句（路径换成你的技能目录，可用 `find ~/.claude ~/.agents -path '*hq/SKILL.md'` 查找）：
@@ -260,12 +260,12 @@ $hq --assist antigravity 给 api 加导出 CSV   # Codex
 
 ## 自主执行与停止条件
 
-- 技术方案、模型、拆分、重试都由主会话自己决定，每个决策记进台账“决策”区。
+- 明确区分 **Hard Stops**（下述四种情况，不可绕过）与**常规战术决策**（批间挑选/排序/拆合、外派 `rework` vs `reclaim`、非阻断 Medium/Low 分诊、测试失败排查重试、合入 `hq/integration` 与清理已合入 `hq/*` 分支、云端未配 `runs_persist` 默认按 `branch`、主动轮询控制）：常规战术决策禁止停下询问，直接执行并用 `record.py decision` 落盘 `.hq/decisions.jsonl`（台账含 `<!-- hq:decisions -->` 标记时自动渲染摘要，并随 `runs-persist.sh` 持久化）。
 - 只有四种情况会停下来找你，问题攒齐一次问，每个附推荐选项，同时继续推进不受影响的工作：
   1. 需要密码、密钥、账号、付款，或需要你在界面上、在自己电脑上操作；
-  2. 不可撤回或影响别人的操作且没有事先授权：删除数据或分支、部署、强制推送、对外发布、超出预算；
+  2. 不可逆或影响外部的操作且没有事先授权：未经 PLAYBOOK 授权合入/推送默认分支 `main`、开 PR、强制推送、删除数据或非 `hq/*` 分支、生产部署、对外发布、修改权限/安全策略/CI 工作流、代签任何人工审核署名（如 `Human-Reviewed-By:`）、超出预算；
   3. 需求有歧义，调研后仍判断不了，且猜错的返工代价超过约 1 小时；
-  4. 能力缺口影响交付质量或效率，且当前会话补救不了（v0.12.0 起，见下）。
+  4. 能力缺口影响交付质量或效率且当前会话补救不了（v0.12.0 起，见下），或触发连续真失败/发散型返工上限/超预算等安全刹车。
 - **能力缺口不降级、不跳过**（v0.12.0 起，`skills/hq/references/blockers.md`）：侦察时给每个任务做能力预检（联网含“能打开原文”，只拿到搜索摘要不算；密钥、你电脑上的东西、账号或付费、工具、权限），用子任务实际会用的同一个工具验一次。有缺口时：当前会话能自助补救的（如云端会话新建只放行所需域名的专用环境、用表单提交密钥、连接你的电脑）直接发起审批；补救不了的，在计划通知和每次汇报的“能力缺口与需要你授权的事项”一节写清缺什么、影响哪个任务和结论、补救选项（推荐项第一，附代价和耗时），比如“专用环境（推荐）/ 本地会话交接 / 你同意后按降级做法写并标注未核实”。降级只在你明确选择后才做；子任务交 PARTIAL 或依据不足（如事实只来自搜索摘要）的产物不会流到下游。要在你电脑上做的事（已登录的浏览器、真机），生成一份本地会话交接提示词（`references/handoff-template.md`），做完推回同一分支，回来说“继续”。要买账号或权益时只告诉你买什么、为什么、价格和替代办法，绝不代买。操作被权限拒绝时不重试、不绕过，但会写清你可以怎么放行。
 - 推送 `hq/*` 分支、合并到 `hq/integration` 默认自动；合入默认分支、开 PR 默认要问。
 
@@ -306,7 +306,9 @@ cost_weight: …            # 各计费方的额度成本，影响拿不准难�
 | 本项目默认开联邦模式（F 通道） | `federated:`<br>`  enabled: true` |
 | 外部会话自审通过后直推目标分支（不经 HQ 合入） | `federated:`<br>`  push_policy: direct` |
 | `package-lock.json`、迁移目录同一时刻只能一个会话改 | `federated:`<br>`  convergent_files: ["package-lock.json", "migrations/"]` |
-| 外部任务包没开工的预留延长到 48 小时 | `federated:`<br>`  pending_ttl_h: 48` |
+| 常驻模式批间自动规划并派发下一批 | `standing:`<br>`  auto_continue: true` |
+| 无被动通知宿主自动启用短切片 `coord.py wait` 轮询 | `federated:`<br>`  auto_watch: auto` |
+| 取消自动接力累计个数硬上限（仍受预算/连续真失败/暂停兜底） | `federated:`<br>`  relay_max_total: 0` |
 
 缩进的行写在同名区块下面（如 `ci:`、`scale_out:`、`federated:`），模板里这些区块已经有了，只改对应的那一行。
 
@@ -653,16 +655,17 @@ python3 "$D/federated-locks.py" render-prompt --file .hq/federated-locks.json --
 贴提示词、贴卡片这两步可以换成同一仓库里的一条协同分支（`hq/dispatch`，只存任务和状态，永不合并）：HQ 往上发布，你本机的一个小脚本去启动云端会话，执行端把结果写回来。
 
 1. 在主会话：`/hq --pack 3 --model antigravity --publish`。
-2. 在你本机的仓库目录里打开终端运行（`$D` 同上）。第一次会让你确认这个仓库：
+2. 在你本机的仓库目录里打开终端运行（`$D` 同上）。可用 `--preflight` 先做只读预检，或用一条交互命令完成仓库授权、引导官方 CLI 目录信任（脚本绝不修改 `settings.json` 或代点信任框）并原地进入常驻派发：
    ```bash
-   python3 "$D/dispatch.py" --watch
+   python3 "$D/dispatch.py" --setup --watch
    ```
-3. 回到主会话：`/hq --sync` 收结果，检查越界、审核、合入，和贴卡片时一样。随时用 `/hq --sync --status` 看全部任务；终端里是 `python3 "$D/coord.py" status`。审核不过先退回，最多两次；第 2 次返工仍不过，或超过预计 2 倍且 1 小时没推代码，由主会话收回自己接着做。
+   （Antigravity 在 `agy 1.6.7` macOS 实测本地与 `--remote-agent` 均不继承父目录信任，每个仓库目录需各自信任一次。）
+3. 回到主会话：`/hq --sync` 收结果，检查越界、审核、合入，和贴卡片时一样。随时用 `/hq --sync --status` 看全部任务；终端里是 `python3 "$D/coord.py" status`。无被动通知宿主可用 `/hq --watch`（或 `federated.auto_watch: auto`）挂短切片后台 `coord.py wait --timeout 15 --wake-on actionable --check-pending`，含空转停止护栏（超时 JSON 自带 `counts`/`active`/`max_silent_min`/`paused`）。审核不过先退回，最多两次；第 2 次返工仍不过，或超过预计 2 倍且 1 小时没推代码，由主会话收回自己接着做。未达返工上限的正常冷审返工不计入连续真失败刹车；`relay_max_total: 0` 表示不设硬性累计个数上限。
 
 主会话就开在你本机时，第 2、3 步可以并成一条命令：`python3 "$D/dispatch.py" --plan <计划.json>`，它发布、派发，等每个任务都有结果再退出。
 
 - 任务的状态只从 GitHub 上读，不经过派发器：你的电脑断电断网，云端主会话照样知道云端任务做到哪、做完没有。状态里会写第几步、多久没消息，并标出疑似中断、疑似卡住、电脑可能离线、没有派发器来取，每种都写下一步怎么办。只提示，不自动重派。
-- 主会话能自己定时检查：Codex、Claude 云端主会话实测到点会自己醒。Antigravity 云端实测没醒，它和别的醒不了的，回来发一句 `/hq --sync --status` 就能看到。
+- 主会话能自己定时检查：Codex、Claude 云端主会话实测到点会自己醒。Antigravity 云端 `create_trigger` 实测没醒，支持后台命令唤醒时改为短切片 `coord.py wait --timeout 15 --wake-on actionable --check-pending`（多切片云端闭环未实机运行，且受容器休眠/进程回收边界限制）；否则回来发一句 `/hq --sync --status` 就能看到。
 - 同一份结果只会有一个会话在验收和合入，另一个会看到“另一个会话正在处理”。
 
 - 任务和主会话用同一个模型也能派：在 Codex 里用 `--model codex`，在 Antigravity 里用 `--model antigravity`，每个任务各开一个云端会话，不占主会话的机器。

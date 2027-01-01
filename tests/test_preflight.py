@@ -118,9 +118,44 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(auth["autonomy"], "auto")
         self.assertEqual(auth["remote_concurrency"], 4)
         self.assertEqual(auth["max_subtasks"], 12)
+        self.assertEqual(auth["standing"], {"auto_continue": False})
+        self.assertEqual(auth["federated"]["auto_watch"], "auto")
+        self.assertEqual(auth["federated"]["relay_max_total"], 20)
+        self.assertEqual(auth["federated"]["relay_max_failures"], 3)
+        self.assertFalse(auth["federated"]["enabled"])
+        self.assertTrue(auth["federated"]["auto_relay"])
+        self.assertEqual(pb["set_nested"], {"ci": ["prefer"]})
         self.assertIn("merge_default", pb["set"])
         self.assertNotIn("open_pr", pb["set"])
         self.assertEqual(out["docs"]["docs_root"], "design-docs")
+
+    def test_standing_and_federated_defaults_and_coercion(self):
+        self.write(".hq/PLAYBOOK.md", """# P
+
+## 授权
+
+```yaml
+standing:
+  auto_continue: true
+federated:
+  auto_watch: on
+  auto_relay: false
+  relay_max_total: 0
+```
+""")
+        out = self.run_pf("--no-resources")
+        pb = out["playbook"]
+        auth = pb["auth"]
+        self.assertIs(auth["standing"]["auto_continue"], True)
+        self.assertEqual(auth["federated"]["auto_watch"], "on")
+        self.assertIs(auth["federated"]["auto_relay"], False)
+        self.assertEqual(auth["federated"]["relay_max_total"], 0)
+        # untouched keys retain defaults and are NOT listed in set_nested
+        self.assertEqual(auth["federated"]["dispatch_branch"], "hq/dispatch")
+        self.assertEqual(auth["federated"]["relay_max_round"], 5)
+        self.assertEqual(auth["federated"]["relay_max_failures"], 3)
+        self.assertEqual(sorted(pb["set_nested"]["standing"]), ["auto_continue"])
+        self.assertEqual(sorted(pb["set_nested"]["federated"]), ["auto_relay", "auto_watch", "relay_max_total"])
 
     def test_missing_playbook_points_to_template(self):
         out = self.run_pf("--no-resources")
@@ -128,6 +163,9 @@ class PreflightTest(unittest.TestCase):
         self.assertTrue(out["playbook"]["template"].endswith("references/playbook-template.md"))
         self.assertTrue(os.path.isfile(out["playbook"]["template"]))
         self.assertEqual(out["playbook"]["auth"]["merge_default"], "ask")
+        self.assertEqual(out["playbook"]["auth"]["standing"]["auto_continue"], False)
+        self.assertEqual(out["playbook"]["auth"]["federated"]["auto_watch"], "auto")
+        self.assertEqual(out["playbook"]["set_nested"], {})
 
     def test_repo_facts(self):
         self.write("new.txt", "u\n")
@@ -180,10 +218,12 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(out["ci"]["automatic"], [])
 
     def test_ledger_mode(self):
-        self.write(".hq/LEDGER.md", "# HQ 台账 — x\nmode: standing | skill_path: /a/SKILL.md | batch: 3\n")
+        self.write(".hq/LEDGER.md", "# HQ 台账 — x\nmode: standing | auto_continue: on | auto_watch: on | skill_path: /a/SKILL.md | batch: 3\n")
         out = self.run_pf("--no-resources")
         self.assertTrue(out["ledger"]["exists"])
         self.assertEqual(out["ledger"]["mode"], "standing")
+        self.assertEqual(out["ledger"]["auto_continue"], "on")
+        self.assertEqual(out["ledger"]["auto_watch"], "on")
         self.assertEqual(out["ledger"]["skill_path"], "/a/SKILL.md")
 
     def test_resources_run(self):

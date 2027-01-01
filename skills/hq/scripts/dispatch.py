@@ -9,6 +9,8 @@
   dispatch.py --status        本机派发器和协同分支的情况
   dispatch.py --stop          立即停止本机继续派发，并给协同分支写暂停标记（已在云端跑的任务不受影响）
   dispatch.py --resume        解除停止和暂停
+  dispatch.py --preflight [--only <平台>] [--allow-local] [--json]   只读预检：一次汇总授权、CLI、目录信任缺口与单条初始化命令
+  dispatch.py --setup [--watch] [--allow-local] [--only <平台>]      在真实终端一次完成授权、交互引导目录信任与（可选）进入常驻派发
   dispatch.py --authorize [--allow-local]   允许在这个仓库派发（首次使用时要你在终端里确认）；加 --allow-local 同时允许在本机执行，
                               再运行一次不带它的 --authorize 就收回本机执行
 
@@ -1549,6 +1551,182 @@ class Dispatcher:
         return not again
 
     # ---------- one-shot commands ----------
+    def target_platforms(self):
+        return sorted(self.only) if self.only else list(hq.CLOUD)
+
+    def setup_command(self, watch=True, allow_local=None):
+        parts = ["--setup"]
+        if watch:
+            parts.append("--watch")
+        loc = self.a.allow_local if allow_local is None else allow_local
+        if loc:
+            parts.append("--allow-local")
+        if self.a.only:
+            parts += ["--only", self.a.only]
+        if self.a.branch:
+            parts += ["--branch", self.a.branch]
+        return self.command(" ".join(x if x.startswith("--") else shlex.quote(x) for x in parts))
+
+    def preflight_info(self):
+        """Read-only check of repo authorization, local execution permission, platform CLIs and workspace trust."""
+        authorized = self.home.authorized()
+        local_allowed = self.home.local_ok()
+        stopped = self.home.stopped()
+        platforms = {}
+        for plat in self.target_platforms():
+            be, pr = self.ready(plat)
+            if not be:
+                platforms[plat] = {"ok": False, "code": "no_cloud_channel", "message": hq.NO_CLOUD.get(plat, "没有云端适配"),
+                                   "version": "", "trusted": None, "cwd": ""}
+            else:
+                has_trust = hasattr(be, "trusted")
+                trusted_state = (False if pr["code"] == "untrusted_dir" else (True if pr["ok"] else None)) if has_trust else None
+                platforms[plat] = {"ok": bool(pr["ok"]), "code": pr["code"], "message": pr["message"],
+                                   "version": pr.get("version", ""), "trusted": trusted_state, "cwd": pr.get("cwd", "")}
+        gaps = []
+        if stopped:
+            gaps.append({"kind": "stopped", "platform": None, "code": "stopped", "message": "本机派发已停止，需先运行 dispatch.py --resume"})
+        if not authorized:
+            gaps.append({"kind": "auth", "platform": None, "code": "not_authorized", "message": "当前仓库尚未在本机授权派发"})
+        if self.a.allow_local and not local_allowed:
+            gaps.append({"kind": "auth", "platform": None, "code": "local_not_allowed", "message": "尚未持久允许本机执行（--allow-local）"})
+        if self.only:
+            for plat, pinfo in platforms.items():
+                if not pinfo["ok"]:
+                    gaps.append({"kind": "platform", "platform": plat, "code": pinfo["code"], "message": pinfo["message"]})
+        else:
+            non_missing = False
+            for plat, pinfo in platforms.items():
+                if not pinfo["ok"] and pinfo["code"] != "cli_missing":
+                    non_missing = True
+                    gaps.append({"kind": "platform", "platform": plat, "code": pinfo["code"], "message": pinfo["message"]})
+            if not any(pinfo["ok"] for pinfo in platforms.values()) and not non_missing:
+                gaps.append({"kind": "platform", "platform": None, "code": "cli_missing",
+                             "message": "未检测到任何已安装的云端平台 CLI（antigravity / claude / codex）"})
+        ready = not gaps
+        setup_cmd = self.setup_command(watch=True, allow_local=bool(self.a.allow_local or local_allowed))
+        watch_parts = ["--watch"]
+        if self.a.allow_local:
+            watch_parts.append("--allow-local")
+        if self.a.only:
+            watch_parts += ["--only", shlex.quote(self.a.only)]
+        if self.a.branch:
+            watch_parts += ["--branch", shlex.quote(self.a.branch)]
+        watch_cmd = self.command(" ".join(watch_parts))
+        other_gaps = [g for g in gaps if g["kind"] != "stopped"]
+        if ready:
+            next_cmd = watch_cmd
+        elif stopped:
+            next_cmd = "%s && %s" % (self.command("--resume"), setup_cmd if other_gaps else watch_cmd)
+        else:
+            next_cmd = setup_cmd
+        return {
+            "ok": ready,
+            "ready": ready,
+            "repo": self.repo,
+            "slug": self.slug,
+            "repo_path": self.ctx.top,
+            "branch": self.co.branch,
+            "branch_source": self.ctx.branch_source,
+            "stopped": stopped,
+            "authorized": authorized,
+            "local_allowed": local_allowed,
+            "platforms": platforms,
+            "gaps": gaps,
+            "next_command": next_cmd,
+            "setup_command": setup_cmd,
+        }
+
+    def preflight(self):
+        info = self.preflight_info()
+        if self.a.json:
+            print(json.dumps(info, ensure_ascii=False, indent=2))
+        else:
+            print("派发器预检（只读）")
+            print("  仓库      %s（%s）" % (info["repo"], info["repo_path"]))
+            print("  协同分支  %s（来自%s）" % (info["branch"], info["branch_source"]))
+            print("  仓库授权  %s" % ("已授权" if info["authorized"] else "未授权"))
+            print("  本机执行  %s" % ("已长期允许" if info["local_allowed"] else "未长期允许"))
+            if info["stopped"]:
+                print("  停止标记  已停止（需先 --resume）")
+            for plat, pinfo in info["platforms"].items():
+                if pinfo["ok"]:
+                    trust_txt = "，目录已信任" if pinfo["trusted"] is True else ""
+                    print("  平台 %-12s ✓ %s%s" % (plat, pinfo["version"] or "就绪", trust_txt))
+                else:
+                    print("  平台 %-12s ✗ %s：%s" % (plat, pinfo["code"], pinfo["message"]))
+            if info["gaps"]:
+                print("\n存在 %d 项前置缺口：" % len(info["gaps"]))
+                for g in info["gaps"]:
+                    who = "[%s] " % g["platform"] if g["platform"] else ""
+                    print("  - %s%s：%s" % (who, g["code"], g["message"]))
+                print("\n请在真实终端执行这一条命令完成初始化并启动常驻派发器：\n%s" % info["next_command"])
+            else:
+                print("\n✓ 全部前置项已就绪。启动常驻派发器：\n%s" % info["next_command"])
+        return 0 if info["ready"] else 1
+
+    def setup(self):
+        """Interactive one-command setup in a real TTY: authorize (with optional local), guide native CLI trust, optionally enter --watch."""
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            raise CoordError("not_tty", "交互式初始化（--setup）必须在真实终端里由你本人运行：\n%s" % self.setup_command(watch=self.a.watch), 2)
+        if self.home.stopped():
+            raise CoordError("stopped", "这台机器上的派发已停止，请先运行 %s" % self.command("--resume"), 2)
+        if not self.home.authorized():
+            if self.a.allow_local:
+                want_local = True
+            else:
+                ans = input("是否同时长期允许本机执行（--allow-local，用于 must_local 或 --where local 任务）？[y/N]：").strip().lower()
+                want_local = ans in ("y", "yes")
+            self.authorize(local=want_local)
+        elif self.a.allow_local and not self.home.local_ok():
+            self.authorize(local=True)
+        else:
+            print("✓ 仓库授权已就绪：%s（本机执行：%s）" % (self.repo, "允许" if self.home.local_ok() else "不允许"))
+        self.probes.clear()
+        info = self.preflight_info()
+        for plat, pinfo in info["platforms"].items():
+            if pinfo["ok"]:
+                print("✓ %s 已就绪（%s）" % (plat, pinfo["version"] or "ok"))
+                continue
+            if pinfo["code"] == "cli_missing":
+                mark = "✗" if self.only else "-"
+                print("%s %s：未安装（%s）" % (mark, plat, pinfo["message"]))
+                continue
+            if pinfo["code"] != "untrusted_dir":
+                print("✗ %s：%s（%s）" % (plat, pinfo["message"], pinfo["code"]))
+                continue
+            be = backend(plat)
+            if plat == "antigravity":
+                print("提示：agy 不继承父目录信任（1.6.7 实测），每个仓库目录需各自信任一次；本脚本绝不会修改 settings.json 或代点信任框。")
+            else:
+                print("提示：%s 尚未信任 %s；本脚本绝不会修改其配置文件或代点信任框。" % (plat, self.dirs[0]))
+            ans = input("是否现在前台拉起官方 %s CLI（目录：%s），由你本人确认目录信任后退出（Ctrl-C / /exit）再继续？[Y/n]：" % (plat, self.dirs[0])).strip().lower()
+            if ans in ("", "y", "yes"):
+                argv = be.trust_argv()
+                subprocess.run(argv, cwd=self.dirs[0], env=outer_env())
+                self.probes.pop(plat, None)
+                _be, pr2 = self.ready(plat)
+                if pr2["ok"]:
+                    print("✓ %s 目录信任复检通过：%s" % (plat, pr2["cwd"]))
+                else:
+                    print("✗ %s 目录信任复检未通过（%s）：%s" % (plat, pr2["code"], pr2["message"]))
+            else:
+                print("已跳过 %s 目录信任；稍后可在 %s 手工运行 %s 完成信任。" % (plat, self.dirs[0], " ".join(be.trust_argv())))
+        self.probes.clear()
+        final = self.preflight_info()
+        if not final["ready"]:
+            print("\n仍有 %d 项前置缺口未解决：" % len(final["gaps"]))
+            for g in final["gaps"]:
+                who = "[%s] " % g["platform"] if g["platform"] else ""
+                print("  - %s%s：%s" % (who, g["code"], g["message"]))
+            return 1
+        print("✓ 初始化完成，全部前置项已就绪。")
+        if self.a.watch:
+            print("正在进入常驻派发循环（--watch）...")
+            return self.run()
+        print("下一步：运行以下命令启动常驻派发器：\n%s" % final["next_command"])
+        return 0
+
     def authorize(self, local=None):
         """`local`: also decide whether this machine may run tasks itself; None leaves that as it is."""
         if self.home.authorized() and (local is None or local == self.home.local_ok()):
@@ -1675,10 +1853,13 @@ def stop_here(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="hq 任务包派发器：认领协同分支上的任务，启动云端会话")
     mode = ap.add_mutually_exclusive_group()
-    for name, h in (("--once", "派发一轮后退出（默认）"), ("--watch", "常驻"), ("--dry-run", "只看不做"), ("--status", "本机派发器情况"),
-                    ("--stop", "停止继续派发"), ("--resume", "解除停止"), ("--authorize", "允许在这个仓库派发")):
+    for name, h in (("--once", "派发一轮后退出（默认）"), ("--dry-run", "只看不做"), ("--status", "本机派发器情况"),
+                    ("--stop", "停止继续派发"), ("--resume", "解除停止"), ("--authorize", "允许在这个仓库派发"),
+                    ("--preflight", "只读预检授权、CLI 和目录信任")):
         mode.add_argument(name, action="store_true", help=h)
     mode.add_argument("--plan", help="发布这份计划、派发并等到都有结果")
+    ap.add_argument("--watch", action="store_true", help="常驻（可单独使用，也可与 --setup 组合原地启动）")
+    ap.add_argument("--setup", action="store_true", help="交互式初始化：授权、引导官方 CLI 目录信任、可选直接进入 --watch")
     ap.add_argument("--repo", default=".")
     ap.add_argument("--remote", default="origin")
     ap.add_argument("--branch", help="协同分支名（默认和 coord.py 一样从 PLAYBOOK 取）")
@@ -1698,10 +1879,19 @@ def main(argv=None):
     ap.add_argument("--reason")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    other_mode = any((a.once, a.dry_run, a.status, a.stop, a.resume, a.authorize, bool(a.plan), a.preflight))
+    if a.setup and other_mode:
+        ap.error("--setup 只能单独使用，或与 --watch / --allow-local / --only 组合")
+    if a.watch and other_mode:
+        ap.error("--watch 不能与该模式同时使用（仅可与 --setup 组合）")
     try:
         if a.stop:                                           # 先停本机，再读配置：配置写坏了也要停得下来
             stop_here(a)
         d = Dispatcher(hq.Ctx(a), a)
+        if a.preflight:
+            return d.preflight()
+        if a.setup:
+            return d.setup()
         if a.authorize:
             d.authorize(local=a.allow_local)
             print("已授权在 %s 派发，%s本机执行。" % (d.repo, "允许" if a.allow_local else "不允许"))

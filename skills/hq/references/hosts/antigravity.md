@@ -254,7 +254,8 @@ assist:
 
 派发器在伪终端里运行 `agy --remote-agent --project <owner/repo> --model <模型> --mode accept-edits --effort <深度> --log-file <日志>`，不带提示词；从日志确认云端项目就是这个仓库以后，才在同一个终端里输入启动提示词。然后等协同分支上出现开工标记，默认继续连到任务交付，再对本地进程发 SIGKILL 断开（`--detach`：开工就断开）。
 
-- 准备：`agy` 已登录；在仓库目录手工运行过一次 `agy` 并信任该目录；仓库在 Antigravity 云端有对应项目。派发器不替你点信任框，也不改 `trustedWorkspaces`。
+- 准备：`agy` 已登录；在仓库目录手工运行过一次 `agy` 并信任该目录；仓库在 Antigravity 云端有对应项目。推荐在新仓库直接跑一条命令 `python3 <scripts>/dispatch.py --setup --watch --only antigravity`（先做预检用 `--preflight`）：会在真实终端引导仓库授权、前台拉起官方 `agy` 由你本人完成信任确认并复检，然后原地启动 `--watch`。派发器绝不替你点信任框，也不改 `trustedWorkspaces`。
+- **父目录信任实机核实（agy 1.6.7，macOS，2027-01-01）**：本地模式与 `--remote-agent` 模式**均不继承父目录信任**——`trustedWorkspaces` 只登记父目录时，子目录仍弹 `Do you trust the contents of this project?`，仅精确匹配仓库目录才放行。`cloud-backends/antigravity.py` 的 `trusted()` 已改为精确匹配（保留 worktree 回退到主仓库目录），因此每个新仓库目录都需各自信任一次，不要靠信任公共代码根目录省步骤。
 - 用户实测（agy 1.6.3，macOS，2026-12-23）：三个会话并行成功，各在独立虚拟机，容器里已有仓库；从发起到开始执行约 2 分钟；SIGKILL 本地进程后云端跑完，Ctrl-C 会中断云端；`--remote-agent` 不能配 `-p`；日志里的会话 ID 接不回会话，接回用 `/resume` 或 `--continue`。
 - 端到端实测（agy 1.6.4，macOS，2026-12-23，5 个小任务）：neon·low、carbon·high、carbon·low、helium·medium 都把代码真实推到 `hq/<会话ID>`、把结果写进协同分支；从发起到开工约 1.5–2 分钟；运行中追加的一批等到有空位才派出；中止也能正常登记。
 - 同一次实测里，4 个在开工前后就断开本机的任务有 2 个停在“编辑文件”约 20 分钟，用 `/resume` 打开那个会话就立刻接着跑完。多半是停在改文件的授权框（见下），没有直接证实（另做 2 个断开试验没有复现），所以派发器默认连到交付；这样改之后只实测过 1 个不改文件的任务。
@@ -262,8 +263,8 @@ assist:
 - 云端权限预设读到的是 TURBO，命令没有逐条确认；但改文件由另一个开关 Agent Mode 管，默认每次都要批准。平时由连着的本地 `agy` 代批，网络断一下就会停在“Allow write access to this path?”，每个会话都要手点。所以派发器启动时带 `--mode accept-edits`，只对这次启动的会话生效，不改用户的全局设置，也不用 `--dangerously-skip-permissions`。
 - 上一条的实测（agy 1.6.4，macOS，2026-12-27，每种情况各 1 次）：不带参数，3 次改文件都发了授权请求；带参数 0 次，写仓库外的文件也一样；改文件前就断开本机，任务照常跑完。没测过：`.env`、`.git` 这类路径，事后在 app 里追加消息会不会又问。官方只写明自动批准工作区内的改动，仓库外不弹是实测结果，以后版本可能变。
 - 前提是用户的云端权限预设仍是 TURBO（默认值）：改成 Request Review，或自己加了 ask 规则，还是可能弹授权。已经在跑的会话不受影响，要在授权框里手点。
-- **Antigravity 当主会话**（2026-12-25 实测，agy 1.6.4）：本机会话的后台命令结束、`schedule` 到点都会自己醒，所以用后台的 `coord.py wait` 等结果（`../dispatch.md` 第 5 节）。从外面给打开着的本机会话发消息不行：`agy --conversation <ID> -p` 会另起一个进程回答，原界面收不到。默认沙箱不联网，`coord.py` 要申请在沙箱外运行（申请这一步没有实测）。
-- 云端会话自己用 `create_trigger` 定时（`resume_current_conversation=true`，2026-12-25 实测一次）：设置成功，10 分钟和 60 分钟两次到点都没有动静。当云端主会话时别指望它自己醒，让用户回来发 `/hq --sync --status`。
+- **Antigravity 当主会话**（2026-12-25 实测，agy 1.6.4）：本机会话（形态 B）的后台命令结束、`schedule` 到点都会自己醒，所以用后台 `coord.py wait --timeout 15 --wake-on actionable --check-pending` 等结果（`../dispatch.md` 第 5 节）。从外面给打开着的本机会话发消息不行：`agy --conversation <ID> -p` 会另起一个进程回答，原界面收不到。默认沙箱不联网，`coord.py` 要申请在沙箱外运行（申请这一步没有实测）。
+- **Antigravity 云端主会话（形态 A）**：用 `create_trigger` 定时（`resume_current_conversation=true`，2026-12-25 实测一次）设置成功，但 10 分钟和 60 分钟两次到点都没有动静，**不要依赖 `create_trigger` 定时唤醒**。统一按 `../dispatch.md` 第 5 节挂短切片后台 `coord.py wait --timeout 15 --wake-on actionable --check-pending` 主动轮询循环（含空转停止护栏：无任务/暂停即停，连续 4 片无 `basis.commit` 变化且静默 ≥ 60 分钟退出汇报）；同时必须明确云端容器存在平台级休眠与后台进程回收边界，长休眠后不保证存活，回来时发 `/hq --sync --status` 看进度。**上述云端多切片后台 `wait` 自动唤醒闭环及交互式 `--setup` 拉起 `claude` CLI 流程均未实机运行**。
 - 云端会话能用 `agy --remote-agent --conversation <ID> -i "<话>"` 叫醒，但会话自己不知道 ID，日志里 `Created conversation` 后面的也不是能用的那个，所以派发器不叫醒 Antigravity 主会话。接回时不带 `--model` 会变成另一个模型。
 - `--project` 找不到时 agy 改用这台电脑的默认项目 `CLI Project (<电脑名>)`，不退出，界面上也不一定有提示（agy 1.6.5，2026-12-29 事故：2 个任务里 1 个没有提示）。状态栏在查到项目之前先照抄命令行里的名字，不能当证据。只认日志里 `Using cloud project "<名字>"` 这一行。
 - 不带提示词启动也会写这一行（agy 1.6.4 的 12 份旧日志，约 10 秒后出现），紧接着会预热云端环境。1.6.5 上实机核对过 1 次（2026-12-29，项目名正确）：不带提示词启动能报出项目名，再输入提示词能正常送达。**项目不存在时的 1.6.5 只有事故日志和假 agy，没有再实机跑**；看不出来时结果是不发送。

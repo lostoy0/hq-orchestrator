@@ -29,7 +29,7 @@ scale_out:                # 分片任务（references/scale-out.md）
   idle_min: 40            # 进度没变且事件流最新事件距今超过这么多分钟，发一次空转提醒
   full_test_every_shards: 0    # 可选：累计合入几片跑一次全量测试；0 = 关闭（默认只在一批全部合入、推主干前、CI 要求时跑）
   shared_foundation: []   # 改了就要子会话跑全量的共享基础文件 glob，如 ["src/components/common/**", "src/store/**"]；构建配置、测试工具、依赖清单已内置
-runs_persist: off         # off | branch | commit：运行记录是否保存进仓库。branch 写进专用分支 hq/runs（推荐，云端必开）；commit 随本批改动提交；本地默认 off，云端没写时 /hq 问一次
+runs_persist: off         # off | branch | commit：运行记录与决策日志是否保存进仓库。branch 写专用分支 hq/runs；commit 随本批改动提交；本地默认 off，云端未设默认按 branch（首次汇报告知可改）
 share_hint: pending       # pending | shown：/hq-retro 是否已提示过“可导出脱敏数据帮助改进插件”。只提示一次
 assist:                   # 辅助执行者（calibration.md 规则 10），默认关闭。优先级：用户级 ~/.hq/config.yaml < 这里 < /hq --assist …
                           # 建议用命令写，不用手改：/hq --assist codex --save（所有项目）或 --save-project（本项目），或 scripts/assist-config.py set
@@ -45,6 +45,8 @@ assist:                   # 辅助执行者（calibration.md 规则 10），默�
       cli: claude         # 经 claude CLI 接 Kimi 的 Anthropic 兼容接口，见 references/hosts/kimi.md
       env_file: ~/.hq/env/kimi.env   # 只写路径；文件里放 ANTHROPIC_BASE_URL、ANTHROPIC_AUTH_TOKEN，chmod 600
       models: {T0: <模型>, T1: <模型>, T2: <模型>}
+standing:                 # 常驻模式（references/modes/standing.md）
+  auto_continue: false    # true = 批间有明确任务源时自动规划并派发下一批（协同分支走 publish --auto），不等回复“按推荐”
 federated:                # 联邦多会话（F 通道，references/federated-sessions.md），单容器受限宿主（如 Antigravity 远程容器）突破并发上限时开启
   enabled: false          # true = 默认开启联邦模式（/hq --fed 可单次开启）
   auto_relay: true        # true = 收到【HQ 同步汇报卡片】审计释锁后不等追问，自动输出下一批成对启动包
@@ -62,9 +64,10 @@ federated:                # 联邦多会话（F 通道，references/federated-se
   dispatch_max_platform: {}      # 各平台在途上限，如 {antigravity: 2}
   dispatch_interval_s: 20 # 派发器轮询间隔（秒）
   dispatch_notify: true  # 任务有结果时，派发器叫醒主会话（Codex、Claude 云端）
+  auto_watch: auto        # auto | on | off：发布/返工后是否自动挂后台 coord.py wait 短切片轮询（auto 对无 notify 的宿主自动启用）
   relay_max_round: 5      # 自动接力一轮最多发布几个
-  relay_max_total: 20     # 自动接力累计最多发布几个（从用户上次手动发布算起）
-  relay_max_failures: 3   # 最近连续几个失败或返工就停下自动接力
+  relay_max_total: 20     # 自动接力累计最多发布几个（0 = 不设硬性累计上限，改由 budget_usd、连续真失败刹车、暂停标志和任务池耗尽兜底）
+  relay_max_failures: 3   # 最近连续几个真失败就停下自动接力（不含未达上限的正常冷审返工）
 cost_weight:              # 按计费方的额度成本，影响 calibration.md 规则 9（拿不准时都上调一步：low 上调一整档，high 默认只上调思考深度一级；T3 都不因拿不准上调）。默认如下
   claude-code: high
   codex: low

@@ -44,6 +44,11 @@ def trusted(dirs):
     return next((d for d in dirs if os.path.realpath(d) in known), None)
 
 
+def trust_argv():
+    """Interactive official CLI invocation for the user to confirm workspace trust themselves."""
+    return [binary()]
+
+
 def probe(dirs):
     """{"ok", "code", "message", "version", "cwd"}: can this machine start a cloud session at all. Starts nothing."""
     try:

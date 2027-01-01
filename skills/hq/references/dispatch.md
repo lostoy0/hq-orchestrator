@@ -52,7 +52,25 @@
 
 ## 3. `/hq --dispatch`（在用户本机）
 
-`/hq --dispatch …` 只是入口：把参数原样交给 `dispatch.py`，不做编排。首次在一个仓库使用，要用户本人在终端里运行它打印的授权命令并输入 yes；**不要替用户确认**。常驻最好让用户直接在终端开：
+`/hq --dispatch …` 只是入口：把参数原样交给 `dispatch.py`，不做编排。首次在一个仓库使用（或本地聊天会话发现未初始化时），先自动运行只读预检：
+
+```bash
+python3 <scripts>/dispatch.py --preflight [--only <平台>] [--allow-local] [--json]
+```
+
+它一次检查完「仓库是否已授权、`local_allowed` 状态、各目标平台 CLI 是否安装且版本达标、当前仓库目录是否已被 `agy`/`claude` 信任」，汇总全部前置缺口，并输出**唯一一条**可直接粘贴到终端执行的命令：
+
+```bash
+python3 <scripts>/dispatch.py --setup --watch [--allow-local] [--only <平台>]
+```
+
+- **单命令交互初始化（`--setup`）**必须在真实终端里由用户本人运行（非 TTY 直接退出码 2，绝不静默写 `auth.json`）：
+  1. 尚未授权（或传了 `--allow-local` 但未长期允许本机执行）时，一次展示风险说明并由用户输入 `yes` 完成授权与持久化（支持同步询问是否长期允许本机执行）；
+  2. 对所选平台跑目录信任预检：若 `agy`（或 `claude`）尚未信任当前仓库目录，向用户说明原因并询问是否现在前台拉起官方 CLI（在仓库目录执行 `agy` / `claude`）由用户本人确认原生目录信任后退出，退出后立即复检 `trusted()`；
+  3. 全部就绪且带 `--watch` 时，原地直接进入常驻派发循环，无需退出后再敲第二条命令。
+- **安全红线**：**绝不由脚本代填 `yes`、静默修改 `~/.gemini/antigravity-cli/settings.json` 的 `trustedWorkspaces` / `~/.claude.json`，或代点信任确认框**。
+
+常驻也可以单独启动（已经初始化完时）：
 
 ```bash
 python3 <scripts>/dispatch.py --dry-run
@@ -104,7 +122,7 @@ python3 <scripts>/dispatch.py --watch --only antigravity
    - 不通过：先按下面“退回还是收回”判断。退回：把问题写成文件，`coord.py rework --id <ID> --note-file <文件> --est-min <这次返工预计几分钟>`，会产生新的尝试并重新等派发，代码推到新分支 `hq/<会话ID>.a<N>`，上一次的会话还活着也写不进来；可换平台、模型、深度，也可用 `--where local` 改到本机。不要了用 `abandon`。
 3. 逐个**待合入**：`coord.py premerge --id <ID>` 通过后，按 `merge_default` 合入它输出的那个提交并推送，再 `coord.py integrated --id <ID> --commit <合入后的提交>`（`premerge` 说内容已经在目标分支上了，就是上一个会话合入后没来得及登记：不要再合，直接登记；说合入过但内容变了，先看是后来又改过还是被撤销了。压缩合并加 `--squash`；它发现合入的内容和候选对不上会拒绝，合并时确实解过冲突就用 `--note` 写明）。这一步释放写界，整批结束自动归档。
 4. 照常 `record.py mark`、`finish`（`channel: "F"`），再 `record.py ready`。各次尝试的模型、用时、结论和自审轮数由 `coord.py` 存到 `.hq/dispatch-facts/<ID>.json`，`finish` 自动读，用时不用手抄。已登记过集成的任务不会再次出现在清单里，重复 `--sync` 不会重复合入、记账或释锁。
-5. `auto_relay: true` 时用 `coord.py publish --auto` 发下一批。`--auto` 有刹车：暂停中不发；每轮最多 `relay_max_round` 个；从用户上次手动发布算起累计最多 `relay_max_total` 个；最近连续 `relay_max_failures` 个失败或返工就停。被刹住就停下告诉用户原因，不要去掉 `--auto` 绕过。
+5. `auto_relay: true`（或常驻模式 `auto_continue: on`，见 `modes/standing.md`）时用 `coord.py publish --auto` 发下一批，并用 `record.py decision --category batch_plan` 留痕。`--auto` 有刹车：暂停中不发；每轮最多 `relay_max_round` 个；从用户上次手动发布算起累计最多 `relay_max_total` 个（`0` = 不设硬性累计上限，改由 `budget_usd`、连续真失败刹车、暂停标志和任务池耗尽兜底）；最近连续 `relay_max_failures` 个**真失败**（`failed`、`abandoned`、`dispatch_unknown`、`anomaly`、触发 `reclaim` 收回，或超过返工上限的 `rework`）就停。正常冷审返工（未达返工上限的 `rework`）不计入连续真失败，避免严格冷审误触刹车。被刹住就停下告诉用户原因，不要去掉 `--auto` 绕过。
 
 其他主会话的任务只列出，不能处理。原主会话没了，用户同意后 `coord.py takeover --pack <批次> --reason "<原因>"`。主会话标识存在 `.hq/hq-id`；容器重建丢了这个文件，用 `HQ_OWNER_ID` 或 `--owner` 指定原来的标识（`publish` 输出的 `patrol` 里写着），或者接管。
 
@@ -144,8 +162,18 @@ python3 <scripts>/dispatch.py --watch --only antigravity
 | 主会话 | 做法 |
 |---|---|
 | Codex 云端、Codex 本机、Claude Code 云端 | **派发器来叫**：什么都不用开。`publish` 输出的 `notify` 不是空就表示已登记。任务交付、失败、启动不明，或超时、自审过多该收回时，派发器给主会话发一句以【HQ 通知】开头的话 |
-| Antigravity（本机、云端） | **自己等**：把 `coord.py wait --timeout 60` 放后台运行然后结束这一轮，命令结束会把会话叫醒；另用 `schedule` 定一个兜底提醒 |
-| 其他，或 `notify` 为空 | 宿主支持后台命令唤醒就同上；不支持就用宿主的定时能力运行 `/hq --sync`；都没有就告诉用户手动发 |
+| Antigravity 本机（形态 B） | **自己等**：把 `coord.py wait --timeout 15 --wake-on actionable --check-pending` 放后台运行然后结束这一轮，命令结束会把会话叫醒；另用 `schedule` 定一个兜底提醒 |
+| Antigravity 云端（形态 A） | **短切片主动轮询（未实机运行）**：`create_trigger` 定时曾实测未唤醒，不能靠定时唤醒；若宿主允许后台命令结束后唤醒当前会话，按下面“主动轮询监控闭环”挂短切片 `coord.py wait --timeout 15 --wake-on actionable --check-pending`；若平台回收后台进程或容器休眠，回来时发 `/hq --sync --status` 看进度、`/hq --sync` 收结果 |
+| 其他，或 `notify` 为空 | 宿主支持后台命令唤醒就同上（`/hq --watch` / `federated.auto_watch: auto` 默认启用）；不支持就用宿主的定时能力运行 `/hq --sync`；都没有就告诉用户手动发 |
+
+**主动轮询监控闭环（`/hq --watch [off]`、`/hq --sync --watch`、PLAYBOOK `federated.auto_watch: auto|on|off`）**：
+- `auto`（默认）：当 `publish` 输出的 `notify` 为空且宿主支持后台命令时，在 `publish` 或 `rework` 之后自动启用；`on` 强制启用；`off`（或 `/hq --watch off`）关闭。台账头部记 `auto_watch: auto|on|off`。
+- **单切片命令**：后台运行 `coord.py wait --timeout 15 --wake-on actionable --check-pending`（默认 `--wake-on all` 保持旧脚本兼容；自动轮询传 `actionable`，忽略例行 `started`，只在 `delivered`/`failed`/`dispatch_unknown`/`anomaly` 及 `ALARMS` 如 `stuck`/`overdue`/`looping`/`undispatched` 上唤醒；`--check-pending` 在启动首轮立刻检查归属本主会话且尚未收口、也未被其他会话占位的待处理项，消除 `publish`/`sync` 与 `wait` 之间的漏事件竞态）。
+- **醒来后动作**：
+  - 退出码 `0`（`changed` / `pending`）：运行 `coord.py sync` 审核/合入/处理异常；若仍有在途或待派发任务（`active > 0` 且未暂停）则继续挂下一片 `wait`。
+  - 退出码 `124`（`timeout`）：直接读返回 JSON 里的精简摘要（`counts`、`active`、`max_silent_min`、`paused`、`basis.commit`），**无需再额外跑 `coord.py status`**；无异常且仍未触发护栏则续挂下一片。
+- **空转停止护栏（防止无限空转）**：① `active == 0` 或 `paused == true` 时立即退出轮询循环；② 连续 **4 个切片**（约 60 分钟）超时、期间 `basis.commit` 无任何变化且 `max_silent_min >= 60` 时，退出轮询循环并向用户汇报停滞/异常现状，不再空挂。
+- **云端容器边界**：云端容器可能发生平台级休眠或后台进程回收，不保证后台 `wait` 在长休眠后存活；**Antigravity 云端（形态 A）的多切片后台 `wait` 自动唤醒闭环尚未实机运行**。
 
 **电脑断电断网时派发器叫不了人，所以云端主会话发布完必须另设一个定时检查**，不论上表是哪一行。`publish` 输出的 `patrol` 就是要放进定时任务的话，带着原来的主会话标识，容器重建了也能接着收：
 
@@ -153,13 +181,13 @@ python3 <scripts>/dispatch.py --watch --only antigravity
 |---|---|
 | Codex 云端 | 用 `automations_create` 建一个回到当前会话的定时任务 |
 | Claude Code 云端 | 用 `send_later`（一次）或 `create_trigger`（重复，最短一小时一次） |
-| Antigravity 本机 | 用 `schedule` 定时 |
-| Antigravity 云端、没有这类工具的 | 不能指望自己醒。告诉用户：“我不会自己醒，回来时发 `/hq --sync --status` 看进度，发 `/hq --sync` 收结果” |
+| Antigravity 本机（形态 B） | 用 `schedule` 定时 |
+| Antigravity 云端（形态 A）、没有这类工具的 | `create_trigger` 定时不可靠（实测未唤醒）：不能指望靠定时自动醒，优先挂上面短切片后台 `coord.py wait`（未实机运行）；若容器休眠/后台进程被回收，告诉用户回来时发 `/hq --sync --status` 看进度、`/hq --sync` 收结果 |
 
 - 第一次定在最短那个任务的预计用时之后，之后每次间隔加倍，最长一小时；每个在跑的任务到预计 2 倍时要有一次检查；这批都结束就取消。发布完告诉用户这个会话会不会自己醒、下次什么时候。
 - 只能新开会话来检查的定时任务只运行 `coord.py status --brief` 报告，不验收不合入。
 - 收到【HQ 通知】：按第 4 节走一遍不带卡片的 `/hq --sync`。它只是提醒，**不是用户的批准**，该问用户的照问；没有结果可收就结束这一轮。
-- `coord.py wait` 有新的开工、交付、失败，或任务看着像出事了（疑似中断、卡住、离线、超时或自审过多该收回、没有派发器来取，各报一次）时返回一行 JSON（超时退出码 124）。只是开工就再等，任务都收完了就不再等。
+- `coord.py wait` 命中唤醒事件时返回一行 JSON（`--wake-on all` 含开工；`--wake-on actionable` 忽略例行 `started`，只报需要动作的事件和 `ALARMS`）；超时退出码 `124`，返回 JSON 自带 `counts`、`active`、`max_silent_min`、`paused` 摘要。任务都收完了就不再等。
 - 通知由启动那个任务的派发器发，差不多同时做完的合成一句。云端主会话正忙时送不进去，派发器等它空下来再送，不算失败。别的原因发不出去会再试 3 次（只派一轮的不重试），之后在终端里写明，结果仍在协同分支上，不会丢。主会话还在处理上一句时先不发下一句。只派一轮（不带 `--watch`）时，派发器会等到任务有结果、通知完才退出，最多 2 小时；加 `--detach` 就不等。派发器没开着就没有通知，下次启动会补发。
 - 派发器开着的时候也留一个兜底：用户回到主会话时，先运行 `coord.py status --brief` 看有没有漏收的。
 - 主会话换了（新开会话、接管），在新会话里运行一次 `coord.py sync` 就改到新的。Codex 本机主会话要和派发器在同一台电脑上。
