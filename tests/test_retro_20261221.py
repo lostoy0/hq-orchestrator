@@ -261,11 +261,11 @@ class Item2FoundIssuesStageTest(unittest.TestCase):
     def test_pre_merge_review_stage_excluded_from_integration_and_escaped_major(self):
         rows = [
             base_task("t1", verify_level="high", risk="high",
-                      independent_review={"ran": True, "trigger": "high", "findings": 2, "major": 1},
+                      independent_review={"ran": True, "trigger": "high", "reviewer": "s-review", "findings": 2, "major": 1},
                       issues={"review": 2, "integration": 0, "user": 0, "severity_max": "major"},
                       review_outcome="rework", attempts=2),
             base_task("t2", verify_level="high", risk="high",
-                      independent_review={"ran": True, "trigger": "high", "findings": 1, "major": 1},
+                      independent_review={"ran": True, "trigger": "high", "reviewer": "s-review", "findings": 1, "major": 1},
                       issues={"review": 0, "integration": 0, "user": 0, "severity_max": "none"}),
             base_task("rv1", kind="review", verify_level="doc",
                       found_issues=[
@@ -468,13 +468,13 @@ class Item4ModelAssumedAndReviewCoverageTest(RecordTestBase):
 
     def test_record_missing_review_rounds_alert_and_backfill(self):
         self.register([reg_task("t1", tier="T3")])
-        d = self.finish([judgement("t1", independent_review={"ran": True, "trigger": "tier", "findings": 1, "major": 0},
+        d = self.finish([judgement("t1", independent_review={"ran": True, "trigger": "tier", "reviewer": "s-review", "findings": 1, "major": 0},
                                    issues={"review": 1, "integration": 0, "user": 0, "severity_max": "minor"})])
         self.assertTrue(d["ok"], d)
         self.assertTrue(any(a["kind"] == "missing_review_rounds" for a in d["alerts"]), d["alerts"])
         self.assertTrue(any("review_rounds" in w for w in d.get("warnings", [])), d)
         # Backfilling review_rounds clears the alert
-        d2 = self.finish([judgement("t1", independent_review={"ran": True, "trigger": "tier", "findings": 1, "major": 0},
+        d2 = self.finish([judgement("t1", independent_review={"ran": True, "trigger": "tier", "reviewer": "s-review", "findings": 1, "major": 0},
                                     review_rounds=2, review_outcome="rework",
                                     issues={"review": 1, "integration": 0, "user": 0, "severity_max": "minor"})])
         self.assertTrue(d2["ok"], d2)
@@ -483,7 +483,7 @@ class Item4ModelAssumedAndReviewCoverageTest(RecordTestBase):
         # Passing both review file and review_rounds is rejected
         rv_path = os.path.join(self.tmp, "rv.json")
         with open(rv_path, "w", encoding="utf-8") as fh:
-            json.dump({"independent": True, "trigger": "tier", "rounds": [{"findings": []}]}, fh)
+            json.dump({"independent": True, "trigger": "tier", "reviewer": "s-review", "rounds": [{"findings": []}]}, fh)
         self.finish([judgement("t1", review=rv_path, review_rounds=1)], rc=2)
 
     def test_record_auto_computes_review_wait_min(self):
@@ -604,13 +604,13 @@ class Item5XArgusDeltaTest(RecordTestBase):
                        reg_task("t2", risk="high", verify_level="high")])
         rv_multi = os.path.join(self.tmp, "rv-multi.json")
         with open(rv_multi, "w", encoding="utf-8") as fh:
-            json.dump({"independent": True, "trigger": "high", "rounds": [
+            json.dump({"independent": True, "trigger": "high", "reviewer": "s-review", "rounds": [
                 {"findings": [{"severity": "Medium"}]},
                 {"findings": []},
             ]}, fh)
         rv_major = os.path.join(self.tmp, "rv-major.json")
         with open(rv_major, "w", encoding="utf-8") as fh:
-            json.dump({"independent": True, "trigger": "high", "rounds": [
+            json.dump({"independent": True, "trigger": "high", "reviewer": "s-review", "rounds": [
                 {"findings": [{"severity": "High"}]},
             ]}, fh)
         # Both pass and pass_with_fixes must be rejected (rc=1, nothing written)
@@ -694,7 +694,7 @@ class Item5XArgusDeltaTest(RecordTestBase):
         rows = [
             # w1: rework + independent_review.ran=true without review_rounds, and missing host
             base_task("w1", host=None, review_outcome="rework", attempts=2,
-                      independent_review={"ran": True, "trigger": "high", "findings": 1, "major": 0}),
+                      independent_review={"ran": True, "trigger": "high", "reviewer": "s-review", "findings": 1, "major": 0}),
             # w2: looks like pass, no independent_review, but REV-w2-R2 exists (even with empty found_issues)
             base_task("w2", review_outcome="pass", attempts=1),
             # rev1: bad found_issues severity ("medium") and stage ("premerge")

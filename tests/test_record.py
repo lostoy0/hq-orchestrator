@@ -177,7 +177,7 @@ class FinishTest(RecordBase):
                        "candidate": self.base}, fh)
         review = os.path.join(self.tmp, "review-t1.json")
         with open(review, "w") as fh:
-            json.dump({"independent": True, "trigger": "high", "rounds": [
+            json.dump({"independent": True, "trigger": "high", "reviewer": "s-review", "rounds": [
                 {"findings": [{"severity": "Medium"}, {"severity": "Low"}, {"severity": "Low"}]},
                 {"findings": []}]}, fh)
         self.finish([self.judgement("t1", gate=gate, review=review, review_outcome="rework",
@@ -186,7 +186,7 @@ class FinishTest(RecordBase):
         self.assertTrue(row["scope_violation"])
         self.assertEqual(row["review_rounds"], 2)
         self.assertEqual(row["severity_by_round"], "M1L2>0")
-        self.assertEqual(row["independent_review"], {"ran": True, "trigger": "high", "findings": 3, "major": 0})
+        self.assertEqual(row["independent_review"], {"ran": True, "trigger": "high", "reviewer": "s-review", "findings": 3, "major": 0})
 
     def test_invalid_judgement_is_refused_before_writing(self):
         self.register([task("t1")])
@@ -224,7 +224,7 @@ class WarningsTest(RecordBase):
         self.rec("register", "--retry", "t2", "--repo", self.repo)
         review = os.path.join(self.tmp, "review-t1.json")
         with open(review, "w") as fh:
-            json.dump({"independent": True, "trigger": "high", "rounds": [{"findings": [{"severity": "High"}]},
+            json.dump({"independent": True, "trigger": "high", "reviewer": "s-review", "rounds": [{"findings": [{"severity": "High"}]},
                                                                           {"findings": [{"severity": "Medium"}]},
                                                                           {"findings": [{"severity": "Medium"}]}]}, fh)
         d = self.finish([self.judgement("t1", review=review, cost_usd=0.85, review_outcome="rework",

@@ -411,13 +411,37 @@ def rework_stats(ts):
     return rate(sum(1 for t in base if is_rework(t)), len(base)), len(base)
 
 
-def medium_streak(t):
-    """Longest run of consecutive review rounds that still had a Medium-or-above finding."""
-    best = cur = 0
+def medium_streak(t, before=()):
+    """Longest run of consecutive review rounds that still had a Medium-or-above finding, and that reaches into the
+    rounds of t itself. before: the earlier tasks of its repair chain (chain_rows); each holds only its own rounds."""
+    cur = 0
+    for x in before:
+        for d in parse_sbr(x.get("severity_by_round")) or [dict.fromkeys("CHML", 0)]:    # 不知道的轮次不连着算
+            cur = cur + 1 if d["C"] + d["H"] + d["M"] > 0 else 0
+    best = 0
     for d in parse_sbr(t.get("severity_by_round")) or []:
         cur = cur + 1 if d["C"] + d["H"] + d["M"] > 0 else 0
         best = max(best, cur)
     return best
+
+
+def chain_rows(key, t, find):
+    """The earlier tasks of the repair chain of t, oldest first: `chain` names the task this one repairs, in the same run
+    or as "<run_id>/<task_id>". find(run key, reference) -> (run key, row) or something else when it is not recorded."""
+    out, seen = [], {id(t)}
+    while isinstance(t.get("chain"), str):
+        got = find(key, t["chain"])
+        if not isinstance(got, tuple) or id(got[1]) in seen:
+            break
+        key, t = got
+        seen.add(id(t))
+        out.insert(0, t)
+    return out
+
+
+def chain_sbr(ts):
+    """severity_by_round of a whole chain, for messages."""
+    return ">".join(x["severity_by_round"].strip() if parse_sbr(x.get("severity_by_round")) else "?" for x in ts)
 
 
 def pass_conflict(t, any_rounds=False):
@@ -2369,8 +2393,9 @@ def by_score(tasks):
 
 
 def independent_review(tasks):
-    """By trigger over tasks whose independent_review.ran is true; `not_run` counts ran=false records."""
-    recs = [ir_rec(t) for t in tasks if ir_rec(t) is not None]
+    """By trigger over reviewed tasks whose independent_review.ran is true; `not_run` counts ran=false records.
+    Review tasks are left out: they are the review, and older records marked them as reviewed with 0 findings."""
+    recs = [ir_rec(t) for t in tasks if ir_rec(t) is not None and not is_review(t)]
     ran = [r for r in recs if r["ran"]]
     if not recs:
         return {}
@@ -2421,14 +2446,18 @@ DIVERGE_ROUNDS = 3  # consecutive rounds with a Medium-or-above finding
 
 
 def review_divergence(runs):
-    out = []
+    """One entry per task, or per repair chain (its last task that still continued the streak)."""
+    out, earlier, find = [], set(), origin_resolver(runs)
     for rid, r in runs.items():
         for t in r["tasks"]:
-            k = medium_streak(t)
+            before = chain_rows(rid, t, find)
+            k = medium_streak(t, before)
             if k >= DIVERGE_ROUNDS:
-                out.append({"run_id": rid, "task_id": t.get("task_id") if isinstance(t.get("task_id"), str) else None,
-                            "rounds": rounds_of(t), "streak": k, "severity_by_round": t["severity_by_round"].strip()})
-    return out
+                earlier |= {id(x) for x in before}
+                out.append((id(t), {"run_id": rid, "task_id": t.get("task_id") if isinstance(t.get("task_id"), str) else None,
+                                    "rounds": sum(rounds_of(x) or 0 for x in before + [t]), "streak": k,
+                                    "severity_by_round": chain_sbr(before + [t])}))
+    return [d for i, d in out if i not in earlier]
 
 
 def unattributed_signals(add, majors):
@@ -3139,6 +3168,8 @@ def anon_task(t, rid, idx, idmap=None):
             o[k] = a_enum(k, t[k])
     if "plan_tier" in t:
         o["plan_tier"] = a_enum("tier", t["plan_tier"])
+    if isinstance(t.get("chain"), str):
+        o["chain"] = (idmap or {}).get(t["chain"])
     if "model" in t:
         o["model"] = a_model(t["model"])
     if "assist" in t:
@@ -3264,7 +3295,7 @@ def anonymize(runs):
                 idmaps[rid].setdefault(t["task_id"], "t%d" % (i + 1))
     for rid, r in runs.items():
         h, idmap = anon_id(rid), dict(idmaps[rid])
-        for oid in [x.get("origin_task_id") for t in r["tasks"] for x in found_issues(t)]:
+        for oid in [o for t in r["tasks"] for o in [t.get("chain")] + [x.get("origin_task_id") for x in found_issues(t)]]:
             got = resolve(rid, oid)
             if isinstance(got, tuple) and oid not in idmap:  # an origin in another run keeps pointing there
                 there = idmaps[got[0]][got[1]["task_id"]]
@@ -3298,7 +3329,7 @@ def export_anon(runs, corrupt, raw):
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NESTED_KEYS = {
     "issues": {"review", "integration", "user", "severity_max", "severity_by_stage"},
-    "independent_review": {"ran", "trigger", "findings", "major"},
+    "independent_review": {"ran", "trigger", "findings", "major", "reviewer"},
     "score": set(SCORE_DIMS),
     # S2 (wave 1): the separate delivery facts record.py writes
     "delivery": {"exited", "committed", "claimed", "accepted", "integrated", "items_done", "items_remaining"},
@@ -3561,7 +3592,7 @@ TASK_FIELD_TYPES = {
     "est_min": "num0", "actual_min": "num0", "cost_usd": "num0", "unit_min_est": "num0", "overhead_min": "num0",
     "test_min": "num0", "review_wait_min": "num0",
     "user_manual_adjust": "bool", "scope_violation": "bool", "drift": "bool", "resplit": "bool",
-    "flags": "strs", "dispatched_at": "ts", "finished_at": "ts",
+    "flags": "strs", "chain": "str", "dispatched_at": "ts", "finished_at": "ts",
 }
 RUN_FIELD_TYPES = {
     "run_id": "str", "project": "str", "goal": "str", "plugin_version": "str", "plugin_version_at_start": "str",
@@ -3712,7 +3743,7 @@ def check_task(t):
         out.append("%s 没有 task_id（无法去重、无法核对，也归不了审核发现的问题）" % where)
     out += _type_problems(where, t, TASK_FIELD_TYPES)
     out += _type_problems(where, i, {k: "int0" for k in STAGES}, "issues.")
-    out += _type_problems(where, ir, {"ran": "bool", "findings": "int0", "major": "int0"}, "independent_review.")
+    out += _type_problems(where, ir, {"ran": "bool", "findings": "int0", "major": "int0", "reviewer": "str"}, "independent_review.")
     dl = t.get("delivery") if isinstance(t.get("delivery"), dict) else {}
     out += _type_problems(where, dl, {"exited": "bool", "accepted": "bool", "integrated": "bool",
                                       "items_done": "strs", "items_remaining": "strs"}, "delivery.")

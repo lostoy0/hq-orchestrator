@@ -233,7 +233,7 @@ class LateFindings(Files):
 
 
 class FactsBeatHandCopies(Files):
-    ROUNDS = {"independent": True, "trigger": "tier",
+    ROUNDS = {"independent": True, "trigger": "tier", "reviewer": "s-review",
               "rounds": [{"findings": [{"severity": "High"}, {"severity": "Medium"}]}, {"findings": []}]}
 
     def setUp(self):
@@ -251,7 +251,7 @@ class FactsBeatHandCopies(Files):
     def test_hand_copy_smaller_than_the_record_is_refused(self):
         out = self.rec("finish", rc=1, doc=[self.judgement(
             "t1", review_rounds=1, severity_by_round="M1",
-            independent_review={"ran": True, "trigger": "tier", "findings": 1, "major": 0})])
+            independent_review={"ran": True, "trigger": "tier", "reviewer": "s-review", "findings": 1, "major": 0})])
         self.assertIn("审核记录", "".join(out["problems"]))
 
 

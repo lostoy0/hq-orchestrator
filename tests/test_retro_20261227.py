@@ -35,7 +35,7 @@ def issues(sev, n=1):
 
 
 def ir(findings, major):
-    return {"ran": True, "trigger": "tier", "findings": findings, "major": major}
+    return {"ran": True, "trigger": "tier", "reviewer": "s-review", "findings": findings, "major": major}
 
 
 def row(tid="t1", **kw):
@@ -73,7 +73,7 @@ class RecordCase(unittest.TestCase):
         os.makedirs(d, exist_ok=True)
         p = os.path.join(d, tid + ".json")
         with open(p, "w", encoding="utf-8") as fh:
-            json.dump({"independent": True, "trigger": "tier",
+            json.dump({"independent": True, "trigger": "tier", "reviewer": "s-review",
                        "rounds": [{"findings": [{"severity": s} for s in r]} for r in rounds]}, fh)
         return p
 

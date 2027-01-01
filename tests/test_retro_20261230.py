@@ -117,7 +117,7 @@ class RecordCase(unittest.TestCase):
         p = os.path.join(self.tmp, ".hq", "reviews", tid + ".json")
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "w", encoding="utf-8") as fh:
-            json.dump({"independent": True, "trigger": "high", "rounds": [{"findings": [{"severity": s} for s in r]} for r in rounds]}, fh)
+            json.dump({"independent": True, "trigger": "high", "reviewer": "s-review", "rounds": [{"findings": [{"severity": s} for s in r]} for r in rounds]}, fh)
 
     def reg_task(self, tid):
         with open(os.path.join(self.runs, RID + ".tasks.json"), encoding="utf-8") as fh:
@@ -187,7 +187,7 @@ class ReviewTasksKeepTheirOwnFacts(RecordCase):
 
 
 class RoundsAndClose(RecordCase):
-    IR = {"ran": True, "trigger": "high", "findings": 2, "major": 0}
+    IR = {"ran": True, "trigger": "high", "reviewer": "s-review", "findings": 2, "major": 0}
     RUN = {"goal": "g", "integration_pass": True, "capability_gaps": []}
 
     def test_rounds_come_from_the_record_of_the_base_task(self):

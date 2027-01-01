@@ -18,7 +18,7 @@ import metrics  # noqa: E402
 
 NEXT = "20261231-1000-next"
 RUN = {"goal": "g", "integration_pass": True, "capability_gaps": []}
-IR = {"ran": True, "trigger": "high", "findings": 1, "major": 1}
+IR = {"ran": True, "trigger": "high", "reviewer": "s-review", "findings": 1, "major": 1}
 
 
 class Case(RecordCase):

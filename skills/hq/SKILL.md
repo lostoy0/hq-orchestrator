@@ -141,12 +141,12 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 - **派 worktree 任务前**：确认宿主的 worktree 目录（见宿主文档；W 见 `cli-worker.sh`）已被 git 忽略（`git check-ignore -q <目录>/x`），没有就写进 `.git/info/exclude`。否则临时目录会显示成未跟踪文件，可能触发 hook 或被误提交。合并后用 `git worktree remove` 清理并删掉临时分支（W 用 `cli-worker.sh clean --id <id>`，状态和日志保留，同一任务号之后可以重新 start）。W 任务 `start` 时用 `--owns` 逐项传归属文件，代提交只提交归属内的改动（不传就全部提交）。
 - 降级模式不派发：主会话按同一份说明亲自做，同样遵守归属文件和验证级别。
 - create_session 一类调用返回超时或无结果时，先列出子会话确认是否已创建，再决定是否重派，避免同一任务被派两次（两个会话写同一分支）。
-- **整批登记一次**：派发时运行 `python3 <scripts>/record.py register --run <run_id> --file <批次.json> --repo .`，批次顶层必写 `project`、`host`，一次登记这批全部任务（含主会话自己做的 `channel: main`、派生的审核、之后才派的后继）：任务号、标题、kind、risk、档位、第 3 步的 5 维打分（`score`：`{scope,ambiguity,context,risk,verify}` 各 0–2，缺了会告警）、实际用的模型和深度（不写 `inherit`）、通道、验证级别、预计时长、归属（`owns`）、授权（`auth`）、基线（`base`）、验收引用（`acceptance`）、依赖（`deps`）、worker id、分支、W 的 `worker_dir`；F 会话或打包任务写 `items`（逐项交付的子项编号）。派发时间由脚本打；有依赖的任务真正派出时 `record.py mark --task <id> --dispatched`，重试用 `register --retry <id> [--tier … --model … --reason …]`。中断或压缩后用 `record.py show [--task <id>]` 读回。台账任务表用 `record.py ledger --run <run_id> --write .hq/LEDGER.md` 渲染。
+- **整批登记一次**：派发时运行 `python3 <scripts>/record.py register --run <run_id> --file <批次.json> --repo .`，批次顶层必写 `project`、`host`，一次登记这批全部任务（含主会话自己做的 `channel: main`、派生的审核、之后才派的后继）：任务号、标题、kind、risk、档位、第 3 步的 5 维打分（`score`：`{scope,ambiguity,context,risk,verify}` 各 0–2，缺了会告警）、实际用的模型和深度（不写 `inherit`）、通道、验证级别、预计时长、归属（`owns`）、授权（`auth`）、基线（`base`）、验收引用（`acceptance`）、依赖（`deps`）、worker id、分支、W 的 `worker_dir`；F 会话或打包任务写 `items`（逐项交付的子项编号）。派发时间由脚本打（第 7 步），重试用 `register --retry <id> [--tier … --model … --reason …]`。中断或压缩后用 `record.py show [--task <id>]` 读回。台账任务表用 `record.py ledger --run <run_id> --write .hq/LEDGER.md` 渲染。
 
 ## 第 7 步：监控与动态调档
 
 **监控**
-- **子会话一回报就停表**（不分通道，含审核任务）：先 `record.py mark --run <run_id> --task <id> --claimed DONE|PARTIAL`，否则等待也算进用时；再进入审核，取消未触发的巡检。
+- **开工才开表，一回报就停表**（不分通道，含 `main` 和审核任务）：`dispatched_at` 记实际开工时间，有依赖或排队的（登记写 `queued: true`）真正开工时 `record.py mark --run <run_id> --task <id> --dispatched`；回报后先 `mark --claimed DONE|PARTIAL`，再进入审核，取消未触发的巡检。
 - 用 monitor 看状态。宿主会在 worker 完成时自动通知的（如 A），不要轮询。
 - 不保证完成通知的（如 B、D、W）：说明里要求 worker 按 message_worker 回报（W 没有回报通道，结果写在交付格式里），主会话用 schedule_checkin 设兜底巡检，巡检时用 monitor 看全局和单个任务状态。没有 schedule_checkin 时，在主会话每个回合检查一次。W 用 `cli-worker.sh wait --timeout <巡检间隔分钟>` 等任一结束（宿主能把命令放后台并在结束时提醒的，放后台当完成通知用）；超时就核对 `idle_sec` 和资源后照常巡检，不因此取消巡检。
   - **巡检间隔按预计时长定**：约为预计时长的 1 到 1.5 倍，最短 3 分钟，最长 30 分钟。还在正常运行时，下次间隔取剩余预计时长。
