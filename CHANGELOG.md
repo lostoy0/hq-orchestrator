@@ -25,6 +25,21 @@
 
 ---
 
+## 未发布
+
+### Antigravity 云端短切片轮询收紧至 8 分钟并补齐外部强杀兜底
+- **改动**（`skills/hq/references/dispatch.md`、`skills/hq/references/hosts/antigravity.md`、`skills/hq/references/modes/federated.md`、`skills/hq/references/handoff-template.md`、`README.md`、`README.zh-CN.md`）：
+  - 将主动轮询推荐短切片由 `--timeout 15` 收紧至 `--timeout 8`（空转停止护栏由连续 4 片调整为连续 8 片约 64 分钟），规避 Antigravity 云端单次非 daemon 后台命令约 10 分钟硬上限，确保正常返回退出码 `124` 与完整状态 JSON。
+  - 补充主会话侧对退出码 `-1` / 空输出的兜底规约（识别为宿主外部终止切片、补查状态后按护栏续挂），并回写 2027-01-01 Antigravity 云端（形态 A）探针实测数据。
+- **原因/假设**：2027-01-01 在 Antigravity 云端（形态 A）实测确认后台命令结束可可靠自动唤醒会话，但 `--timeout 15` 在约 9m54s 被外部强杀返回 `-1` 且丢失收尾 JSON（`--timeout 2` 在 2m05s 正常返回 `124` 与完整 JSON）。收紧到 `8` 分钟后既保住自动唤醒又留足 fetch 与吐出 JSON 的余量。
+- **验收指标**：Antigravity 云端形态 A 挂 `--timeout 8` 切片时，正常超时退出码 `124` 且 JSON 完整率 100%，不因 10 分钟硬上限出现空输出中断（人工核对）。
+- **验收判定**：不适用：云端宿主切片退出码与 JSON 完整性不在运行记录 JSONL 字段内。
+- **验证方式**：观察，到期 2027-04-01（2027-01-01 已在 Antigravity 云端形态 A 实测 `--timeout 2` 自动唤醒返回 `124` 与完整 JSON、`--timeout 15` 触及 9m54s 硬上限；真实任务 `started`/`delivered` 跨切片闭环待观测）
+- **状态**：待验证
+- **复盘报告**：无（人工改动）
+
+---
+
 ## v0.37.0（2027-01-01）
 
 ### 常驻连续推进一等模式（批间自动规划与接力）
@@ -50,6 +65,7 @@
 - **验证方式**：观察，到期 2027-04-01（脚本行为由 `tests/test_automation_enhancements.py` 覆盖并实跑通过；Antigravity 云端多切片闭环未实机运行）
 - **状态**：待验证
 - **复盘报告**：无（人工改动）
+- **复盘记录**：2027-01-01 探针实测（Antigravity 云端形态 A）：`--timeout 2` 在 2m05s 正常退出 `124` 并自动唤醒、输出完整 JSON；`--timeout 15` 在 9m54s 被外部强杀（退出码 `-1`、空输出），证实非 daemon 后台命令可自动唤醒但存在约 10 分钟硬上限；已在未发布改动中将短切片默认值收紧至 `--timeout 8` 并补齐退出码 `-1` 兜底，真实任务 `started`/`delivered` 闭环待观测。
 
 ### 常规战术决策自主化与结构化决策日志
 - **改动**（`skills/hq/SKILL.md`、`skills/hq/references/modes/standing.md`、`skills/hq/references/review-protocol.md`、`skills/hq/references/playbook-template.md`、`skills/hq/scripts/record.py`、`skills/hq/scripts/runs-persist.sh`）：
@@ -70,9 +86,10 @@
 - **原因/假设**：新项目首次启用派发器需要分开跑 `--authorize`、`--authorize --allow-local`、事后踩到 `untrusted_dir` 再手工处理信任最后再启动 `--watch`，链路过碎；且旧 `trusted()` 误判父目录继承。
 - **验收指标**：新项目启用派发器只需运行 `--setup --watch` 一条命令即可完成授权、信任引导并进入常驻派发，且脚本从不修改第三方 CLI 的信任配置文件。
 - **验收判定**：不适用：初始化交互链路与真实 CLI 信任确认不在运行记录 JSONL 字段内。
-- **验证方式**：观察，到期 2027-04-01（`--preflight`、`--setup` 非 TTY 拒绝/PTY 交互及不改 `settings.json` 断言由 `tests/test_automation_enhancements.py` 覆盖并实跑通过；真实 `agy`/`claude` 交互式 `--setup` 待新仓库实机跑一次）
-- **状态**：待验证
+- **验证方式**：观察，到期 2027-04-01（`--preflight`、`--setup` 非 TTY 拒绝/PTY 交互及不改 `settings.json` 断言由 `tests/test_automation_enhancements.py` 覆盖并实跑通过；2027-01-01 已在 macOS 未信任新仓库实机跑通 `agy 1.6.7` + `claude 2.1.355` 的 `--setup --watch` 交互全流程）
+- **状态**：已验证
 - **复盘报告**：无（人工改动）
+- **复盘记录**：2027-01-01 已验证：macOS 真实终端对未授权、未信任新仓库运行 `dispatch.py --setup --watch --only antigravity,claude`，`agy 1.6.7` 与 `claude 2.1.355` 均前台完成目录信任并复检通过，原地进入 `--watch` 并正常退出。
 
 ---
 
