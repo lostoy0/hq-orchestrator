@@ -165,7 +165,8 @@ class Flow(DispatchBase):
         self.execute("p1-s1", "src/m1/c.py", attempt=2, start=cand, status=done + ("7",))
         self.coord("sync")
         record("finish", "--file", "-", "--repo", self.hq, doc=[{"task_id": "p1-s1", "review_outcome": "rework", "verify_pass": True, "verify_evidence": "ok",
-                                                                   "issues": {"review": 1, "integration": 0, "user": 0, "severity_max": "minor"}}])
+                                                                   "issues": {"review": 1, "integration": 0, "user": 0, "severity_max": "minor"},
+                                                               "drift": False, "user_corrections": 0}])
         with open(os.path.join(self.hq, ".hq", "runs", "20261229-0100-x.jsonl"), encoding="utf-8") as fh:
             row = [json.loads(x) for x in fh if '"task_id"' in x][-1]
         self.assertEqual((row["actual_min"], row["attempts"], row["model"]), (32, 2, "antigravity:gemini-helium"))

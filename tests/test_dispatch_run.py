@@ -1,4 +1,5 @@
 """派发器：认领、启动、确认开工、并发上限、失败分类、恢复、停止、授权、本机通道。平台 CLI 是假的。"""
+import ast
 import json
 import os
 import pty
@@ -380,6 +381,87 @@ class Lifecycle(RunBase):
         self.assertEqual(self.states(), {"p1-s1": ("delivered", "")})
         r = self.coord("sync")["review"][0]
         self.assertEqual((r["gate"]["ok"], r["gate"]["files"]), (True, ["src/m1/local.py"]))
+
+
+class WorkerCommitsItself(RunBase):
+    """本机 CLI 自己 git commit 后，cli-worker 的代提交报 no_changes：核对写界后照常交付，不再误记 aborted。"""
+
+    def run_codex(self, script, rc=0, **env):
+        self.publish(self.batch(1, model="gpt-5.5", effort="medium", must_local="只有这台电脑能跑"), pack="p1")
+        self.write(self.tmp, "bin/codex", "#!/bin/sh\ncat >/dev/null\n%s\necho '{}'\n" % script)
+        os.chmod(os.path.join(self.tmp, "bin", "codex"), 0o755)
+        out = self.run_d("--once", "--allow-local", rc=rc, env=dict(
+            {"PATH": os.path.join(self.tmp, "bin") + os.pathsep + os.environ["PATH"], "HQ_FAKE_MEM_AVAIL_MB": "12000", "HQ_FAKE_MEM_TOTAL_MB": "16000",
+             "HQ_FAKE_LOAD1": "0", "HQ_FAKE_MEM_PRESSURE": "1", "HQ_FAKE_DISK_FREE_MB": "90000"}, **env))
+        return json.loads(self.show("packs/p1/p1-s1/a1/result.json")), out
+
+    def pushed(self):
+        return self.git("rev-parse", "--verify", "--quiet", "refs/heads/hq/p1-s1", cwd=self.origin, ok=False)
+
+    def refused(self, script, *words, **env):
+        rec, _ = self.run_codex(script, rc=1, **env)
+        self.assertEqual((rec["status"], rec["reason"]), ("FAILED", "blocked"), rec)
+        for w in words:
+            self.assertIn(w, rec["note"])
+        self.assertNotIn(self.git("log", "-1", "--format=%s", "hq/p1-s1"), ("", "base"))      # 提交还留在本机分支
+        head = self.pushed()
+        self.assertTrue(not head or self.git("diff", "--name-only", self.base, head, cwd=self.origin) == "", "越界的内容不该推上去")
+
+    def test_checked_self_commits_are_delivered(self):
+        rec, _ = self.run_codex("for i in 1 2; do echo n=$i > src/m1/new.py; git add -A; git commit -qm c$i; done")
+        self.assertEqual(rec["status"], "DONE", rec)
+        self.assertIn("worker 自提交 2 个提交，已核验写界", rec["risks"])
+        self.assertEqual(self.states(), {"p1-s1": ("delivered", "")})
+        self.assertEqual(self.pushed(), rec["candidate"])
+        r = self.coord("sync")["review"][0]
+        self.assertEqual((r["gate"]["ok"], r["gate"]["files"]), (True, ["src/m1/new.py"]))
+
+    def test_leftovers_outside_the_scope_are_still_named(self):
+        rec, _ = self.run_codex("echo n=1 > src/m1/new.py; git add -A; git commit -qm c; echo t > stray.txt")
+        self.assertEqual(rec["status"], "DONE", rec)
+        self.assertIn("已核验写界", rec["risks"])
+        self.assertIn("stray.txt", rec["risks"])
+
+    def test_out_of_scope_commit_is_blocked(self):
+        self.refused("echo n=1 > src/m1/new.py; echo z > src/m2/a.py; git add -A; git commit -qm c", "src/m2/a.py", "写界")
+
+    def test_out_of_scope_change_undone_by_a_later_commit_is_blocked(self):
+        self.refused("echo z > extra.txt; git add -A; git commit -qm c1; git rm -q extra.txt; echo n=1 > src/m1/new.py; git add -A; git commit -qm c2",
+                     "extra.txt")
+
+    def test_secret_deleted_by_a_later_commit_is_blocked(self):
+        self.refused("echo k > src/m1/.env; git add -fA; git commit -qm c1; git rm -q src/m1/.env; echo n=1 > src/m1/new.py; git add -A; git commit -qm c2",
+                     "src/m1/.env", "密钥")
+
+    def test_oversized_file_is_blocked(self):
+        self.refused("head -c 300000 /dev/zero > src/m1/big.bin; git add -A; git commit -qm c", "src/m1/big.bin", "大小", HQ_COMMIT_MAX_MB="0.2")
+
+    def test_moving_a_file_out_of_the_scope_is_blocked(self):
+        self.refused("git mv src/m1/a.py moved.py; git commit -qm c", "moved.py")
+
+    def test_nothing_done_is_still_aborted(self):
+        rec, _ = self.run_codex(":", rc=1)
+        self.assertEqual((rec["status"], rec["reason"]), ("FAILED", "aborted"))
+
+    def test_rules_are_the_ones_of_cli_worker(self):
+        """两份规则必须同口径：同一批路径，两边的判断逐个相同。"""
+        with open(os.path.join(SCRIPTS, "cli-worker.sh"), encoding="utf-8") as fh:
+            body = [x for x in fh.read().split("<<'PY'\n") if "\ndef secret_name(" in x][0].split("\nPY\n")[0]
+        want = {"SECRET_EXACT", "SECRET_GLOB", "SECRET_OK", "SECRET_DIRS", "_SEG", "seg_ok", "pat_match", "pat_under", "owned", "secret_name"}
+        tree = ast.parse(body)
+        tree.body = [n for n in tree.body if getattr(n, "name", None) in want or isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) in want]
+        cw = {}
+        exec("import fnmatch, re", cw)
+        exec(compile(tree, "cli-worker.sh", "exec"), cw)
+        for k in ("SECRET_EXACT", "SECRET_GLOB", "SECRET_OK", "SECRET_DIRS"):
+            self.assertEqual(getattr(dispatch, k), cw[k], k)
+        paths = ["a", "a/b", "a/b/c.py", "src/[id]/x.ts", "src/i/x.ts", "ab/c", ".env", "x/.env.local", "x/.env.example", ".ssh/known", "k.PEM", "k.pub",
+                 "id_rsa", "docs/a b.md", "中文/文件.md"]
+        pats = ["a", "a/*", "a/**", "**/c.py", "src/[id]/**", "*.md", "**/*.md", "a?/c", "中文", "**"]
+        for p in paths:
+            self.assertEqual(dispatch.secret_name(p), cw["secret_name"](p), p)
+            for o in pats:
+                self.assertEqual(dispatch.owned([o], p), cw["owned"]([o], p, False), (o, p))
 
 
 if __name__ == "__main__":

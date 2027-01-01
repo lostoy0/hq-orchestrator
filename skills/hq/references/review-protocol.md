@@ -25,7 +25,10 @@
 
 - 次轮只看上轮采纳的意见是否改好、驳回理由是否成立、修复的改动本身，以及受这次修复影响的回归；不重新全量审。
 - **派第 2 轮及以后的修复之前**（即第 2 轮起，审完仍有要修的），先写 `.hq/reviews/<id>.json`（含本轮意见，格式见第 9 节）并 `record.py finish` 这个任务（`review` 传该文件，`review_outcome` 记 `rework`），按返回的 `alerts` 决定：有 `review_rounds`（到上限）就按下面“到上限”一条停下，不派修复；没有才 `register --retry` 后派。用户批准超过上限继续的，写进台账“决策”区和任务的 `notes`。修完再审后，对同一任务再 `finish` 一次写完整修订。
-- **连续 2 轮都有 Medium 及以上**（`alerts` 出现 `review_divergence_early`）：派下一轮修复前，主会话先核查这两轮是不是在同一文件、同一机制上逐条加黑名单式补丁。是，就不在原会话续修，按 `calibration.md` 规则 5“发散型返工”换新会话做根因重构；不是，就在 R2、R3 的续修说明里用一句话写明“为何非补丁式修复”。
+- **连续 2 轮都有 Medium 及以上**（`alerts` 出现 `review_divergence_early`）：这是预警，不是硬停。派下一轮修复前（R2→R3 分诊），主会话先分清是哪一种：
+  - **同类或边界发散**（新问题和上一轮同类、落在上一轮新增规则的边界上，或在同一文件、同一机制上逐条加黑名单式补丁）：停补丁改架构，不在原会话续修，按 `calibration.md` 规则 5“发散型返工”换新会话做根因重构。
+  - **新单点回归**（R1 的问题已闭合，这轮是修复引入的或别处新发现的单点问题）：可以在原会话定点收口。
+  - 不论哪一种，都在续修说明和任务的 `notes` 里用一句话写明依据（定点收口的写“为何非补丁式修复”）。
 - 轮数上限：**默认 2 轮，高风险 3 轮**（high 级、或数据、安全、资金、迁移类任务）。阶段技能的 `--rounds` 在这个范围内取值。
 - **硬边界**：触及轮数上限，或 `alerts` 出现 `review_divergence`（连续 3 轮有 Medium 及以上）时，禁止单点续修（针对意见逐条打补丁再审）。即使 PLAYBOOK 授权自主加轮，加的轮也只能用于根因重构加增量复审：换新会话先定根因再改；复审只看重构的部分和受影响的回归，没改动的测试套件沿用已有结果，不重跑。
 - 到上限仍有未决的阻断（blocker、Critical、High，或下面第 5 条照拦的问题）：**停下**，按 `calibration.md` 规则 5 走根因复核，或攒进“待问用户”问用户；**不自动通过**，也不再开新一轮碰运气。升高思考深度（规则 5 的 `escalation:high`）不重置轮数，到上限后同样要用户批准才能继续修。
@@ -75,5 +78,5 @@
 - `severity` 取 `Critical`/`High`/`Medium`/`Low`（阶段评审的 `blocker`/`major`/`minor` 分别按 Critical、High、Low 计；也接受单字母 `C`/`H`/`M`/`L`，大小写均可）。映射到 `metrics-schema.md` 的二级严重度（`found_issues[].severity`、`issues.severity_max`、`independent_review.major`）时统一为：`Critical`/`High` → `major`，`Medium`/`Low` → `minor`（与 `record.py review_facts()` 一致；阻断级 `Medium` 退修通过 `review_outcome: "rework"` 与 `severity_by_round` 的 `M` 体现，不新增 `medium` 枚举）。
 - `independent`：是否做了独立审核（`context: "same"` 的同上下文复核写 `false`）；`trigger` 取 `high`/`tier`/`lines`/`assist_lines`/`other`。
 - `triage` 取 `accept`/`reject`/`defer`；`reject` 带 `reason`，`defer` 带 `to`（待办去处）。迟到发现加 `"late": true`。
-- `finish` 没传 `review` 时，`.hq/reviews/<任务号>.json` 存在就直接读它；手填的轮数或问题数比它少就拒绝写入；手填了 `independent_review` 却没写轮数的，轮数从它补（按轮拆出的 `B-1-R2fix` 用基础任务 `B-1` 的文件）。文件按**被审任务**命名，审核任务自己不读、也不写累计轮数和 `rework`。文件不是这个任务的（任务号重名），先移走。
+- `finish` 没传 `review` 时，`.hq/reviews/<任务号>.json` 存在就直接读它；手填的轮数或问题数比它少就拒绝写入；手填了 `independent_review` 却没写轮数的，轮数从它补（按轮拆出的 `B-1-R2fix` 用基础任务 `B-1` 的文件）。文件按**被审任务**命名，审核任务自己不读，也不写累计轮数、`rework`、`independent_review` 和 `severity_max: "major"`。文件不是这个任务的（任务号重名），先移走。
 - 每轮一项，没有问题的轮写空数组。不论审核事实来自这个文件还是手填，轮数 `≥ 2` 或检出 `Critical`/`High`（`major`），`record.py finish` 都拒绝写入 `review_outcome: "pass"` 或 `"pass_with_fixes"`（须记 `"rework"` 或 `"failed"`，退修重交付须用 `register --retry` 使 `attempts ≥ 2`）。

@@ -37,6 +37,7 @@
 import argparse
 import errno
 import fcntl
+import fnmatch
 import hashlib
 import importlib.util
 import json
@@ -101,6 +102,81 @@ def outer_env():
     if "CLAUDECODE" in env:
         env = {k: v for k, v in env.items() if not k.startswith("CLAUDE") or k == "CLAUDE_CONFIG_DIR"}
     return env
+
+
+# ---------- commits a local worker made by itself ----------
+# 和 cli-worker.sh 代提交同一套规则（归属匹配、密钥文件名、单文件大小），改一处同时改另一处；tests/test_dispatch_run.py 核对两份一致
+SECRET_EXACT = {".env", ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".htpasswd", ".dockercfg",
+                "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials.json",
+                "secrets.json", "secrets.yaml", "secrets.yml"}
+SECRET_GLOB = [".env.*", "*.env", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.ppk",
+               "*_rsa", "*_dsa", "*_ecdsa", "*_ed25519"]
+SECRET_OK = ["*.pub", "*.example", "*.sample", "*.template", "*.dist", "*.defaults"]
+SECRET_DIRS = {".ssh", ".aws", ".gnupg"}
+
+
+def secret_name(path):
+    parts = path.lower().split("/")
+    if any(fnmatch.fnmatchcase(parts[-1], g) for g in SECRET_OK):
+        return False
+    return any(x in SECRET_DIRS for x in parts[:-1]) or parts[-1] in SECRET_EXACT or \
+        any(fnmatch.fnmatchcase(parts[-1], g) for g in SECRET_GLOB)
+
+
+def _pat_match(ps, xs):
+    """`*` and `?` stay within one path segment, `**` takes any number of them, [ ] are literal; a pattern also covers
+    everything below what it matches."""
+    if not ps:
+        return True
+    if ps[0] == "**":
+        return any(_pat_match(ps[1:], xs[k:]) for k in range(len(xs) + 1))
+    rx = "".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in ps[0])
+    return bool(xs) and re.fullmatch(rx, xs[0], re.S) is not None and _pat_match(ps[1:], xs[1:])
+
+
+def owned(pats, path):
+    return any(path == p or path.startswith(p + "/") or _pat_match(p.split("/"), path.split("/")) for p in pats)
+
+
+def self_commit_problems(co, base, head, owns):
+    """Why the commits base..head must not be pushed; [] when every one of them stays in scope. Each commit is looked at,
+    not just the end result: pushing publishes the whole history, including what a later commit removed again."""
+    pats = [re.sub(r"^(\./)+", "", x.strip()).rstrip("/") for x in owns or []]
+    pats = [x for x in pats if x]
+    if not pats:
+        return ["没有写界清单，核对不了"]
+    try:
+        max_mb = float(os.environ.get("HQ_COMMIT_MAX_MB", "") or 10)
+    except ValueError:
+        max_mb = 10.0
+    out, blobs = {}, {}
+    try:
+        for sha in co.out("rev-list", "%s..%s" % (base, head)).split():
+            rc, raw, err = co.git("diff-tree", "-r", "-m", "--root", "--no-commit-id", "--no-renames", "--no-abbrev", "--raw", "-z", sha)
+            if rc != 0:
+                raise CoordError("git_failed", err, 3)
+            recs = raw.split(b"\0")
+            for meta, pb in zip(recs[0::2], recs[1::2]):
+                _old, mode, _a, blob, status = meta.decode("ascii").lstrip(":").split()
+                path = os.fsdecode(pb)
+                if not owned(pats, path):
+                    out.setdefault(path, "写界外")
+                elif status == "D":
+                    continue
+                elif mode == "160000":
+                    out.setdefault(path, "嵌套仓库或子模块指针")
+                elif status == "A" and secret_name(path):
+                    out.setdefault(path, "密钥类文件名")
+                elif mode.startswith("100"):
+                    blobs[blob] = path
+        if blobs and max_mb > 0:
+            for line in co.out("cat-file", "--batch-check=%(objectname) %(objectsize)", input="\n".join(blobs).encode("ascii")).splitlines():
+                blob, size = line.split()
+                if int(size) > max_mb * 1048576:
+                    out.setdefault(blobs[blob], "%.1f MB，超过大小阈值 %g MB" % (int(size) / 1048576.0, max_mb))
+    except (CoordError, ValueError) as e:
+        return ["提交区间核对不了：%s" % e]
+    return ["%s（%s）" % x for x in sorted(out.items())]
 
 
 class Terminal:
@@ -1076,7 +1152,12 @@ class Dispatcher:
         head = co.rev("refs/heads/hq/" + wid)
         rec = {"schema": cx.SCHEMA, "id": job["id"], "attempt": job["attempt"], "claim": job["claim"], "kind": "result", "code_branch": br,
                "executor": ns.executor, "model": job["model"], "effort": job["effort"], "finished_at": now_utc()}
-        done = st.get("state") == "done" and commit.get("result") == "committed" and bool(head)
+        finished = st.get("state") == "done" and bool(head)
+        done = finished and commit.get("result") == "committed"
+        own = int(commit.get("ahead") or 0)                  # worker 自己提交过，代提交就没有东西可提交：核对过再算交付
+        own = own if finished and commit.get("result") == "no_changes" and own > 0 and head != job["base"] else 0
+        bad = self_commit_problems(co, job["base"], head, job.get("owns")) if own else []
+        done = done or own > 0 and not bad
         pushed = done and self.push_work(job, head, br)
         if pushed is None:
             return
@@ -1084,10 +1165,15 @@ class Dispatcher:
             rec.update(status="FAILED", reason="blocked", note="做完了，但推不上 %s（原因在派发那台机器的终端输出里）；提交 %s 留在那台电脑的分支 hq/%s" % (br, head, wid))
         elif done:
             extra = commit.get("unowned") or []
+            risks = ["worker 自提交 %d 个提交，已核验写界" % own] if own else []
+            risks += ["归属外的改动没有提交：%s" % ", ".join(map(str, extra))[:500]] if extra else []
             rec.update(status="DONE", done=job["tasks"], remaining="none", target="", base=job["base"], candidate=head,
                        diff_stat=co.out("diff", "--no-renames", "--shortstat", job["base"], head) or "0 files changed", review="未独立审查",
                        ci=cx.NOT_PROVIDED, cleanup="worktree 保留在本机 .hq/worktrees/%s" % wid,
-                       risks="归属外的改动没有提交：%s" % ", ".join(map(str, extra))[:500] if extra else "none", minutes=st.get("minutes"))
+                       risks="；".join(risks) or "none", minutes=st.get("minutes"))
+        elif bad:
+            rec.update(status="FAILED", reason="blocked", note="worker 自提交 %d 个提交，没有推送：%d 处越过写界或含禁提交项：%s；提交 %s 留在那台电脑的分支 hq/%s" % (
+                own, len(bad), "、".join(bad)[:500], head, wid))
         else:
             rec.update(status="FAILED", reason="aborted", note="本机执行没有交付（%s，%s）：看 cli-worker.sh status --id %s" % (
                 st.get("state"), commit.get("result") or "没有提交", wid))

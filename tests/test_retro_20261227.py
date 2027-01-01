@@ -124,7 +124,7 @@ class HandFilledReviewIsHeldToTheSameRule(RecordCase):
     def test_review_file_left_out_is_pointed_at(self):
         self.register("t1", "t2")
         p = self.review_file("t1", ["Low"])
-        d = self.finish(judgement("t1"), judgement("t2"))
+        d = self.finish(judgement("t1", issues=issues("minor")), judgement("t2"))
         hits = [w for w in d["warnings"] if ".hq/reviews/" in w]
         self.assertEqual(len(hits), 1, d["warnings"])
         self.assertIn("t1", hits[0])

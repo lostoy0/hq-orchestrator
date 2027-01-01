@@ -5,7 +5,7 @@
   record.py register --run <run_id> --retry <任务号> [--tier T3 --model … --effort … --reason …]
   record.py mark     --run <run_id> --task <任务号,…> [--dispatched] [--exited] [--claimed DONE|PARTIAL]
                      [--items a,b] [--remaining c] [--accepted | --rejected] [--commit <sha> | --no-changes]
-                     [--blocked <原因>] [--minutes <分钟>] [--review-start]
+                     [--blocked <原因>] [--minutes <分钟>] [--review-start] | --cancelled | --handed-off
   record.py ready    --run <run_id> [--repo .] [--integration hq/integration]
   record.py status   --run <run_id> [--repo .] [--integration hq/integration]
   record.py finish   --run <run_id> --file <判断.json|-> [--repo .] [--integration hq/integration]
@@ -24,22 +24,25 @@
 交付状态（S2）：进程退出（exited）、已提交（committed）、声明交付（claimed: DONE/PARTIAL）、已验收（accepted）、
 提交已集成（integrated）分开记。只有自身验收通过、且验收的那个提交已是集成分支的祖先（没有改动的任务验收通过即可）
 才算完成、才解锁后继；部分交付逐项算（items），没做完的（remaining）回流。ready 列出可以派发的后继和要回流的项。
+没开工就取消的记 --cancelled，还在做、交给下一批的记 --handed-off：这两种不用 finish，close 也不算进应结案数；
+已经开工又中止的照常 finish（review_outcome=failed）。重新开工用 mark --dispatched 或 register --retry。
 
 收尾（finish）：每个任务合入或放弃的同一回合就收尾它（也接受一次传多个）。主会话只填判断类字段（见 JUDGEMENT）；事实字段（档位、通道、用时、尝试次数、
 越界、审核轮数、交付状态、时间戳……）由脚本从登记表、worker 目录、门禁输出（gate：merge-gate.py check 的 JSON）、
 审核记录（review，格式见 references/review-protocol.md；没传而 .hq/reviews/<任务号>.json 存在就直接读，手填的比它少就拒绝）
-补，主会话传了就拒绝。审核任务只写自己这一轮；found_issues 的来源任务必须是本 run 登记过的非审核任务。写入前用 metrics.py 的同一套规则校验，
+补，主会话传了就拒绝。issues、drift、user_corrections 必须写全。审核任务只写自己这一轮；found_issues 的来源任务必须是本 run
+登记过的非审核任务，在别的 run 时写 <run_id>/<task_id>。写入前用 metrics.py 的同一套规则校验，
 有问题整批不写。同一任务再收尾时写一条带全部字段的完整修订。顺带返回运行中告警（alerts）。
 
 事后（late）：收尾之后（包括以前的 run）才发现的问题记到引入它的任务头上，用户事后的纠正同样；追加完整修订，不改旧行。
 
 收口（close）：主会话只填 run 的判断类字段；run_id、project、host、起止时间、wall_min、tasks、起始版本由脚本填，
-写完按登记表里的任务号跑 metrics.py --check-run，并核对已合入的任务记了 integrated=true、独立审核都有轮数。
-capability_gaps 必须写（没有缺口写 []）。有问题退出码 1；执行 /hq --handoff 前也要先通过这一步。
+先按登记表里的任务号跑 metrics.py --check-run 的同一套检查，并核对已合入的任务记了 integrated=true、独立审核都有轮数、
+判断类字段没漏，全部通过才写入。capability_gaps 必须写（没有缺口写 []）。有问题退出码 1；执行 /hq --handoff 前也要先通过这一步。
 
 台账（ledger）：任务表由登记表和记录渲染，写在台账的 <!-- hq:tasks --> 与 <!-- /hq:tasks --> 之间，其余手写区不动。
 
-只用标准库。退出码：0 成功；1 校验没通过（finish 什么都没写；close 已写入但 --check-run 有问题或缺 capability_gaps）；2 输入错误。
+只用标准库。退出码：0 成功；1 校验没通过（finish、close 都什么都没写）；2 输入错误。
 """
 import argparse
 import importlib.util
@@ -69,7 +72,8 @@ metrics = _load("hq_metrics", "metrics.py")
 # fields a task is registered with (派发时已定)
 REG_FIELDS = {"task_id", "title", "kind", "risk", "tier", "plan_tier", "model", "effort", "channel", "verify_level",
               "est_min", "owns", "auth", "base", "acceptance", "deps", "worker_id", "worker_dir", "branch", "assist",
-              "score", "tier_score", "flags", "parent", "items", "queued", "shard_group", "task_type", "units_planned"}
+              "score", "tier_score", "flags", "parent", "items", "queued", "shard_group", "task_type", "units_planned",
+              "host_model"}
 REG_REQUIRED = ("task_id", "title", "kind", "risk", "tier", "channel", "verify_level", "acceptance")
 # fields only the main session can judge
 JUDGEMENT = {"task_id", "verify_pass", "verify_evidence", "issues", "review_outcome", "user_corrections",
@@ -83,7 +87,9 @@ RUN_JUDGEMENT = {"goal", "integration_pass", "decisions", "autonomy_stops", "thr
                  "assist_disabled", "notes", "stage", "stage_mode", "stages_run", "open_assumptions"}
 SEV_LETTER = {"critical": "C", "blocker": "C", "high": "H", "major": "H", "medium": "M", "low": "L", "minor": "L",
               "c": "C", "h": "H", "m": "M", "l": "L"}
-STATES = ("PLANNED", "READY", "RUNNING", "REVIEW", "PARTIAL", "DONE", "FAILED", "BLOCKED")
+STATES = ("PLANNED", "READY", "RUNNING", "REVIEW", "PARTIAL", "DONE", "FAILED", "BLOCKED", "CANCELLED",
+          "HANDED_OFF")
+CLOSED = {"cancelled": "CANCELLED", "handed_off": "HANDED_OFF"}   # 登记表 closed_as → 状态：不在本 run 收尾
 
 
 def die(msg, code=2):
@@ -264,6 +270,22 @@ def take_effort(t):
         t.get("task_id", "?"), m, model, effort), None
 
 
+def real_model(t, default):
+    """Replace model=inherit by the model of the main session, in place ("inherit" says which rule picked the model, not
+    which one ran). Returns a problem when that is not known."""
+    own = t.pop("host_model", None)
+    if not isinstance(t.get("model"), str) or t["model"].strip().lower() != "inherit":
+        return None
+    m = own or default
+    if not isinstance(m, str) or m.strip().lower() in ("", "inherit", "unknown"):
+        return "%s 的 model=inherit 看不出实际模型：在批次顶层或这个任务上写 host_model（主会话自己的模型，可写成 <模型>/<深度>）" % t.get("task_id", "?")
+    t["model"] = m.strip()
+    if not metrics.VALID["effort"](t) or t["effort"].strip().lower() == "inherit":
+        t["model"], t["effort"] = metrics.split_effort(t["model"], None)
+    t["flags"] = sorted(set(t.get("flags") or []) | {"model:inherit"})
+    return None
+
+
 def cmd_register(a):
     reg = load_reg(a, must=False)
     if a.retry:
@@ -271,6 +293,10 @@ def cmd_register(a):
             die("%s 还没有登记，不能重试" % a.retry)
         t = reg["tasks"][a.retry]
         new = {"task_id": a.retry, "model": a.model, "effort": a.effort}
+        prob = real_model(new, reg.get("host_model"))
+        if prob:
+            die(prob)
+        a.model, a.effort = new["model"], new.get("effort")
         warn, _ = take_effort(new)
         if warn:
             a.model, a.effort = new["model"], new["effort"]
@@ -315,6 +341,7 @@ def cmd_register(a):
             t["active_min"] = 0
         t["delivery"] = new_delivery()
         t["finished_at"] = None
+        t.pop("closed_as", None)
         save_reg(a, reg)
         print(json.dumps(dict({"ok": True, "retried": a.retry, "attempts": t["attempts"]}, **({"warnings": [warn]} if warn else {})),
                          ensure_ascii=False))
@@ -329,7 +356,7 @@ def cmd_register(a):
     fresh = reg is None
     if fresh:
         reg = {"schema": SCHEMA, "run_id": a.run, "created_at": now(), "tasks": {}, "order": []}
-    for k in ("project", "host", "budget_usd", "base", "review_round_limit"):
+    for k in ("project", "host", "budget_usd", "base", "review_round_limit", "host_model"):
         if doc.get(k) is not None:
             if k == "host" and doc[k] not in metrics.ENUMS["host"]:
                 die("host=%s 不在 %s 里" % (doc[k], "/".join(sorted(metrics.ENUMS["host"]))))
@@ -351,6 +378,8 @@ def cmd_register(a):
     probs, warnings = [], []
     for t in doc["tasks"]:
         probs += validate_task(t, known)
+        prob = real_model(t, reg.get("host_model")) if isinstance(t, dict) else None
+        probs += [prob] if prob else []
         warn, prob = take_effort(t) if isinstance(t, dict) else (None, None)
         warnings += [warn] if warn else []
         probs += [prob] if prob else []
@@ -441,6 +470,11 @@ def integration_tip(repo, integration):
     return [x for x in (resolve(repo, b) for b in ("origin/HEAD", "origin/main", "origin/master", "main", "master")) if x]
 
 
+def is_integrated(repo, commit, integration):
+    sha = resolve(repo, commit) or commit
+    return any(git(repo, "merge-base", "--is-ancestor", sha, tip)[0] == 0 for tip in integration_tip(repo, integration))
+
+
 def facts(t, repo, integration):
     """Delivery state of one task: the five separate facts, plus the derived state."""
     d = dict(new_delivery(), **(t.get("delivery") or {}))
@@ -458,12 +492,12 @@ def facts(t, repo, integration):
     if committed == "none":
         integrated = True
     elif isinstance(committed, str) and committed:
-        sha = resolve(repo, committed) or committed
-        integrated = any(git(repo, "merge-base", "--is-ancestor", sha, tip)[0] == 0
-                         for tip in integration_tip(repo, integration))
+        integrated = is_integrated(repo, committed, integration)
     else:
         integrated = False
-    if d["blocked"]:
+    if t.get("closed_as"):
+        state = CLOSED[t["closed_as"]]
+    elif d["blocked"]:
         state = "BLOCKED"
     elif accepted is False:
         state = "FAILED"
@@ -502,7 +536,7 @@ def unlocked(reg, fs):
     out = []
     for tid in reg["order"]:
         t = reg["tasks"][tid]
-        if t.get("dispatched_at") or fs[tid]["state"] in ("DONE", "FAILED", "BLOCKED"):
+        if t.get("dispatched_at") or fs[tid]["state"] in ("DONE", "FAILED", "BLOCKED", *CLOSED.values()):
             continue
         if all(d in done for d in t.get("deps") or []):
             out.append(tid)
@@ -519,11 +553,19 @@ def cmd_mark(a):
         die("--accepted 和 --rejected 只能给一个")
     if a.claimed and a.claimed not in ("DONE", "PARTIAL"):
         die("--claimed 只能是 DONE 或 PARTIAL")
+    if a.cancelled and a.handed_off:
+        die("--cancelled 和 --handed-off 只能给一个")
     rep_min = _parse_minutes(a.minutes) if a.minutes is not None else None
     ts = now()
+    if a.cancelled or a.handed_off:
+        return close_off(a, reg, ids, "cancelled" if a.cancelled else "handed_off", ts)
     for tid in ids:
         t = reg["tasks"][tid]
         d = dict(new_delivery(), **(t.get("delivery") or {}))
+        if t.get("closed_as"):
+            if not a.dispatched:
+                die("%s 已记为 %s：重新开工先 mark --dispatched" % (tid, CLOSED[t["closed_as"]]))
+            t.pop("closed_as")
         declared = t.get("items") or []
         sel = [x.strip() for x in (a.items or "").split(",") if x.strip()]
         rem = [x.strip() for x in (a.remaining or "").split(",") if x.strip()]
@@ -592,6 +634,35 @@ def cmd_mark(a):
     return 0
 
 
+def close_off(a, reg, ids, how, ts):
+    """Mark tasks this run will not finish: cancelled before any work, or still in flight and taken over by the next run."""
+    rows, _ = recorded_rows(a)
+    fs = all_facts(reg, None, a.integration)
+    for tid in ids:
+        t, f = reg["tasks"][tid], fs[tid]
+        d = t.get("delivery") or {}
+        if how == "cancelled" and (tid in rows or int(t.get("attempts") or 1) > 1 or d.get("exited") or d.get("claimed") or d.get("items")
+                                   or d.get("accepted") is not None or f["committed"] is not None or f["exited"] or dispatch_facts(a, tid)):
+            die("%s 已经开工过，不能记成取消：中止的任务用 finish 收尾，review_outcome 写 failed，notes 写中止原因" % tid)
+        if how == "handed_off" and (f["accepted"] is True or f["state"] == "DONE"):
+            die("%s 已验收，不用交给下一批：直接 finish" % tid)
+    for tid in ids:
+        t = reg["tasks"][tid]
+        t["closed_as"], t["closed_at"] = how, ts
+        if t.get("active_started_at"):
+            t["active_min"] = _add_min(t.get("active_min"), minutes(t["active_started_at"], ts) or 0)
+            t["active_started_at"] = None
+    save_reg(a, reg)
+    fs = all_facts(reg, None, a.integration)
+    print(json.dumps({"ok": True, "tasks": {tid: fs[tid] for tid in ids}}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def settled_ids(reg, rows):
+    """The tasks this run owes a record: all registered ones, less those cancelled or handed off without one."""
+    return [tid for tid in reg["order"] if tid in rows or not reg["tasks"][tid].get("closed_as")]
+
+
 # ---------- alerts ----------
 def recorded_rows(a):
     """Latest task row per task_id and the run line(s) of this run, read from <run>.jsonl."""
@@ -638,9 +709,9 @@ def alerts(reg, rows):
                                 "再做增量复审（review-protocol.md 第 4 节）" % (tid, streak, r["severity_by_round"])})
         elif early_divergence(r):
             out.append({"kind": "review_divergence_early", "task_id": tid, "value": 2,
-                        "text": "%s 最近连续 2 轮审核都有 Medium 及以上问题（%s）：派下一轮修复前，先核查是不是在同一文件、同一机制上"
-                                "逐条加黑名单式补丁；是就换新会话做根因重构，不是就在续修说明里用一句话写明“为何非补丁式修复”"
-                                "（review-protocol.md 第 4 节）" % (tid, r["severity_by_round"])})
+                        "text": "%s 最近连续 2 轮审核都有 Medium 及以上问题（%s）：派下一轮修复前先分清是哪一种。同类或边界发散（同一文件、"
+                                "同一机制上逐条加补丁）：停补丁改架构，换新会话做根因重构；R1 的问题已闭合、这轮是新单点回归：可以定点收口。"
+                                "在续修说明和 notes 里用一句话写明依据（为何非补丁式修复）（review-protocol.md 第 4 节）" % (tid, r["severity_by_round"])})
         ir = r.get("independent_review")
         if isinstance(ir, dict) and ir.get("ran") is True and metrics.rounds_of(r) is None:
             out.append({"kind": "missing_review_rounds", "task_id": tid,
@@ -821,6 +892,11 @@ def build_row(a, reg, tid, j, prev, fs, prev_rows=None, batch_entries=None):
         row["scope_violation"] = bool(g.get("violations"))
         if row["delivery"]["committed"] is None and g.get("candidate"):
             row["delivery"]["committed"] = g["candidate"]
+    sha = row["delivery"]["committed"]
+    if sha is None:                      # 上次收尾时从门禁得到的提交号，登记表里没有，再收尾不能丢
+        sha = row["delivery"]["committed"] = ((prev or {}).get("delivery") or {}).get("committed")
+    if isinstance(sha, str) and sha != "none" and not row["delivery"]["integrated"]:
+        row["delivery"]["integrated"] = is_integrated(a.repo or reg.get("repo") or ".", sha, a.integration)
     if j.get("review"):
         if any(j.get(k) is not None for k in ("independent_review", "review_rounds", "severity_by_round")):
             die("%s 同时给了 review 记录和 independent_review/review_rounds/severity_by_round：审核事实从审核记录读" % tid)
@@ -861,21 +937,48 @@ def review_task_problems(tid, e):
     ir = e.get("independent_review") if isinstance(e.get("independent_review"), dict) else {}
     if len(sbr) > 1 or any(d["C"] + d["H"] for d in sbr):
         out.append("severity_by_round=%s" % e["severity_by_round"])
-    if (metrics.num(ir.get("major")) or 0) > 0:
-        out.append("independent_review.major=%s" % ir["major"])
+    if ir:
+        out.append("independent_review")
+    iss = e.get("issues") if isinstance(e.get("issues"), dict) else {}
+    if iss.get("severity_max") == "major":
+        out.append("issues.severity_max=major")
     if e.get("review"):
         out.append("review=%s" % e["review"])
     return ["%s 是审核任务，不写 %s：累计轮数、严重度和 rework 记到被审任务，这里只写本轮，发现的问题写 found_issues" % (tid, x) for x in out]
 
 
-def origin_problems(reg, tid, e):
-    """found_issues that no registered non-review task of this run can take."""
+def run_rows(a, rid):
+    """{task_id: row} recorded for another run, from .hq/runs or .hq/runs-archive."""
+    if not metrics.valid_run_id(rid):
+        return {}
+    for d in (a.runs, os.path.join(os.path.dirname(os.path.normpath(a.runs)), "runs-archive")):
+        p = os.path.join(d, rid + ".jsonl")
+        if os.path.isfile(p):
+            runs, _ = metrics.load([p])
+            return {t["task_id"]: t for r in runs.values() if r["rid"] == rid for t in r["tasks"] if isinstance(t.get("task_id"), str)}
+    return {}
+
+
+def origin_problems(a, reg, tid, e):
+    """found_issues that neither a registered non-review task of this run nor a recorded one of another run
+    ("<run_id>/<task_id>") can take."""
+    def takes(oid):
+        if not isinstance(oid, str):
+            return False
+        if oid in reg["tasks"]:
+            return reg["tasks"][oid].get("kind") != "review"
+        for n, c in enumerate(oid):
+            if c == "/":
+                rid, other = oid[:n], oid[n + 1:]
+                known = reg["tasks"] if rid == a.run else run_rows(a, rid)
+                if other in known:
+                    return known[other].get("kind") != "review"
+        return False
     fi = e.get("found_issues")
-    bad = [x.get("origin_task_id") for x in fi if isinstance(x, dict)] if isinstance(fi, list) else []
-    bad = [x for x in bad if not isinstance(x, str) or x not in reg["tasks"] or reg["tasks"][x].get("kind") == "review"]
-    return ["%s 的 found_issues[].origin_task_id=%s 不是本 run 登记过的非审核任务：写引入问题的那个任务；它在别的 run 时不写进"
-            " found_issues，改用 record.py late --run <那个 run> 记到它头上" % (tid, json.dumps(x, ensure_ascii=False))
-            for x in dict.fromkeys(x if isinstance(x, str) else None for x in bad)]
+    oids = [x.get("origin_task_id") for x in fi if isinstance(x, dict)] if isinstance(fi, list) else []
+    bad = dict.fromkeys(x if isinstance(x, str) else None for x in oids if not takes(x))
+    return ["%s 的 found_issues[].origin_task_id=%s 不是本 run 登记过的非审核任务：写引入问题的那个任务；它在别的 run 时写"
+            " <run_id>/<task_id>，那个 run 的记录要先取回本机（runs-persist.sh fetch）" % (tid, json.dumps(x, ensure_ascii=False)) for x in bad]
 
 
 def cmd_finish(a):
@@ -901,7 +1004,9 @@ def cmd_finish(a):
             if isinstance(ev, bool) or not isinstance(ev, (int, float)) or not math.isfinite(ev) or ev < 0:
                 probs_in.append("%s 的 external_min 应是 ≥ 0 的数字" % tid)
         if tid in reg["tasks"]:
-            probs_in += origin_problems(reg, tid, e)
+            if reg["tasks"][tid].get("closed_as") == "cancelled":
+                probs_in.append("%s 已取消，不用收尾：其实开工了就先 mark --dispatched" % tid)
+            probs_in += origin_problems(a, reg, tid, e)
             if reg["tasks"][tid].get("kind") == "review":
                 probs_in += review_task_problems(tid, e)
     if probs_in:
@@ -932,7 +1037,7 @@ def cmd_finish(a):
             e = entries[i] = dict(e, review_rounds=review_facts(bp)["review_rounds"])
             warnings.append("%s 没写 review_rounds，已按审核记录 %s 填 %d" % (tid, bp, e["review_rounds"]))
         row = build_row(a, reg, tid, e, prev_rows.get(tid), fs, prev_rows, entries)
-        problems += metrics.check_task(row)
+        problems += metrics.check_task(row) + metrics.judgement_problems(row)
         # the same rule for facts read from a review record and for hand-filled ones; check_task already reports
         # the contradictions the record itself shows
         why = metrics.pass_conflict(row, any_rounds=True)
@@ -963,6 +1068,9 @@ def cmd_finish(a):
         for row in rows:
             t = reg["tasks"][row["task_id"]]
             t["finished_at"] = row["finished_at"]
+            if t.pop("closed_as", None):
+                warnings.append("%s 之前记为交给下一批，现在在本 run 收尾了：仍要交出去就再 mark --handed-off" % row["task_id"])
+                res["warnings"] = warnings
             ext = (by_e.get(row["task_id"]) or {}).get("external_min")
             if t.get("channel") == "F" and ext is not None:
                 t["reported_min"] = _fmt_min(ext)
@@ -1038,19 +1146,60 @@ def unsaved_runs(a):
 
 
 def close_problems(a, reg, rows):
-    """What a run must not be closed (or handed off) with: a merged task still recorded as not integrated, and an
-    independent review without its number of rounds."""
-    fs, out = all_facts(reg, a.repo, a.integration), []
+    """What a run must not be closed (or handed off) with: a merged task still recorded as not integrated, an
+    independent review without its number of rounds, and judgement fields an older version let through."""
+    repo, out = a.repo or reg.get("repo") or ".", []
+    fs = all_facts(reg, a.repo, a.integration)
     for tid in reg["order"]:
         r = rows.get(tid)
-        if not r or reg["tasks"][tid].get("kind") == "review":
+        if not r:
+            continue
+        out += metrics.judgement_problems(r)
+        if reg["tasks"][tid].get("kind") == "review":
             continue
         dl, ir = r.get("delivery"), r.get("independent_review")
-        if isinstance(dl, dict) and dl.get("integrated") is False and fs[tid]["integrated"]:
-            out.append("[task %s] 已合入，记录里还是 integrated=false：再 finish 一次更新，然后重跑 close" % tid)
+        if isinstance(dl, dict) and dl.get("integrated") is False:
+            sha = dl.get("committed")
+            if fs[tid]["integrated"] or isinstance(sha, str) and sha != "none" and is_integrated(repo, sha, a.integration):
+                out.append("[task %s] 已合入，记录里还是 integrated=false：再 finish 一次更新，然后重跑 close" % tid)
         if isinstance(ir, dict) and ir.get("ran") is True and metrics.rounds_of(r) is None:
             out.append("[task %s] 做了独立审核但缺 review_rounds：finish 补上审核记录或轮数，然后重跑 close" % tid)
     return out
+
+
+def version_warning(a, reg, run):
+    """Outside the plugin's own repository a run cannot change the plugin version, so two different versions mean the
+    scripts of one copy and the rules of another were used. Not a refusal: the start version cannot be corrected any
+    more, and a refusal would only get the other field filled in to match."""
+    start, end = (metrics.vnorm(run.get(k)) for k in metrics.RUN_VERSION_KEYS)
+    if not start or not end or start == end:
+        return []
+    for d in {os.path.abspath(a.repo or reg.get("repo") or "."), os.path.dirname(os.path.dirname(os.path.abspath(a.runs)))}:
+        if (read_json(os.path.join(d, ".claude-plugin", "plugin.json")) or {}).get("name") == "hq-orchestrator":
+            return []
+    old = ["%s（%s）" % x for x in metrics.other_copies(end)]
+    here = metrics.installed_version()[0]
+    if here and here != end:
+        old.insert(0, "%s（%s，这次运行的脚本）" % (metrics.SKILL_DIR, here))
+    return ["【版本错归】plugin_version_at_start=%s、plugin_version=%s 不一致，而这里不是插件仓库：按版本的对比会把这一批算到 %s 头上。"
+            "下一批开始前把落后的 hq 副本同步到同一版本：%s" % (start, end, start, "、".join(old) or "没找到版本不同的副本，核对 plugin_version 填得对不对")]
+
+
+def check_before_writing(a, reg, run, ids):
+    """metrics.py --check-run on the records as they would be with this run line; the real file is not touched."""
+    path = jsonl_path(a)
+    with tempfile.TemporaryDirectory(prefix="hq-close-") as d:
+        tmp = os.path.join(d, os.path.basename(path))
+        text = ""
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text + json.dumps(run, ensure_ascii=False) + "\n")
+        res = metrics.check_run([tmp], a.run, task_ids=ids, project=reg.get("project"))
+    for k in ("problems", "warnings"):
+        res[k] = [x.replace(tmp, path) for x in res[k]]
+    return res
 
 
 def cmd_close(a):
@@ -1075,15 +1224,19 @@ def cmd_close(a):
     w = minutes(run.get("started_at"), run["ended_at"])
     if w is not None:
         run["wall_min"] = w
-    run["tasks"] = len(reg["tasks"])
+    ids = settled_ids(reg, rows)
+    run["tasks"] = len(ids)
+    for how in CLOSED:
+        run[how + "_tasks"] = [tid for tid in reg["order"] if reg["tasks"][tid].get("closed_as") == how]
     run.update(doc)
-    with open(jsonl_path(a), "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(run, ensure_ascii=False) + "\n")
-    files = metrics.collect_files([jsonl_path(a)])
-    res = metrics.check_run(files, a.run, task_ids=list(reg["order"]), project=reg.get("project"))
+    res = check_before_writing(a, reg, run, ids)
+    res["warnings"] += version_warning(a, reg, run)
     problems = list(res["problems"]) + close_problems(a, reg, rows)
     if not isinstance(run.get("capability_gaps"), list):
         problems.append("[run] 没写 capability_gaps（列表）：没有能力缺口也要显式写 \"capability_gaps\": []，补上后重跑 close")
+    if not problems:
+        with open(jsonl_path(a), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(run, ensure_ascii=False) + "\n")
     unsaved = unsaved_runs(a)
     if unsaved:
         res["warnings"].append("%d 个 run 的记录还没存进 hq/runs 分支（%s）：现在运行 runs-persist.sh save branch，"
@@ -1112,7 +1265,7 @@ def cmd_status(a):
     for f in fs.values():
         counts[f["state"]] = counts.get(f["state"], 0) + 1
     print(json.dumps({"ok": True, "run_id": a.run, "states": counts, "unlocked": unlocked(reg, fs),
-                      "unfinished": [tid for tid in reg["order"] if tid not in rows],
+                      "unfinished": [tid for tid in settled_ids(reg, rows) if tid not in rows],
                       "alerts": alerts(reg, rows), "tasks": fs}, ensure_ascii=False, indent=2))
     return 0
 
@@ -1209,6 +1362,8 @@ def main(argv=None):
     s.add_argument("--commit")
     s.add_argument("--no-changes", action="store_true")
     s.add_argument("--blocked")
+    s.add_argument("--cancelled", action="store_true", help="没开工就取消：不用 finish，不算进本 run 应结案数")
+    s.add_argument("--handed-off", action="store_true", help="还在做、交给下一批：不用 finish，不算进本 run 应结案数")
     s.add_argument("--minutes", help="仅 channel=F：同步卡片实报的外部用时（分钟）")
     s.add_argument("--review-start", action="store_true", help="记录开始审核的时间戳（用于自动计算 review_wait_min）")
     for name, fn in (("ready", "列出可以派发的后继和要回流的项"), ("status", "交付状态与运行中告警（只读）")):
@@ -1224,7 +1379,7 @@ def main(argv=None):
     s.add_argument("--severity", choices=("major", "minor"))
     s.add_argument("--correction", action="store_true", help="用户纠正一次（user_corrections 加 1）")
     s.add_argument("--note", required=True, help="一句话：什么问题、哪里看到的")
-    s = sub.add_parser("close", help="收口：写 run 行并按登记表核对")
+    s = sub.add_parser("close", help="收口：按登记表核对，通过才写 run 行")
     common(s, repo=True, integration=True)
     s.add_argument("--file", required=True)
     s = sub.add_parser("ledger", help="渲染台账任务表")

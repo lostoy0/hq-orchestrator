@@ -257,8 +257,8 @@ class FactsBeatHandCopies(Files):
 
 class ModelIsRecorded(Files):
     def test_inherit_and_missing_effort_are_warned(self):
-        out = self.register("t1", model="inherit", effort=None)
-        self.assertIn("实际模型", "".join(out["warnings"]))
+        self.assertIn("host_model", self.register("t1", model="inherit", effort=None, rc=2))      # 2026-12-31 起不只提醒
+        self.assertIn("实际模型", "".join(self.register("t1", model="opus", effort=None)["warnings"]))
 
     def test_real_model_is_quiet(self):
         self.assertNotIn("实际模型", "".join(self.register("t1").get("warnings", [])))

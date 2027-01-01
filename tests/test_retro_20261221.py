@@ -468,13 +468,15 @@ class Item4ModelAssumedAndReviewCoverageTest(RecordTestBase):
 
     def test_record_missing_review_rounds_alert_and_backfill(self):
         self.register([reg_task("t1", tier="T3")])
-        d = self.finish([judgement("t1", independent_review={"ran": True, "trigger": "tier", "findings": 1, "major": 0})])
+        d = self.finish([judgement("t1", independent_review={"ran": True, "trigger": "tier", "findings": 1, "major": 0},
+                                   issues={"review": 1, "integration": 0, "user": 0, "severity_max": "minor"})])
         self.assertTrue(d["ok"], d)
         self.assertTrue(any(a["kind"] == "missing_review_rounds" for a in d["alerts"]), d["alerts"])
         self.assertTrue(any("review_rounds" in w for w in d.get("warnings", [])), d)
         # Backfilling review_rounds clears the alert
         d2 = self.finish([judgement("t1", independent_review={"ran": True, "trigger": "tier", "findings": 1, "major": 0},
-                                    review_rounds=2, review_outcome="rework")])
+                                    review_rounds=2, review_outcome="rework",
+                                    issues={"review": 1, "integration": 0, "user": 0, "severity_max": "minor"})])
         self.assertTrue(d2["ok"], d2)
         self.assertFalse(any(a["kind"] == "missing_review_rounds" for a in d2["alerts"]))
         self.assertEqual(self.rows()[-1]["review_rounds"], 2)
