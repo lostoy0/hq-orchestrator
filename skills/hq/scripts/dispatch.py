@@ -143,11 +143,12 @@ def printable(text):
     return os.fsencode(text).decode("utf-8", "backslashreplace")
 
 
-def self_commit_problems(co, start, head, owns, clean):
+def self_commit_problems(co, start, head, owns, clean, known=()):
     """Why the commits start..head must not be pushed; [] when every one of them stays in scope. Each commit is looked at,
     not just the end result: pushing publishes the whole history, including what a later commit removed again.
     start: where the worker began; what is before it is on the remote already. clean: the target commit to compare with, so
-    that putting an out-of-scope file back to what the target has (or removing one it lacks) is not held against a rework."""
+    that putting an out-of-scope file back to what the target has (or removing one it lacks) is not held against a rework. known: commits that are
+    on the target already (the worker merged it); only the merge itself is looked at, against `clean`."""
     pats = [re.sub(r"^(\./)+", "", x.strip()).rstrip("/") for x in owns or []]
     pats = [x for x in pats if x]
     if not pats:
@@ -166,7 +167,7 @@ def self_commit_problems(co, start, head, owns, clean):
         was = raw.split(b"\t")[0].decode("ascii").split()
         return (was[0], was[2]) == (mode, blob) if was else mode == "000000"
     try:
-        for sha in co.out("rev-list", "%s..%s" % (start, head), env=real).split():
+        for sha in co.out("rev-list", head, "^" + start, *["^" + x for x in known], env=real).split():
             rc, raw, err = co.git("diff-tree", "-r", "-m", "--root", "--no-commit-id", "--no-renames", "--no-abbrev", "--raw", "-z", sha, env=real)
             if rc != 0:
                 raise CoordError("git_failed", err, 3)
@@ -174,15 +175,11 @@ def self_commit_problems(co, start, head, owns, clean):
             for meta, pb in zip(recs[0::2], recs[1::2]):
                 _old, mode, _a, blob, status = meta.decode("ascii").lstrip(":").split()
                 path = os.fsdecode(pb)
-                if not owned(pats, path):
+                why = "写界外" if not owned(pats, path) else None if status == "D" else "嵌套仓库或子模块指针" if mode == "160000" else \
+                    "密钥类文件名" if status == "A" and secret_name(path) else None
+                if why:
                     if not undone(path, mode, blob):
-                        out.setdefault(path, "写界外")
-                elif status == "D":
-                    continue
-                elif mode == "160000":
-                    out.setdefault(path, "嵌套仓库或子模块指针")
-                elif status == "A" and secret_name(path):
-                    out.setdefault(path, "密钥类文件名")
+                        out.setdefault(path, why)
                 elif mode.startswith("100"):
                     blobs[blob] = path
         if blobs and max_mb > 0:
@@ -1141,8 +1138,16 @@ class Dispatcher:
         job["next"] = time.monotonic() + 10 * self.interval
         return None
 
-    def check_own(self, job, head):
-        """self_commit_problems of what this attempt added."""
+    def own_commits(self, job, head, commit):
+        """Is there anything on the branch besides the one commit cli-worker made and checked itself?"""
+        start = job.get("start") or job["base"]
+        if commit.get("result") == "no_changes":
+            return int(commit.get("ahead") or 0) > 0 and head != job["base"]
+        rc, out, _ = self.co.git("rev-list", "--count", "%s..%s" % (start, head), env={"GIT_NO_REPLACE_OBJECTS": "1"})
+        return rc != 0 or out.strip() != b"1" or head != commit.get("sha")
+
+    def check_own(self, job, head, wrapped):
+        """(number of commits the worker made itself, self_commit_problems of what this attempt added)."""
         co, base = self.co, job["base"]
         start, tip = job.get("start") or base, "refs/remotes/%s/%s" % (co.remote, job["target"])      # 旧版本的日志没有 start
         try:
@@ -1151,11 +1156,14 @@ class Dispatcher:
             if job["target"] in co.ls_remote("refs/heads/" + job["target"]):
                 raise                                        # 只是这次没取到：和推送断网一样，等下一轮，不拿旧的目标分支比
         real = {"GIT_NO_REPLACE_OBJECTS": "1"}
-        rc, out, _ = co.git("merge-base", start, tip, env=real)
+        rc, out, _ = co.git("merge-base", head, tip, env=real)
         clean = out.decode("ascii").strip() if rc == 0 else base
         if co.git("merge-base", "--is-ancestor", base, clean, env=real)[0] != 0:
             clean = base                                     # 目标分支被退回过：不和比基线更旧的比
-        return self_commit_problems(co, start, head, job.get("owns"), clean)
+        known = [tip] if rc == 0 else []
+        rc, out, _ = co.git("rev-list", "--count", head, "^" + start, *["^" + x for x in known], env=real)
+        n = int(out) - wrapped if rc == 0 else 1
+        return max(n, 1), self_commit_problems(co, start, head, job.get("owns"), clean, known)
 
     def watch_local(self, job, view):
         wid = job.get("worker") or job["id"]
@@ -1188,10 +1196,10 @@ class Dispatcher:
                "executor": ns.executor, "model": job["model"], "effort": job["effort"], "finished_at": now_utc()}
         finished = st.get("state") == "done" and bool(head)
         done = finished and commit.get("result") == "committed"
-        own = int(commit.get("ahead") or 0)                  # worker 自己提交过，代提交就没有东西可提交：核对过再算交付
-        own = own if finished and commit.get("result") == "no_changes" and own > 0 and head != job["base"] else 0
-        bad = self.check_own(job, head) if own else []
-        done = done or own > 0 and not bad
+        own, bad = 0, []                                     # worker 自己提交过的，代提交不看：核对过再算交付
+        if (done or finished and commit.get("result") == "no_changes") and self.own_commits(job, head, commit):
+            own, bad = self.check_own(job, head, done)
+            done = not bad
         pushed = done and self.push_work(job, head, br)
         if pushed is None:
             return

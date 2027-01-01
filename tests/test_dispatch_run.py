@@ -465,9 +465,45 @@ class WorkerCommitsItself(RunBase):
         self.assertIn("自提交 1 个提交", rec["risks"])
 
     def test_rework_may_undo_an_out_of_scope_file(self):
-        rec = self.again("echo z > extra.txt; echo y > shared.txt; git add -A; git commit -qm c; echo n=1 > src/m1/new.py",
-                         "git rm -q extra.txt; git checkout -q %s -- shared.txt; git commit -qm undo" % self.base)
+        def commit(*cmds):
+            for c in cmds:
+                subprocess.run(c, shell=True, cwd=self.seed, check=True)
+            return self.git("rev-parse", "HEAD", cwd=self.seed)
+        bad = commit("echo z > extra.txt; echo y > shared.txt; git add -A; git commit -qm c")      # 上次尝试已经推过的
+        co = cx.Coord(self.seed)
+        good = commit("git rm -q extra.txt; git checkout -q %s -- shared.txt; git commit -qm undo" % self.base)
+        self.assertEqual(dispatch.self_commit_problems(co, bad, good, ["src/m1/**"], self.base), [])
+        half = commit("git reset -q --hard %s; echo other > shared.txt; git commit -qam half" % bad)
+        self.assertIn("shared.txt", dispatch.self_commit_problems(co, bad, half, ["src/m1/**"], self.base)[0])
+
+    LEFT = "; echo n=1 > src/m1/new.py"                     # 留下没提交的改动，由代提交收走
+
+    def test_own_commits_are_checked_when_the_wrapper_commits_the_rest(self):
+        self.refused("echo z > extra.txt; git add -A; git commit -qm c1; git rm -q extra.txt; git commit -qm c2" + self.LEFT, "extra.txt", "写界")
+
+    def test_secret_in_an_own_commit_is_found_when_the_wrapper_commits_the_rest(self):
+        self.refused("echo k > src/m1/.env; git add -fA; git commit -qm c" + self.LEFT, "src/m1/.env", "密钥")
+
+    def test_clean_own_commits_plus_leftovers_are_delivered(self):
+        rec, _ = self.run_codex("echo n=0 > src/m1/b.py; git add -A; git commit -qm c" + self.LEFT)
         self.assertEqual(rec["status"], "DONE", rec)
+        self.assertIn("worker 自提交 1 个提交，已核验写界", rec["risks"])
+
+    def test_wrapper_commit_alone_is_delivered_as_before(self):
+        rec, _ = self.run_codex(":" + self.LEFT)
+        self.assertEqual((rec["status"], rec["risks"]), ("DONE", "none"), rec)
+
+    def test_merging_the_target_is_not_out_of_scope(self):
+        self.write(self.seed, "src/m3/team.py", "t\n")
+        rec, _ = self.run_codex(self.MERGE % ((self.seed,) * 3) + "; git add -A; git commit -qm mine")
+        self.assertEqual(rec["status"], "DONE", rec)
+
+    def test_dropping_a_target_change_in_the_merge_is_blocked(self):
+        self.write(self.seed, "src/m3/team.py", "t\n")
+        rec, _ = self.run_codex(self.MERGE.replace("git merge -q --no-edit", "echo b > src/m1/b.py; git add -A; git commit -qm b; git merge -q --no-edit -s ours")
+                                % ((self.seed,) * 3), rc=1)
+        self.assertEqual((rec["status"], rec["reason"]), ("FAILED", "blocked"), rec)
+        self.assertIn("src/m3/team.py", rec["note"])
 
     def test_rework_may_not_delete_what_others_merged(self):
         rec = self.again(self.MERGE % ((self.seed,) * 3), "git rm -q src/m3/team.py; git commit -qm bad", rc=1)
