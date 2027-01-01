@@ -25,7 +25,7 @@
 
 ---
 
-## 未发布
+## v0.36.0（2027-01-01）
 
 ### 同一个模型不再拆成几行，审核任务不再抄被审任务的累计返工
 - **改动**（`skills/hq/scripts/metrics.py` 的 `first_config`、`by_tier_config`、3b 和 3j 的分组；`skills/hq/scripts/record.py` 的 `register`、`finish`；`skills/hq/references/metrics-schema.md`、`review-protocol.md` 第 9 节）：

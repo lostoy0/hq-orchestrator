@@ -88,11 +88,14 @@ def _empty(v):
     return v is None or (isinstance(v, (str, list, dict)) and not v)
 
 
+CLEARABLE = ("cancelled_tasks", "handed_off_tasks")  # run-line lists that say who is left: [] is the later truth
+
+
 def _keeps(new, old):
     """True when `new` still has every value `old` has (nested objects included). This is what makes a later
     line a complete revision; a line that leaves out or blanks a field the record already had is partial."""
     for k, v in old.items():
-        if _empty(v):
+        if _empty(v) or (k in CLEARABLE and new.get(k) == []):
             continue
         nv = new.get(k)
         if _empty(nv) or (isinstance(v, dict) and not (isinstance(nv, dict) and _keeps(nv, v))):
@@ -104,7 +107,7 @@ def _lost(new, old, pre=""):
     """Dotted names of the fields `old` has and `new` leaves out or blanks."""
     out = []
     for k, v in old.items():
-        if _empty(v):
+        if _empty(v) or (k in CLEARABLE and new.get(k) == []):
             continue
         nv = new.get(k)
         if _empty(nv) or (isinstance(v, dict) and not isinstance(nv, dict)):
@@ -274,6 +277,9 @@ def load(files):
             else:
                 r["tasks" if kind == "task" else "merges"].append(kept[2])
             r["quarantine"] += [dict(q, type=kind, task_id=item[1] if kind == "task" else None) for q in bad]
+    known = {(run_project(r), r["rid"], t["task_id"]) for r in runs.values() for t in r["tasks"] if isinstance(t.get("task_id"), str)}
+    for r in runs.values():
+        r["known"] = known  # shared: still tells a run that was filtered out later (--last) from one that never existed
     return runs, corrupt
 
 
@@ -405,13 +411,37 @@ def rework_stats(ts):
     return rate(sum(1 for t in base if is_rework(t)), len(base)), len(base)
 
 
-def medium_streak(t):
-    """Longest run of consecutive review rounds that still had a Medium-or-above finding."""
-    best = cur = 0
+def medium_streak(t, before=()):
+    """Longest run of consecutive review rounds that still had a Medium-or-above finding, and that reaches into the
+    rounds of t itself. before: the earlier tasks of its repair chain (chain_rows); each holds only its own rounds."""
+    cur = 0
+    for x in before:
+        for d in parse_sbr(x.get("severity_by_round")) or [dict.fromkeys("CHML", 0)]:    # 不知道的轮次不连着算
+            cur = cur + 1 if d["C"] + d["H"] + d["M"] > 0 else 0
+    best = 0
     for d in parse_sbr(t.get("severity_by_round")) or []:
         cur = cur + 1 if d["C"] + d["H"] + d["M"] > 0 else 0
         best = max(best, cur)
     return best
+
+
+def chain_rows(key, t, find):
+    """The earlier tasks of the repair chain of t, oldest first: `chain` names the task this one repairs, in the same run
+    or as "<run_id>/<task_id>". find(run key, reference) -> (run key, row) or something else when it is not recorded."""
+    out, seen = [], {id(t)}
+    while isinstance(t.get("chain"), str):
+        got = find(key, t["chain"])
+        if not isinstance(got, tuple) or id(got[1]) in seen:
+            break
+        key, t = got
+        seen.add(id(t))
+        out.insert(0, t)
+    return out
+
+
+def chain_sbr(ts):
+    """severity_by_round of a whole chain, for messages."""
+    return ">".join(x["severity_by_round"].strip() if parse_sbr(x.get("severity_by_round")) else "?" for x in ts)
 
 
 def pass_conflict(t, any_rounds=False):
@@ -511,24 +541,76 @@ def found_issues(t):
     return [x for x in fi if isinstance(x, dict)] if isinstance(fi, list) else []
 
 
-def attribute_detail(tasks):
-    """Attribute review tasks' found_issues to their origin tasks within one run.
+OUTSIDE = object()  # the origin is recorded, in a run that is not part of this report
 
+
+def origin_resolver(runs):
+    """resolve(run, oid) -> (run key, task row) | OUTSIDE | None for a found_issues[].origin_task_id. Besides a task of
+    the same run, an origin can be "<run_id>/<task_id>" of another run of the same project, or a task this run handed
+    off: then it is the record of the next run that has one under the same task_id."""
+    own, by_ref = {}, {}
+    for key, r in runs.items():
+        own[key] = {t["task_id"]: t for t in r["tasks"] if isinstance(t.get("task_id"), str) and t["task_id"]}
+        for tid, t in own[key].items():
+            by_ref.setdefault((run_project(r), r.get("rid", key), tid), (key, t))
+    order = run_order(runs)
+
+    def resolve(key, oid):
+        if not isinstance(oid, str) or not oid:
+            return None
+        if oid in own[key]:
+            return key, own[key][oid]
+        r, proj = runs[key], run_project(runs[key])
+        for n, c in enumerate(oid):                          # a task_id may hold "/" itself, so try every split
+            if c == "/":
+                ref = (proj, oid[:n], oid[n + 1:])
+                if ref in by_ref:
+                    return by_ref[ref]
+                if ref in (r.get("known") or ()):
+                    return OUTSIDE
+        if oid in handed_off(r):
+            later = [k for k in runs if order[k] > order[key] and run_project(runs[k]) == proj and oid in own[k]]
+            if later:
+                k = min(later, key=order.get)
+                return k, own[k][oid]
+        return None
+    return resolve
+
+
+def run_order(runs):
+    """{run key: position in time}; runs started in the same second, or without a time, stay in read order."""
+    when = {k: run_time(r) for k, r in runs.items()}
+    return {k: n for n, k in enumerate(sorted(runs, key=lambda k: (when[k] is None, when[k].timestamp() if when[k] else 0)))}
+
+
+def handed_off(r):
+    v = (r["run"] or {}).get("handed_off_tasks")
+    return v if isinstance(v, list) else []
+
+
+def attribute_detail(tasks, resolve=None, extra=None):
+    """Attribute review tasks' found_issues to their origin tasks.
+
+    resolve(oid) -> the origin's row, OUTSIDE or None; without it an origin is looked up among `tasks` (one run).
     Returns (extra, unattributed, majors): extra maps id(origin task) -> {"n": integration_count,
     "major": integration_major} (plus optional "review_n"/"review_major" when pre-merge review items exist);
     only stage=="integration" (or legacy items omitting stage when the origin task has issues.review==0) count
     toward integration and escaped_major; stage=="review" (or legacy items when issues.review>0) stay out of
     integration/escaped_major while still contributing to major_issues.
-    unattributed counts found issues whose origin_task_id is missing, not a task of this run, or the
+    unattributed counts found issues whose origin_task_id is missing, names no recorded task, or the
     review task itself (a review task's own findings are never counted on itself); majors lists the unattributed
     ones of severity major ({task_id of the review task, origin_task_id}), which no per-task count can show.
     """
     by_id = {t["task_id"]: t for t in tasks if isinstance(t.get("task_id"), str) and t["task_id"]}
-    extra, unattributed, majors = {}, 0, []
+    resolve = resolve or (lambda oid: by_id.get(oid) if isinstance(oid, str) else None)
+    extra = {} if extra is None else extra
+    unattributed, majors = 0, []
     for t in tasks:
         for x in found_issues(t):
             oid = x.get("origin_task_id")
-            o = by_id.get(oid) if isinstance(oid, str) else None
+            o = resolve(oid)
+            if o is OUTSIDE:
+                continue
             if o is None or o is t:
                 unattributed += 1
                 if x.get("severity") == "major":
@@ -554,12 +636,13 @@ def attribute(tasks):
 
 def attribute_runs(runs):
     """attribute_detail() over every run: (merged extra, {run_id: unattributed}, {run_id: unattributed majors})."""
-    extra, un, maj = {}, {}, {}
+    extra, un, maj, resolve = {}, {}, {}, origin_resolver(runs)
+
+    def row(rid, oid):
+        got = resolve(rid, oid)
+        return got[1] if isinstance(got, tuple) else got
     for rid, r in runs.items():
-        e, u, m = attribute_detail(r["tasks"])
-        extra.update(e)
-        un[rid] = u
-        maj[rid] = m
+        _, un[rid], maj[rid] = attribute_detail(r["tasks"], lambda oid, rid=rid: row(rid, oid), extra)
     return extra, un, maj
 
 
@@ -842,20 +925,108 @@ def group(tasks, keyf, skip=frozenset(), norm=None):
     return out
 
 
+CHANNEL_PREFIX_RE = re.compile(r"^(?:codex|kimi|claude-code|claude|opencode|cursor|dsh|antigravity):(?=.)", re.I)
+
+
+def split_effort(model, effort):
+    """(model, effort) with an effort misspelled into the model name taken out ("m/xhigh" without an effort). A
+    recorded effort always wins; "provider/model" names are left alone."""
+    if isinstance(model, str):
+        head, _, tail = model.strip().rpartition("/")
+        e = effort.strip().lower() if isinstance(effort, str) else ""
+        if head and tail.lower() in EFFORTS and e in ("", "unknown", tail.lower()):
+            return head, tail.lower() if e in ("", "unknown") else effort
+    return model, effort
+
+
+def bare_model(model):
+    return CHANNEL_PREFIX_RE.sub("", model.strip())
+
+
+def split_config(cfg):
+    """"model/effort" (model_changes[].from) -> (model, effort), the model name cleaned by split_effort()."""
+    model, sep, effort = cfg.rpartition("/")
+    return split_effort(model, effort) if sep else (cfg, None)
+
+
+def model_names(tasks):
+    """model -> the name reports use. A channel prefix ("codex:") and capitals are redundant, and dropped, when the same
+    model is also recorded under another spelling; a model with one spelling keeps it (it says which CLI ran it)."""
+    seen = {}
+    for t in tasks:
+        cfgs = [(t.get("model"), t.get("effort"))]
+        cfgs += [(x.get("model"), x.get("effort")) for x in _dicts(t.get("dispatch_attempts"))]
+        for m, e in cfgs:
+            if isinstance(m, str):
+                m = split_effort(m, e)[0]
+                seen.setdefault(bare_model(m).lower(), set()).add(m)
+        for x in _dicts(t.get("model_changes")):
+            if isinstance(x.get("from"), str):
+                m = split_config(x["from"])[0]
+                seen.setdefault(bare_model(m).lower(), set()).add(m)
+    return {m: (m if len(ms) == 1 else bare) for bare, ms in seen.items() for m in ms}
+
+
+def same_model(a, b):
+    """Two "model/effort" names that may be one configuration: equal without prefix, capitals and "claude-", or one is
+    the alias without a version ("opus") of the other ("claude-opus-5-6")."""
+    (ma, _, ea), (mb, _, eb) = a.rpartition("/"), b.rpartition("/")
+    ma, mb = sorted((re.sub(r"^claude-", "", bare_model(m).lower()).replace(".", "-") for m in (ma, mb)), key=len)
+    return ea.lower() == eb.lower() and (ma == mb or not re.search(r"\d", ma) and re.fullmatch(re.escape(ma) + r"(-\d+)+", mb) is not None)
+
+
+def _dicts(v):
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+
+def config_key(t, names):
+    """"model/effort" of a task as the by-model tables group it."""
+    m, e = split_effort(t.get("model"), t.get("effort"))
+    return "%s/%s" % (names.get(m, m) if isinstance(m, str) else "unknown", e if isinstance(e, str) else "unknown")
+
+
+# a task split off for one repair round: "B-118-R4fix", "B-118-R2"; a plain "-R1" may be a name of its own
+ROUND_ROW_RE = re.compile(r"^(.+?)[-_]R(?:\d+[-_]?fix|[2-9]|\d{2,})$", re.I)
+
+
+def base_task_id(tid):
+    """The task a repair-round row belongs to, or the id itself."""
+    m = ROUND_ROW_RE.match(tid) if isinstance(tid, str) else None
+    return m.group(1) if m else tid
+
+
+def base_tasks(tasks):
+    """[(task, [its repair-round rows])] within one run. A round row whose base task is not recorded in the run is left
+    out: which configuration came first is not known."""
+    key = lambda t, tid: (t.get("project"), t.get("run_id"), tid)
+    out = [(t, []) for t in tasks if base_task_id(t.get("task_id")) == t.get("task_id")]
+    base = {}
+    for t, rounds in out:
+        if isinstance(t.get("task_id"), str):
+            base.setdefault(key(t, t["task_id"]), (t, rounds))
+    for t in tasks:
+        b = base_task_id(t.get("task_id"))
+        if b != t.get("task_id") and key(t, b) in base:
+            base[key(t, b)][1].append(t)
+    return out
+
+
 def first_config(t):
     """(tier, "model/effort") a task was first given to; None when unknown. A failure belongs to the configuration that
     failed, not to the one that took over, so later changes are not counted here."""
-    ch = [c for c in t.get("tier_changes") or [] if isinstance(c, dict)] if isinstance(t.get("tier_changes"), list) else []
+    ch, da, mc = _dicts(t.get("tier_changes")), _dicts(t.get("dispatch_attempts")), _dicts(t.get("model_changes"))
     tier = ch[0].get("from") if ch else t.get("tier")
-    da = [x for x in t.get("dispatch_attempts") or [] if isinstance(x, dict)] if isinstance(t.get("dispatch_attempts"), list) else []
-    mc = [x for x in t.get("model_changes") or [] if isinstance(x, dict)] if isinstance(t.get("model_changes"), list) else []
     if da:
-        cfg = "%s/%s" % (da[0].get("model"), da[0].get("effort"))
+        model, effort = split_effort(da[0].get("model"), da[0].get("effort"))
     elif mc and isinstance(mc[0].get("from"), str):
-        cfg = mc[0]["from"]
+        model, effort = split_config(mc[0]["from"])
     else:
-        cfg = "%s/%s" % (t.get("model"), t.get("effort"))
+        model, effort = split_effort(t.get("model"), t.get("effort"))
+    cfg = "%s/%s" % (model, effort)
     known = tier in TIER_ORDER and not set(re.split(r"[:/]", cfg.lower())) & {"", "none", "unknown", "inherit", "default"}
+    # "m/high" recorded with another effort contradicts itself: neither configuration can be credited
+    if known and "/" in model and model.rpartition("/")[2].lower() in EFFORTS:
+        known = False
     return (tier, cfg) if known else None
 
 
@@ -866,18 +1037,23 @@ SELF_REVIEW_MANY = 3            # self-review rounds from here on count as "many
 def by_tier_config(tasks, skip=frozenset()):
     """3k: how the first configuration did, per tier and kind of work, and what that says about the default one.
     Nothing is changed here: a recommendation is for the user to confirm."""
-    g = {}
-    for t in tasks:
+    g, names, split = {}, model_names(tasks), {}
+    for t, rounds in base_tasks([t for t in tasks if not is_review(t)]):
         fc = first_config(t)
-        if fc and not is_review(t):
-            g.setdefault((fc[0], "代码" if t.get("kind") == "code" else "非代码"), {}).setdefault(fc[1], []).append(t)
+        if fc:
+            model, _, effort = fc[1].rpartition("/")
+            cfg = "%s/%s" % (names.get(model, model), effort)
+            g.setdefault((fc[0], "代码" if t.get("kind") == "code" else "非代码"), {}).setdefault(cfg, []).append(t)
+            split[id(t)] = rounds
     out = []
     for (tier, kind), cfgs in sorted(g.items()):
         rows = []
         for cfg, ts in sorted(cfgs.items()):
             # 没记审核轮数的是旧记录或没审过，口径宽得多，和现在的比会偏高：不算进通过率
             rated = [t for t in ts if num(t.get("review_rounds")) is not None]
-            fp, late, rounds, back = fp_stats(rated), [], [], 0
+            # 按轮拆出修复行的任务不是一次通过
+            fp = fp_stats([dict(t, attempts=max(2, attempts_of(t) or 0)) if split[id(t)] else t for t in rated])
+            late, rounds, back = [], [], 0
             for t in ts:
                 da = t.get("dispatch_attempts") if isinstance(t.get("dispatch_attempts"), list) else []
                 da = [x for x in da if isinstance(x, dict)]
@@ -890,7 +1066,8 @@ def by_tier_config(tasks, skip=frozenset()):
                     r = ratio(t) if attempts_of(t) == 1 and id(t) not in skip else None
                 if r is not None:
                     late.append(r > 2)
-            cost = [num(t.get("cost_usd")) for t in ts if num(t.get("cost_usd")) is not None]
+            cost = [[num(x.get("cost_usd")) for x in [t] + split[id(t)]] for t in ts]
+            cost = [sum(c) for c in cost if None not in c]
             rows.append({"config": cfg, "n": len(ts), "first_pass_k": fp["first_pass_k"], "first_pass_n": fp["first_pass_n"],
                          "first_pass_rate": fp["first_pass_rate"], "first_pass_ci": wilson(fp["first_pass_k"], fp["first_pass_n"]),
                          "late_k": sum(late), "late_n": len(late), "many_reviews_k": sum(x >= SELF_REVIEW_MANY for x in rounds),
@@ -910,6 +1087,8 @@ def tier_advice(rows):
     if len(ok) == 1:
         return {"advice": "wait", "advice_text": "只有 %s 够样本，没有可比的搭配，先不调整" % pct(ok[0])}
     cur, best = max(ok, key=lambda r: r["n"]), max(ok, key=lambda r: (r["first_pass_rate"], r["n"]))
+    if best is not cur and same_model(cur["config"], best["config"]):
+        return {"advice": "wait", "advice_text": "%s 和 %s 可能是同一个模型的两种写法：先把模型名写成一样再比" % (pct(cur), pct(best))}
     if best["first_pass_rate"] <= cur["first_pass_rate"]:
         return {"advice": "keep", "advice_text": "保持现在用得最多的 %s" % pct(cur)}
     if best["first_pass_ci"][0] > cur["first_pass_ci"][1] and best["runs"] < 2:
@@ -2214,8 +2393,9 @@ def by_score(tasks):
 
 
 def independent_review(tasks):
-    """By trigger over tasks whose independent_review.ran is true; `not_run` counts ran=false records."""
-    recs = [ir_rec(t) for t in tasks if ir_rec(t) is not None]
+    """By trigger over reviewed tasks whose independent_review.ran is true; `not_run` counts ran=false records.
+    Review tasks are left out: they are the review, and older records marked them as reviewed with 0 findings."""
+    recs = [ir_rec(t) for t in tasks if ir_rec(t) is not None and not is_review(t)]
     ran = [r for r in recs if r["ran"]]
     if not recs:
         return {}
@@ -2266,14 +2446,18 @@ DIVERGE_ROUNDS = 3  # consecutive rounds with a Medium-or-above finding
 
 
 def review_divergence(runs):
-    out = []
+    """One entry per task, or per repair chain (its last task that still continued the streak)."""
+    out, earlier, find = [], set(), origin_resolver(runs)
     for rid, r in runs.items():
         for t in r["tasks"]:
-            k = medium_streak(t)
+            before = chain_rows(rid, t, find)
+            k = medium_streak(t, before)
             if k >= DIVERGE_ROUNDS:
-                out.append({"run_id": rid, "task_id": t.get("task_id") if isinstance(t.get("task_id"), str) else None,
-                            "rounds": rounds_of(t), "streak": k, "severity_by_round": t["severity_by_round"].strip()})
-    return out
+                earlier |= {id(x) for x in before}
+                out.append((id(t), {"run_id": rid, "task_id": t.get("task_id") if isinstance(t.get("task_id"), str) else None,
+                                    "rounds": sum(rounds_of(x) or 0 for x in before + [t]), "streak": k,
+                                    "severity_by_round": chain_sbr(before + [t])}))
+    return [d for i, d in out if i not in earlier]
 
 
 def unattributed_signals(add, majors):
@@ -2467,11 +2651,11 @@ def build(runs, corrupt):
     skip = frozenset(id(t) for e in effs if e["inconsistent"] for t in runs[e["run_id"]]["tasks"])
     norm = normalized_ratios(runs, skip)
     tiers = group(tasks, lambda t: t["tier"] if isinstance(t.get("tier"), str) else "unknown", skip, norm)
-    models = group(tasks, lambda t: "%s/%s" % (t["model"] if isinstance(t.get("model"), str) else "unknown",
-                                               t["effort"] if isinstance(t.get("effort"), str) else "unknown"), skip, norm)
+    names = model_names(tasks)
+    models = group(tasks, lambda t: config_key(t, names), skip, norm)
     s_ = lambda t, k: t[k] if isinstance(t.get(k), str) else "unknown"
     # the same model does code and non-code work at different quality, so tier mappings are judged per kind (3j)
-    kind_models = group(tasks, lambda t: "%s · %s/%s" % (s_(t, "kind"), s_(t, "model"), s_(t, "effort")), skip, norm)
+    kind_models = group(tasks, lambda t: "%s · %s" % (s_(t, "kind"), config_key(t, names)), skip, norm)
     hosts = group(tasks, lambda t: "%s/%s" % (s_(t, "host"), s_(t, "channel")), skip, norm)
     extra, unattr, unattr_major = attribute_runs(runs)
     # 辅助执行者（v0.5.0 可选字段 assist）：null/缺失时 F 通道单列为 fed/<tier>，其余记为 main/<tier>（主宿主自己的模型）
@@ -2984,6 +3168,9 @@ def anon_task(t, rid, idx, idmap=None):
             o[k] = a_enum(k, t[k])
     if "plan_tier" in t:
         o["plan_tier"] = a_enum("tier", t["plan_tier"])
+    for k in ("chain", "fixes_task"):
+        if isinstance(t.get(k), str):
+            o[k] = (idmap or {}).get(t[k])
     if "model" in t:
         o["model"] = a_model(t["model"])
     if "assist" in t:
@@ -3101,13 +3288,19 @@ def anon_merge(m, rid):
 
 
 def anonymize(runs):
-    out = {}
+    out, idmaps, resolve = {}, {}, origin_resolver(runs)
     for rid, r in runs.items():
-        h = anon_id(rid)
-        idmap = {}
+        idmaps[rid] = {}
         for i, t in enumerate(r["tasks"]):
             if isinstance(t.get("task_id"), str) and t["task_id"]:
-                idmap.setdefault(t["task_id"], "t%d" % (i + 1))
+                idmaps[rid].setdefault(t["task_id"], "t%d" % (i + 1))
+    for rid, r in runs.items():
+        h, idmap = anon_id(rid), dict(idmaps[rid])
+        for oid in [o for t in r["tasks"] for o in [t.get("chain"), t.get("fixes_task")] + [x.get("origin_task_id") for x in found_issues(t)]]:
+            got = resolve(rid, oid)
+            if isinstance(got, tuple) and oid not in idmap:  # an origin in another run keeps pointing there
+                there = idmaps[got[0]][got[1]["task_id"]]
+                idmap[oid] = there if got[0] == rid else "%s/%s" % (anon_id(got[0]), there)
         out[h] = {"run": anon_run(r["run"], h, idmap) if r["run"] else None,
                   "tasks": [anon_task(t, h, i + 1, idmap) for i, t in enumerate(r["tasks"])],
                   "merges": [anon_merge(m, h) for m in r.get("merges") or []],
@@ -3137,7 +3330,7 @@ def export_anon(runs, corrupt, raw):
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NESTED_KEYS = {
     "issues": {"review", "integration", "user", "severity_max", "severity_by_stage"},
-    "independent_review": {"ran", "trigger", "findings", "major"},
+    "independent_review": {"ran", "trigger", "findings", "major", "reviewer"},
     "score": set(SCORE_DIMS),
     # S2 (wave 1): the separate delivery facts record.py writes
     "delivery": {"exited", "committed", "claimed", "accepted", "integrated", "items_done", "items_remaining"},
@@ -3340,6 +3533,17 @@ def start_run(directory, rid):
     except OSError as e:
         res["problems"].append("没有写入 %s：%s" % (path, e))
         return res
+    res["open_runs"] = sorted(r.get("rid", k) for k, r in runs.items() if r["tasks"]
+                              and not any((r["run"] or {}).get(x) is not None for x in ("ended_at", "integration_pass")))
+    close = [x for x in res["open_runs"] if os.path.isfile(os.path.join(directory, x + ".tasks.json"))]
+    if close:
+        res["warnings"].append("%d 个旧 run 有任务记录但没有收口（还在跑的不用管）：%s"
+                               % (len(close), "；".join("python3 %s close --runs %s --run %s --file <run 判断.json>"
+                                                       % (os.path.join(SKILL_DIR, "scripts", "record.py"), directory, x) for x in close)))
+    bare = [x for x in res["open_runs"] if x not in close]
+    if bare:
+        res["warnings"].append("%d 个旧 run 没有收口，也没有登记表，close 用不了：%s。按 metrics-schema.md“run 记录”补一条 run 行"
+                               % (len(bare), "、".join(bare)))
     copies = other_copies(ver)
     if copies:
         res["warnings"].append("这次记的版本是 %s（%s），但还有别的 hq 副本版本不同：%s。规则按哪份执行，版本就该记哪份，否则按版本"
@@ -3400,7 +3604,7 @@ TASK_FIELD_TYPES = {
     "est_min": "num0", "actual_min": "num0", "cost_usd": "num0", "unit_min_est": "num0", "overhead_min": "num0",
     "test_min": "num0", "review_wait_min": "num0",
     "user_manual_adjust": "bool", "scope_violation": "bool", "drift": "bool", "resplit": "bool",
-    "flags": "strs", "dispatched_at": "ts", "finished_at": "ts",
+    "flags": "strs", "chain": "str", "fixes_task": "str", "cost_missing_reason": "str", "revised_at": "ts", "dispatched_at": "ts", "finished_at": "ts",
 }
 RUN_FIELD_TYPES = {
     "run_id": "str", "project": "str", "goal": "str", "plugin_version": "str", "plugin_version_at_start": "str",
@@ -3409,7 +3613,7 @@ RUN_FIELD_TYPES = {
     "tasks": "int0", "max_concurrency": "int0", "throttle_events": "int0", "autonomy_stops": "int0",
     "decisions": "int0", "standing_seq": "int0", "recommended_next": "int0", "concurrency_limit": "int0",
     "reserved_slots": "int0",
-    "integration_pass": "bool", "from_recommendation": "bool",
+    "integration_pass": "bool", "from_recommendation": "bool", "cancelled_tasks": "strs", "handed_off_tasks": "strs",
 }
 MERGE_FIELD_TYPES = {
     "run_id": "str", "batch_id": "str", "group_seq": "int0", "shards_n": "int0", "verify_runs": "int0",
@@ -3483,6 +3687,29 @@ def _shape_problems(where, rec):
     return out
 
 
+def undelivered(t):
+    """An aborted task that handed in nothing (no_changes, never committed or claimed): there was nothing to review.
+    Only a task honestly recorded as failed counts; anything delivered still needs its review."""
+    dl = t.get("delivery") if isinstance(t.get("delivery"), dict) else {}
+    sent = any(x.get("status") in ("DONE", "PARTIAL") for x in _dicts(t.get("dispatch_attempts")))
+    return (t.get("review_outcome") == "failed" and t.get("verify_pass") is False and dl.get("claimed") is None and not sent
+            and dl.get("accepted") is not True and (dl.get("committed") in (None, "none") or dl.get("committed") is False))
+
+
+def judgement_problems(t):
+    """Judgement fields a finished task must carry (record.py finish and close): left out, they read as "no problem"."""
+    where = "[task %s]" % t.get("task_id")
+    i = t.get("issues") if isinstance(t.get("issues"), dict) else {}
+    lack = [k for k in ("drift", "user_corrections") if t.get(k) is None]
+    if any(i.get(k) is None for k in STAGES + ("severity_max",)):
+        lack.insert(0, "issues（review/integration/user 和 severity_max 四项）")
+    out = ["%s 缺 %s：没有问题也要写明（issues 各项 0 和 none、drift=false、user_corrections=0）" % (where, "、".join(lack))] if lack else []
+    fn, rv = num((ir_rec(t) or {}).get("findings")), num(i.get("review"))
+    if not is_review(t) and fn is not None and rv is not None and rv < fn:
+        out.append("%s issues.review=%s 小于 independent_review.findings=%s：审核发现的都要计入 issues.review" % (where, f(rv), f(fn)))
+    return out
+
+
 def check_task(t):
     where = "[task %s]" % (t.get("task_id") if isinstance(t.get("task_id"), str) else "?")
     out = _shape_problems(where, t)
@@ -3528,7 +3755,7 @@ def check_task(t):
         out.append("%s 没有 task_id（无法去重、无法核对，也归不了审核发现的问题）" % where)
     out += _type_problems(where, t, TASK_FIELD_TYPES)
     out += _type_problems(where, i, {k: "int0" for k in STAGES}, "issues.")
-    out += _type_problems(where, ir, {"ran": "bool", "findings": "int0", "major": "int0"}, "independent_review.")
+    out += _type_problems(where, ir, {"ran": "bool", "findings": "int0", "major": "int0", "reviewer": "str"}, "independent_review.")
     dl = t.get("delivery") if isinstance(t.get("delivery"), dict) else {}
     out += _type_problems(where, dl, {"exited": "bool", "accepted": "bool", "integrated": "bool",
                                       "items_done": "strs", "items_remaining": "strs"}, "delivery.")
@@ -3562,7 +3789,9 @@ def check_task(t):
                    % (where, json.dumps(vp, ensure_ascii=False)))
     if vp is False and t.get("review_outcome") in ("pass", "pass_with_fixes"):
         out.append("%s review_outcome=%s 但 verify_pass=false：验证没通过的任务不能审核通过" % (where, t["review_outcome"]))
-    if t.get("verify_level") == "high" and ir.get("ran") is not True:
+    if undelivered(t) or is_review(t):       # 没有东西可审；审核任务自己不再派人审
+        pass
+    elif t.get("verify_level") == "high" and ir.get("ran") is not True:
         out.append("%s verify_level=high 的任务没有做独立审核（independent_review.ran 不是 true）" % where)
     elif ir.get("ran") is False:
         out.append("%s independent_review.ran=false：触发了独立审核却没做" % where)
@@ -3574,7 +3803,7 @@ def task_warnings(t, run):
     where = "[task %s]" % (t.get("task_id") if isinstance(t.get("task_id"), str) else "?")
     out = []
     ir = t.get("independent_review") if isinstance(t.get("independent_review"), dict) else {}
-    if t.get("verify_level") != "high" and ir.get("ran") is not True:
+    if t.get("verify_level") != "high" and ir.get("ran") is not True and not undelivered(t):
         if t.get("risk") == "high":
             out.append("%s risk=high 而没有做独立审核：verify_level 不是 high 时按规则不强制，确认风险评估" % where)
         elif t.get("tier") in ("T3", "T4") and not ir:
@@ -3614,10 +3843,11 @@ def check_merge(m):
     return _type_problems(where, m, MERGE_FIELD_TYPES)
 
 
-def reference_findings(r):
+def reference_findings(r, resolve=None):
     """(problems, warnings) for references between the records of one run: found_issues[].origin_task_id,
     resplit_from, capability_gaps[].task_id and merge shards must name a task of this run (A-05: an origin that was
-    never recorded used to vanish from every major count)."""
+    never recorded used to vanish from every major count). resolve(oid): finds origins in other runs; an origin there
+    that was not read, or a handed-off task its next run has not recorded yet, only produces a reminder."""
     ids = {t["task_id"] for t in r["tasks"] if isinstance(t.get("task_id"), str) and t["task_id"]}
     show = lambda v: json.dumps(v, ensure_ascii=False)
     probs, warns = [], []
@@ -3631,6 +3861,12 @@ def reference_findings(r):
             if o is None or o == "":
                 warns.append("%s found_issues[%d] 没有 origin_task_id：这个%s问题归不到来源任务"
                              % (where, j, " major " if x.get("severity") == "major" else ""))
+            elif isinstance(o, str) and o not in ids and resolve and resolve(o):
+                pass
+            elif isinstance(o, str) and o not in ids and o in handed_off(r):
+                warns.append("%s found_issues[%d].origin_task_id=%s 已交给下一批：下一批收尾后才归得到来源" % (where, j, show(o)))
+            elif isinstance(o, str) and o not in ids and "/" in o and not any(o.startswith(x[1] + "/") for x in r.get("known") or ()):
+                warns.append("%s found_issues[%d].origin_task_id=%s 指向别的 run，这次读到的记录里没有它，没有核对" % (where, j, show(o)))
             elif not isinstance(o, str) or o not in ids:
                 probs.append("%s found_issues[%d].origin_task_id=%s 不是本 run 记录里的任务：补上来源任务的 task 行，"
                              "或改正编号" % (where, j, show(o)))
@@ -3746,9 +3982,10 @@ def check_run(files, rid, fill_version=None, task_ids=None, project=None):
     used by several projects."""
     filled, notes, err = fill_run_version(files, rid, fill_version) if fill_version else ({}, [], None)
     runs, _ = load(files)
-    cands = [r for k, r in runs.items() if r.get("rid", k) == rid and (r["run"] is not None or r["tasks"])]
+    keys = [k for k, r in runs.items() if r.get("rid", k) == rid and (r["run"] is not None or r["tasks"])]
     if project is not None:
-        cands = [r for r in cands if run_project(r) == project]
+        keys = [k for k in keys if run_project(runs[k]) == project]
+    cands = [runs[k] for k in keys]
     problems, warnings = ([err] if err else []), list(notes)
     res = {"run_id": rid, "ok": False, "tasks": 0, "filled": filled, "version_source": "--fill-version" if filled else None,
            "problems": problems, "warnings": warnings, "records": None, "quarantined": 0}
@@ -3787,7 +4024,8 @@ def check_run(files, rid, fill_version=None, task_ids=None, project=None):
         warnings += task_warnings(t, r["run"])
     for m in r.get("merges") or []:
         problems += check_merge(m)
-    rp, rw = reference_findings(r)
+    resolve = origin_resolver(runs)
+    rp, rw = reference_findings(r, lambda oid: resolve(keys[0], oid))
     problems += rp
     warnings += rw
     problems += stray_records(files, rid)
@@ -3815,7 +4053,7 @@ def render_check_run(res):
 
 # ---------- --lint: cross-run data-hygiene warnings (read-only) ----------
 LINT_TASK_ENUMS = ("risk", "kind", "verify_level", "review_outcome")
-LINT_KINDS = ("corrupt_lines", "key_sparse", "missing_score", "invalid_enum", "unknown_key",
+LINT_KINDS = ("missing_records", "extra_records", "not_an_object", "corrupt_lines", "key_sparse", "missing_score", "invalid_enum", "unknown_key",
               "review_mismatch", "review_conflict", "missing_review_rounds", "missing_run_meta")
 MULTI_ROUND_REV_RE = re.compile(r"(?:^|[-_])R[2-9]\d*(?:$|[-_])", re.I)
 
@@ -3829,7 +4067,9 @@ def lint_runs(runs, corrupt):
     4. origin_task_id referenced by found_issues lacking independent_review (ran=true) or mismatching findings/major counts;
     5. missing review_rounds on non-review tasks that had rework, independent_review.ran=true, or multi-round review tasks;
     6. missing run.project or task.host metadata;
-    7. hand-written review fields that contradict severity_by_round (review_conflicts).
+    7. hand-written review fields that contradict severity_by_round (review_conflicts);
+    8. task lines missing or extra against the run line's `tasks` (the same count --check-run compares);
+    9. capability_gaps items that are not objects (every count skips them).
     """
     all_tasks = [t for r in runs.values() for t in r["tasks"]]
     cov = coverage(all_tasks)
@@ -3845,8 +4085,33 @@ def lint_runs(runs, corrupt):
     for k in cov["key_sparse"]:
         add_w("key_sparse", "关键字段 %s 覆盖率 %s（< 50%%）" % (k, f(cov["fields"][k]["rate"], "p")), field=k)
 
+    resolve, order = origin_resolver(runs), run_order(runs)
+    attr, reviewers = {}, {}  # (run key, task_id) -> what reviews of any run found there / the review tasks
+    for rid, r in runs.items():
+        for t in r["tasks"]:
+            for x in found_issues(t):
+                got = resolve(rid, x.get("origin_task_id"))
+                if not isinstance(got, tuple) or got[1] is t:
+                    continue
+                at = (got[0], got[1]["task_id"])
+                slot = attr.setdefault(at, {"findings": 0, "major": 0})
+                slot["findings"] += 1
+                slot["major"] += x.get("severity") == "major"
+                reviewers.setdefault(at, set()).add(t.get("task_id") if isinstance(t.get("task_id"), str) and t["task_id"] else str(id(t)))
+
+    def up_to(rid, oid):
+        """Findings on a task that several runs recorded (handed off in between), this run and the earlier ones."""
+        at = [(k, oid) for k in runs if k == rid or order[k] < order[rid] and run_project(runs[k]) == run_project(runs[rid])
+              and oid in handed_off(runs[k])]
+        return tuple(sum(attr.get(x, {}).get(k, 0) for x in at) for k in ("findings", "major"))
+
     for rid, r in runs.items():
         run = r["run"]
+        rc = record_check(run, r["tasks"])
+        for k, what in (("missing", "缺"), ("extra", "多")):
+            if rc[k]:
+                add_w(k + "_records", "[%s/run] %s %s 条 task 记录：run 行 tasks=%s，实有 %d 条"
+                      % (rid, what, f(rc[k], "d"), f(rc["declared"], "d"), rc["recorded"]), rid, None, "tasks")
         if isinstance(run, dict) and not (isinstance(run.get("project"), str) and run["project"].strip()):
             add_w("missing_run_meta", "[%s/run] 缺少 project（不同项目的同名 run 将无法区分）" % rid,
                   rid, None, "project")
@@ -3882,6 +4147,7 @@ def lint_runs(runs, corrupt):
         run_d = run or {}
         for j, g in enumerate(run_d.get("capability_gaps") if isinstance(run_d.get("capability_gaps"), list) else []):
             if not isinstance(g, dict):
+                add_w("not_an_object", "[%s/run] capability_gaps[%d] 应是对象，这一项没有计入任何统计" % (rid, j), rid, None, "capability_gaps[%d]" % j)
                 continue
             for bk in sorted(set(g) - LIST_KEYS["capability_gaps"]):
                 fld = "capability_gaps[%d].%s" % (j, bk)
@@ -3895,26 +4161,15 @@ def lint_runs(runs, corrupt):
                     add_w("invalid_enum", "[%s/run] %s=%s 不在取值表内（%s）"
                           % (rid, fld, json.dumps(v, ensure_ascii=False), "/".join(sorted(allowed))), rid, None, fld)
         by_id = {t["task_id"]: t for t in r["tasks"] if isinstance(t.get("task_id"), str) and t["task_id"]}
-        attr = {}
-        reviewers_by_oid = {}
+        reviewers_by_oid = {oid: set(v) for (k, oid), v in reviewers.items() if k == rid}
         for t in r["tasks"]:
             rv_tid = t.get("task_id") if isinstance(t.get("task_id"), str) and t["task_id"] else str(id(t))
-            for x in found_issues(t):
-                oid = x.get("origin_task_id")
-                o = by_id.get(oid) if isinstance(oid, str) else None
-                if o is None or o is t:
-                    continue
-                slot = attr.setdefault(oid, {"findings": 0, "major": 0})
-                slot["findings"] += 1
-                if x.get("severity") == "major":
-                    slot["major"] += 1
-                reviewers_by_oid.setdefault(oid, set()).add(rv_tid)
             if t.get("kind") == "review" and isinstance(t.get("task_id"), str) and MULTI_ROUND_REV_RE.search(rv_tid):
                 stem = re.sub(r"[-_]R[2-9]\d*(?:$|[-_].*)", "", rv_tid, flags=re.I)
                 stem = re.sub(r"^(?:REV|REVIEW)[-_]+", "", stem, flags=re.I)
                 if stem in by_id and stem != rv_tid:
                     reviewers_by_oid.setdefault(stem, set()).add(rv_tid)
-        for oid, expected in attr.items():
+        for oid, expected in [(o, e) for (k, o), e in attr.items() if k == rid]:
             o = by_id[oid]
             where = "[%s/%s]" % (rid, oid)
             ir = ir_rec(o)
@@ -3924,7 +4179,7 @@ def lint_runs(runs, corrupt):
                       % (where, expected["findings"], expected["major"]), rid, oid, "independent_review")
                 continue
             ir_f, ir_m = num(ir.get("findings")), num(ir.get("major"))
-            if ir_f != expected["findings"] or ir_m != expected["major"]:
+            if (ir_f, ir_m) not in ((expected["findings"], expected["major"]), up_to(rid, oid)):
                 add_w("review_mismatch",
                       "%s independent_review 计数（findings=%s, major=%s）与 found_issues 归因计数（findings=%d, major=%d）不匹配"
                       % (where, f(ir_f, "d"), f(ir_m, "d"), expected["findings"], expected["major"]),
