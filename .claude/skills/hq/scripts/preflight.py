@@ -39,8 +39,31 @@ AUTH_DEFAULTS = {
     "remote_concurrency": 4,
     "max_subtasks": 12,
     "worker_clis": [],
-    "runs_persist": None,  # local default off; cloud sessions ask once when unset
+    "runs_persist": None,  # local default off; cloud sessions default to branch when unset
     "ci": {"prefer": "local", "push_triggers": [], "push_policy": "batch"},
+    "standing": {"auto_continue": False},
+    "federated": {
+        "enabled": False,
+        "auto_relay": True,
+        "push_policy": "branch",
+        "lock_file": ".hq/federated-locks.json",
+        "handoff_file": ".hq/handoff-hq.md",
+        "hq_exclusive_files": [".hq/LEDGER.md", ".hq/federated-locks.json", "BOARD.md"],
+        "convergent_files": [],
+        "host_concurrency": {},
+        "pending_ttl_h": 24,
+        "dispatch_branch": "hq/dispatch",
+        "dispatch_where": "auto",
+        "dispatch_max_local": 2,
+        "dispatch_max": 3,
+        "dispatch_max_platform": {},
+        "dispatch_interval_s": 20,
+        "dispatch_notify": True,
+        "auto_watch": "auto",
+        "relay_max_round": 5,
+        "relay_max_total": 20,
+        "relay_max_failures": 3,
+    },
     "docs_root": "docs",
 }
 MANUAL_TRIGGERS = {"workflow_dispatch", "workflow_call", "repository_dispatch"}
@@ -97,46 +120,66 @@ def is_placeholder(v):
     return isinstance(v, str) and v.startswith("<") and v.endswith(">")
 
 
+def _coerce(default, val):
+    if isinstance(default, bool) and isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("true", "yes", "on"):
+            return True
+        if low in ("false", "no", "off"):
+            return False
+    return val
+
+
 def read_playbook(repo):
     path = os.path.join(repo, ".hq", "PLAYBOOK.md")
     text = read(path)
     out = {"path": path, "exists": text is not None}
     auth = json.loads(json.dumps(AUTH_DEFAULTS))
     if text is None:
-        out.update(auth=auth, set=[], errors=[],
+        out.update(auth=auth, set=[], set_nested={}, errors=[],
                    template=os.path.join(SKILL_ROOT, "references", "playbook-template.md"))
         return out
     ac = load_module("assist_config", "assist-config.py")
     block, first = fenced_yaml(text)
     tree, errs, _ = ac.parse_yaml(block, first) if block else ({}, [], {})
     given = []
+    set_nested = {}
+    nested_keys = ("ci", "standing", "federated")
     for k in AUTH_DEFAULTS:
-        if k not in tree:
+        if k not in tree or k in nested_keys:
             continue
         v = tree[k]
-        if k == "ci" and isinstance(v, dict):
-            for ck, cv in v.items():
+        if not is_placeholder(v):
+            auth[k] = _coerce(AUTH_DEFAULTS[k], v)
+            given.append(k)
+    for k in nested_keys:
+        if isinstance(tree.get(k), dict):
+            sub_set = []
+            for ck, cv in tree[k].items():
                 if not is_placeholder(cv):
-                    auth["ci"][ck] = cv
+                    if ck in auth[k]:
+                        auth[k][ck] = _coerce(auth[k][ck], cv)
+                    else:
+                        auth[k][ck] = cv
+                    sub_set.append(ck)
             given.append(k)
-        elif not is_placeholder(v):
-            auth[k] = v
-            given.append(k)
-    for k in ("federated", "scale_out", "cost_weight"):
+            set_nested[k] = sub_set
+    for k in ("scale_out", "cost_weight"):
         if isinstance(tree.get(k), dict):
             auth[k] = tree[k]
             given.append(k)
-    out.update(auth=auth, set=given, errors=["第 %d 行：%s" % (n, m) for n, m in errs])
+    out.update(auth=auth, set=given, set_nested=set_nested, errors=["第 %d 行：%s" % (n, m) for n, m in errs])
     return out
 
 
 def read_ledger(repo):
     path = os.path.join(repo, ".hq", "LEDGER.md")
     text = read(path)
-    out = {"path": path, "exists": text is not None, "mode": None, "skill_path": None, "batch": None}
+    out = {"path": path, "exists": text is not None, "mode": None, "skill_path": None, "batch": None,
+           "auto_continue": None, "auto_watch": None}
     if text:
         head = "\n".join(text.splitlines()[:8])
-        for key in ("mode", "skill_path", "batch"):
+        for key in ("mode", "skill_path", "batch", "auto_continue", "auto_watch"):
             m = re.search(r"(?:^|\|)\s*%s:\s*([^|\n]*?)\s*(?=\||$)" % key, head, re.M)
             if m and m.group(1) and not m.group(1).startswith("<"):
                 out[key] = m.group(1)

@@ -1,6 +1,6 @@
 ---
 name: hq
-description: 司令部模式（HQ）：当前会话当总指挥，把较大目标拆成任务图，按难度给子会话选“能一次做对前提下最省”的模型和思考深度、选云端或本地、按资源控并发，自主派发、监控、审核归并并记录用量供复盘。用户输入 /hq、说“司令部模式”“总指挥”“帮我统筹/编排/并行推进”，或给出要拆成多个子任务的较大目标时使用。模式与命令：--stay 常驻；--fed 联邦、--pack 外部任务包、--lock/--sync/--unlock/--handoff 及粘贴的【HQ …】卡片；--report 出汇报；--stop 安全停下；--backlog 按计划执行；--assist 辅助执行者；--coordinate 只统筹；--update 升级。一两步就能做完的小事不要用。
+description: 司令部模式（HQ）：当前会话当总指挥，把较大目标拆成任务图，按难度给子会话选“能一次做对前提下最省”的模型和思考深度、选云端或本地、按资源控并发，自主派发、监控、审核归并并记录用量供复盘。用户输入 /hq、说“司令部模式”“总指挥”“帮我统筹/编排/并行推进”，或给出要拆成多个子任务的较大目标时使用。模式与命令：--stay（--auto 连续推进）、--watch、--fed、--pack、--lock/--sync/--unlock/--handoff 及【HQ …】卡片、--report、--stop、--backlog、--assist、--coordinate、--update。一两步就能做完的小事不要用。
 license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orchestrator/blob/main/LICENSE)"
 ---
 
@@ -33,7 +33,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
    |---|---|
    | `/hq --report [final]`、`/hq --stop [--push\|--no-push\|--now]`；“出汇报”“出同步卡片”“安全停下”“收口并推送” | `references/modes/report-stop.md` |
    | `/hq --update`、“升级 hq”（`/hq update …` 不带 `--` 是普通目标） | `references/update.md` |
-   | `/hq --dispatch …`、`/hq --sync --status`、`/hq --sync --watch`、不带卡片的 `/hq --sync` | `references/dispatch.md` |
+   | `/hq --dispatch …`（含 `--preflight`、`--setup [--watch]`）、`/hq --watch [off]`、`/hq --sync --status`、`/hq --sync --watch`、不带卡片的 `/hq --sync` | `references/dispatch.md` |
    | `/hq --lock`、`/hq --sync`、`/hq --unlock <id>`、`/hq --handoff`；粘贴的【HQ 开工报备】【HQ 同步汇报卡片】【HQ 释放锁报备】 | `references/modes/federated.md` |
    | `/hq --coordinate [off]`（不带目标）；“主会话只做统筹”“退出只统筹” | `references/modes/coordinate.md` |
    | `/hq --assist-show`；不带目标的 `/hq --assist … --save` 或 `--save-project` | `references/modes/assist.md` |
@@ -44,7 +44,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
    | 参数 / 说法 | 读 |
    |---|---|
-   | `--stay`、“常驻司令部”“常驻 HQ”；台账头部是 `mode: standing` 的恢复 | `references/modes/standing.md` |
+   | `--stay [--auto [off]]`、“常驻司令部”“常驻 HQ”；台账头部是 `mode: standing` 的恢复 | `references/modes/standing.md` |
    | `--backlog [清单] [版本或任务]`、“执行 R1” | `references/modes/backlog.md` |
    | `--fed`、`--pack [N]`、“联邦模式”“拉一批并行任务” | `references/modes/federated.md`（带 `--publish` 再读 `references/dispatch.md`） |
    | `--coordinate`（带目标），或台账头部是 `coordinate: on` | `references/modes/coordinate.md` |
@@ -203,14 +203,14 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 ## 第 9 步：记录数据与小结
 
 记录用 `scripts/record.py`：主会话只填判断类字段；**不为记录数据额外派子会话**；字段含义见 `references/metrics-schema.md`（复盘或排查时才读）。写完运行 `scripts/metrics.py --lint` 确认本批没有告警，并回填本批关闭的历史 `followups.fixed_in`。
-- **收尾**（硬性，逐个任务）：任务合入或放弃的同一回合就 `record.py finish --run <run_id> --file <判断.json>` 这一个任务，不攒到批末。写 `task_id` 和判断类字段：`verify_pass`（部分验证写 `"partial"`）、`verify_evidence`、`issues`（`review`/`integration`/`user` 和 `severity_max`）、`review_outcome`、`user_corrections`、`drift`/`drift_note`、`notes`；按需加 `tokens`/`cost_usd`（`worker_usage` 读，拿不到写 null，B 通道另写 `cost_missing_reason`；`tokens` 不含缓存读取，分不出写 `tokens_incl_cache_read`）、`found_issues`（审核任务）、`followups`、`handoffs`、`derived_tasks`、`checkpoints`、`review_wait_min`、`gate`、`review`。事实字段由脚本补，主会话传了会被拒。审核、集成、修复任务各收尾一条；补旧记录再 `finish` 一次。
-- **选档与审核口径**（硬性）：`review_outcome` 按四值边界——`pass`（无实质问题）、`pass_with_fixes`（仅 minor 且无 major 退回）、`rework`（检出任一 major 或退回 worker 重做/修复，含经 `message_worker` 复用原空闲 worker 原地修复，且退回修 major 重交付须记 `register --retry` 使 `attempts` 加 1）、`failed`（未通过/放弃）；先合入、后批量独立审核的任务完成后须再 `finish` 一次，补全 `independent_review` 并同步更新 `review_outcome` 与 `issues.severity_max`。规则标记（`bias:+1(…)`、`downgrade:user_allowed(-N)`、`assist_unavailable:<原因>` 等）登记时写 `flags`；跨厂商模型写 `<cli>:<模型名>`，辅助执行者记 `assist: <profile>`。
-- 输出的 `alerts` 是运行中告警，按停止条件和 `review-protocol.md` 处理；`record.py status` 随时可看。
-- **事后发现也要记**（硬性）：合入后才发现的问题（主干或 CI 失败、用户指出）当场 `record.py late --run <run> --task <引入它的任务> --stage integration|user --severity major|minor --note <一句话>`，用户事后纠正用 `--correction`；以前的 run 同样补。新建修复任务时填 `fixes_task`，查不到来源就在台账写明。
-- **收口**（每批必须）：`record.py close --run <run_id> --file <run 判断.json>`，只写 `goal`、`integration_pass`、`decisions`、`autonomy_stops`、`throttle_events`、`max_concurrency`、`critical_path_min`、`plugin_version`（未升版则同起始版本）、`capability_gaps`（必写，没有写 `[]`；`blockers.md` 第 6 节）；常驻加 `standing_seq`、`from_recommendation`、`recommended_next`。没开工取消的 `mark --cancelled`，交下批的 `--handed-off`。非零退出补齐；`/hq --handoff` 前必须过。分片每组合入记 `type:"merge"`（`scale-out.md`）。
-- 本地运行另存 `.hq/runs/<run_id>.jsonl` 到 `~/.claude/hq/runs/`（跨项目复盘）。
-- **保存进仓库**（PLAYBOOK `runs_persist`）：`branch` 跑 `scripts/runs-persist.sh save branch`（写专用分支 `hq/runs` 并推送）；退出码 3 留在本地分支下次再推，不改保存方式；退出码 5 有分叉不覆盖，列给用户决定。`commit` 跑 `save commit`。云端未设首次汇报问一次（推荐 `branch`），本地默认 `off`。推送按授权表（`--no-push` 用 `save branch --no-push`，远端零写入）。
-- **小结**：在台账“小结”区写 3–5 行要点，把本项目经验更新进 `.hq/PLAYBOOK.md`（≤30 条，附证据）；累计约 5 次运行或 20 个任务提示 `/hq-retro`。
+- **收尾**（硬性，逐个任务）：合入或放弃同回合 `record.py finish --run <run_id> --file <判断.json>`，只填 `task_id` 和判断类字段：`verify_pass`（部分验证 `"partial"`）、`verify_evidence`、`issues`（`review`/`integration`/`user` 和 `severity_max`）、`review_outcome`、`user_corrections`、`drift`/`drift_note`、`notes`；按需加 `tokens`/`cost_usd`（`worker_usage` 读，拿不到写 null，B 通道写 `cost_missing_reason`；`tokens` 不含缓存读取，分不出写 `tokens_incl_cache_read`）、`found_issues`、`followups`、`handoffs`、`derived_tasks`、`checkpoints`、`review_wait_min`、`gate`、`review`。事实由脚本补。审核、集成、修复各收尾一条；补旧记录再 `finish`。
+- **选档与审核口径**（硬性）：`review_outcome` 按四值：`pass`、`pass_with_fixes`（仅 minor）、`rework`（任一 major 或退修，重交付须 `register --retry` 使 `attempts` 加 1）、`failed`（未通过/放弃）；先合后审须再 `finish` 补 `independent_review` 与 `issues.severity_max`。规则标记记 `flags`；跨厂商写 `<cli>:<模型名>`，辅助记 `assist: <profile>`。
+- 输出 `alerts` 按停止条件和 `review-protocol.md` 处理；`record.py status` 随时看；战术决策用 `record.py decision --run <run_id> …` 落盘 `.hq/decisions.jsonl`。
+- **事后发现也要记**（硬性）：合入后问题当场 `record.py late --run <run> --task <任务> --stage integration|user --severity major|minor --note <一句话>`（用户纠正加 `--correction`）。新建修复任务填 `fixes_task`。
+- **收口**（每批必须）：`record.py close --run <run_id> --file <run 判断.json>`，只写 `goal`、`integration_pass`、`decisions`（省则按决策日志自动计）、`autonomy_stops`、`throttle_events`、`max_concurrency`、`critical_path_min`、`plugin_version`、`capability_gaps`（必写，没有写 `[]`）；常驻加 `standing_seq`、`from_recommendation`、`recommended_next`。没开工取消 `--cancelled`，交下批 `--handed-off`。非零退出补齐；`/hq --handoff` 前必过。分片每组合入记 `type:"merge"`。
+- 本地另存 `.hq/runs/<run_id>.jsonl` 到 `~/.claude/hq/runs/`（跨项目复盘）。
+- **保存进仓库**（`runs_persist`）：`branch` 跑 `scripts/runs-persist.sh save branch`（含 `decisions.jsonl`，写 `hq/runs` 并推送；退出码 3 留本地下次再推，退出码 5 分叉不覆盖）；`commit` 跑 `save commit`。云端未设默认 `branch`（首次汇报告知可改 `off`/`commit`），本地默认 `off`。推送按授权表（`--no-push` 用 `save branch --no-push`，远端零写入）。
+- **小结**：台账“小结”写 3–5 行，经验入 `.hq/PLAYBOOK.md`（≤30 条）；约 5 次运行或 20 任务提示 `/hq-retro`。
 
 ## 第 10 步：汇报
 
@@ -218,17 +218,16 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 ## 自主决策与停止条件
 
-**决策协议**（技术方案、用户体验、模型、拆分、重试全部自主决定）：
+**决策协议**（两类边界明确分开，消除保守性误停顿）：
 - 调研力度和决策分量相称：小决策直接看代码库现有约定；影响大的才派调研子会话。
-- 选择顺序：正确性 > 用户体验 > 与代码库的一致性和可维护性 > 简单 > 成本。
-- 两个方案难分高下时，选更容易撤回的那个。
-- 每个决策在台账“决策”区记一行：考虑过哪些方案、选了哪个、为什么。
+- 选择顺序：正确性 > 用户体验 > 与代码库的一致性和可维护性 > 简单 > 成本；难分高下时选更容易撤回的那个。
+- **常规战术决策（Tactical Autonomy，禁止停下询问，必须综合评估按最优策略直接执行并留痕）**：批间下一批零冲突并行任务的挑选、排序、拆合与发布（`auto_continue` 开启时自动推进）；外派 `rework` vs `reclaim` 收回 vs 换策略；衍生小任务的归属与排期；非阻断 Medium/Low 问题立刻修或入待办池；测试失败的根因排查与重试；合入 `hq/integration` 与清理已完全合入的 `hq/*` 分支/worktree；云端未配 `runs_persist` 时默认采用 `branch`；启用/续挂/停止主动轮询 `coord.py wait`。每次做出常规战术决策后调用 `record.py decision --run <run_id> --category <类别> --context <背景> --option <备选> --chosen <选择> --rationale <理由> --rollback-hint <回滚提示>` 追加到 `.hq/decisions.jsonl`，并在台账“决策”区与阶段简报中输出简洁摘要，方便事后审计或纠偏而不打断执行节奏。
 
-**只有以下情况才停下来找用户**（每次计入 `autonomy_stops`）：
-1. 需要密码、密钥、账号、付款，或需要用户在界面上、在自己电脑上操作。
-2. 不可撤回或会影响别人的操作，且没有事先授权：删除数据或分支、部署、强制推送、对外发消息或发布、超出预算。
-3. 需求有歧义，调研后仍判断不了，且猜错的返工代价超过约 1 小时。否则选最可能的解释继续做，把假设记进“决策”区。
-4. 能力缺口影响交付质量或效率（联网、密钥、用户电脑、账号或付费、工具、权限、宿主能力），且当前会话无法自助补救。按 `references/blockers.md` 处理：能自助补救的（会弹审批卡片的工具）直接发起，不先问；补救不了的说清缺什么、影响哪个任务和结论、补救选项（推荐项第一，写代价和耗时）。不得降级完成或跳过；降级只在用户明确选择后才做，并在产物和汇报里显著标注。购买类只说明买什么、为什么、价格、替代办法，绝不代买。
+**必须停下请求用户授权/协助（Hard Stops，不可绕过，每次计入 `autonomy_stops`）**：
+1. 需要密码、密钥、账号、付款，或需要用户在界面上、在自己电脑/真机上人工操作。
+2. 不可逆或影响外部的操作且没有事先授权：未经 PLAYBOOK 授权合入/推送默认分支 `main`、开 PR、强制推送、删除数据或非 `hq/*` 分支、生产部署、对外发消息或发布、修改权限/安全策略/CI 工作流、代签任何人工审核署名（如 `Human-Reviewed-By:`）、超出预算。
+3. 重大产品/业务/架构/合规/定价歧义，调研后仍无法从既有文档与代码推定，且猜错的返工代价超过约 1 小时。否则选最可能的解释继续做，把假设用 `record.py decision` 留痕。
+4. 无法自助补救且阻塞交付质量的能力缺口（联网、密钥、用户电脑、账号或付费、工具、权限、宿主能力），或触发连续真失败/发散型返工上限/超预算等安全刹车。按 `references/blockers.md` 处理：能自助补救的直接发起审批，补救不了的列出缺什么、影响哪个任务和结论、补救选项（推荐项第一，写代价和耗时）；不得降级完成或跳过。购买类只说明买什么、为什么、价格、替代办法，绝不代买。
 
 停下时：把问题攒在一起一次性问，每个问题附推荐选项；同时继续推进不受影响的工作。
 
@@ -244,7 +243,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 | 合入默认分支（含推送） | 问用户 | `merge_default: ask \| auto-if-gates-pass \| hq` | `auto-if-gates-pass`：三项质量门槛都过才自动合；`hq`：主会话按安排决定合到哪个分支（含 main，不开 PR）；`/hq --stop --push` 算本次授权 |
 | 开 PR | 问用户 | `open_pr: auto \| ask \| never` | `never` 永不开 |
 | 只改记录类文件（计划清单、运行记录、状态文档）的推送 | 可直接推 | `ci.push_policy` | 代码改动攒批推；`ci.prefer: local` 时不为跑 CI 推额外分支或开 PR |
-| 运行记录保存进仓库 | 本地 `off`；云端没写时问一次（推荐 `branch`） | `runs_persist: off \| branch \| commit` | `branch` 推专用分支 `hq/runs`，推不上去留在本地分支下次再推 |
+| 运行记录保存进仓库 | 本地 `off`；云端未设默认按 `branch` 写 `hq/runs`（首次汇报告知可改） | `runs_persist: off \| branch \| commit` | `branch` 推专用分支 `hq/runs`（含 `decisions.jsonl`），推不上去留在本地分支下次再推 |
 | 未交付的半成品 | 推备份分支 `hq/wip-<run_id或会话id>` | — | 任何情况下不推默认分支 |
 | 禁止推送（`--no-push`，或用户说不推） | — | 本次命令 | 所有收尾出口（含运行记录归档、`hq/wip-*` 备份、F 会话分支）远端写入为零：只做本地提交，汇报写本地 SHA 和路径 |
 | 清理 worktree 和临时分支 | 合入后自动 | — | 只清理已交付、且提交能从保留的引用（已合入的分支、已推送的远程分支）恢复的；未交付的（W 的 `commit_failed`/`commit_blocked`、没推上去的提交、`--no-push` 下的本地提交）不清理，汇报写本地 SHA 和路径 |
@@ -266,7 +265,7 @@ license: "Apache-2.0 with Commons Clause v1.0 (https://github.com/lostoy0/hq-orc
 
 ```markdown
 # HQ 台账 — <目标>
-mode: single/standing | skill_path: <常驻时填> | batch: <常驻时填> | 总目标: <常驻时填>
+mode: single/standing | auto_continue: on/off | skill_path: <常驻时填> | batch: <常驻时填> | 总目标: <常驻时填>
 run_id: <run_id> | 自主级别: 自动（停止条件 1–4）| merge_default: ask | open_pr: ask | budget_usd: - | assist: off | federated: off
 宿主: claude-code/codex/dsh/opencode/antigravity/cursor/other（降级） | 环境: 云端/本地 | 通道: A,B,C,D,W,F | 仓库: <remote> 基线 <branch>@<sha> | 预算: 远程≤4 失败≤2
 资源基线: <resources.sh 输出>
@@ -281,6 +280,9 @@ run_id: <run_id> | 自主级别: 自动（停止条件 1–4）| merge_default: 
 ## 待办池（常驻模式：标题 | 来源 | 预计档位/用时，新的在上；要本地会话做的标 needs_local 和交接文件）
 ## 历史批次（常驻模式：每批一行 run_id | 目标 | 结果 | 分支）
 ## 决策（方案 | 选择 | 理由）
+<!-- hq:decisions -->
+（摘要由 `record.py ledger --run <run_id> --write .hq/LEDGER.md` 从 `.hq/decisions.jsonl` 渲染在这两行之间，不手写）
+<!-- /hq:decisions -->
 ## 能力缺口（kind | 受影响任务 | 证据 | 推荐补救 | 状态 | 解决方式；预检通过也写一行）
 ## 待问用户（攒齐一次问，附推荐选项）
 ## 调档、交接与衍生任务

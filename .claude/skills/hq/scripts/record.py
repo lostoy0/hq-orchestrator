@@ -12,6 +12,10 @@
   record.py late     --run <run_id> --task <任务号> [--stage integration|user --severity major|minor] [--correction]
                      --note <一句话>
   record.py close    --run <run_id> --file <run 判断.json|->
+  record.py decision [--run <run_id>] [--runs .hq/runs] [--file <决策.json|->] | --category <类别> --context <背景>
+                     --option <备选>… --chosen <选择> --rationale <理由> [--scope batch|task] [--task <任务号>]
+                     [--reversible | --irreversible] [--rollback-hint <回滚提示>]
+  record.py decision --list [--run <run_id> | --all-runs] [--category <类别>] [--task <任务号>] [--markdown]
   record.py ledger   --run <run_id> [--write .hq/LEDGER.md]
   record.py show     --run <run_id> [--task <任务号>]
 
@@ -40,7 +44,8 @@
 先按登记表里的任务号跑 metrics.py --check-run 的同一套检查，并核对已合入的任务记了 integrated=true、独立审核都有轮数、
 判断类字段没漏，全部通过才写入。capability_gaps 必须写（没有缺口写 []）。有问题退出码 1；执行 /hq --handoff 前也要先通过这一步。
 
-台账（ledger）：任务表由登记表和记录渲染，写在台账的 <!-- hq:tasks --> 与 <!-- /hq:tasks --> 之间，其余手写区不动。
+台账（ledger）：任务表由登记表和记录渲染，写在台账的 <!-- hq:tasks --> 与 <!-- /hq:tasks --> 之间；存在 <!-- hq:decisions --> 与 <!-- /hq:decisions --> 时，一并渲染本 run 的自主决策摘要（来自 .hq/decisions.jsonl），其余手写区不动。
+决策（decision）：结构化记录常规战术自主决策到 .hq/decisions.jsonl（随 runs-persist.sh 持久化）；close 未显式传 decisions 时按本 run 日志条数回填。
 
 只用标准库。退出码：0 成功；1 校验没通过（finish、close 都什么都没写）；2 输入错误。
 """
@@ -57,7 +62,13 @@ from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA = "hq-tasks/1"
+DECISION_SCHEMA = "hq-decision/1"
+DECISION_CATEGORIES = ("batch_plan", "tier_selection", "rework_or_reclaim", "review_triage", "derived_task",
+                       "test_recovery", "merge_cleanup", "persistence", "watch_control", "other")
+DECISION_KEYS = {"schema", "timestamp", "run_id", "scope", "task_id", "category", "context", "options_considered",
+                 "chosen", "rationale", "reversible", "rollback_hint"}
 MARK_BEGIN, MARK_END = "<!-- hq:tasks -->", "<!-- /hq:tasks -->"
+DEC_BEGIN, DEC_END = "<!-- hq:decisions -->", "<!-- /hq:decisions -->"
 
 
 def _load(name, fn):
@@ -1393,6 +1404,10 @@ def cmd_close(a):
     for how in CLOSED:
         run[how + "_tasks"] = [tid for tid in reg["order"] if reg["tasks"][tid].get("closed_as") == how]
     run.update(doc)
+    if doc.get("decisions") is None:
+        logged = len(load_decisions(a, run_id=a.run))
+        if logged > 0:
+            run["decisions"] = logged
     peak, said = measured_peak(a, reg, rows), run.get("max_concurrency")
     if said is None and peak or metrics.num(said) is not None and peak > said:
         run["max_concurrency"] = peak
@@ -1484,6 +1499,170 @@ def render_table(reg, fs, rows):
     return "\n".join(L)
 
 
+# ---------- decisions ----------
+def decisions_path(a):
+    explicit = getattr(a, "decisions_file", None)
+    if explicit:
+        return explicit
+    return os.path.join(os.path.dirname(os.path.normpath(a.runs)), "decisions.jsonl")
+
+
+def _read_jsonl(path):
+    items = []
+    if not os.path.isfile(path):
+        return items
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(d, dict):
+                    items.append(d)
+    except OSError:
+        return items
+    return items
+
+
+def load_decisions(a, run_id=None, all_runs=False, category=None, task=None):
+    paths = [decisions_path(a)]
+    if getattr(a, "cmd", None) == "decision" and getattr(a, "list", False) and not getattr(a, "decisions_file", None):
+        arch = os.path.join(os.path.dirname(os.path.normpath(a.runs)), "decisions-archive.jsonl")
+        if os.path.isfile(arch):
+            paths.append(arch)
+    seen, out = set(), []
+    for p in paths:
+        for d in _read_jsonl(p):
+            key = (d.get("timestamp"), d.get("run_id"), d.get("task_id"), d.get("category"), d.get("chosen"))
+            if key in seen:
+                continue
+            seen.add(key)
+            if not all_runs and run_id and d.get("run_id") != run_id:
+                continue
+            if category and d.get("category") != category:
+                continue
+            if task and d.get("task_id") != task:
+                continue
+            out.append(d)
+    return out
+
+
+def validate_decision(d):
+    probs = []
+    if not isinstance(d, dict):
+        return ["决策记录应是 JSON 对象"]
+    extra = sorted(set(d) - DECISION_KEYS)
+    if extra:
+        probs.append("有不认识的字段: %s" % "、".join(extra))
+    for k, mx in (("run_id", 120), ("scope", 80), ("category", 60), ("context", 1000), ("chosen", 500), ("rationale", 1000)):
+        v = d.get(k)
+        if not isinstance(v, str) or not v.strip():
+            probs.append("缺必填字符串字段 %s" % k)
+        elif len(v) > mx:
+            probs.append("%s 超过 %d 字" % (k, mx))
+    tid = d.get("task_id")
+    if tid is not None and (not isinstance(tid, str) or not tid.strip() or len(tid) > 120):
+        probs.append("task_id 应为非空字符串（≤120 字）或 null")
+    if d.get("category") in (None, "") or d.get("category") not in DECISION_CATEGORIES:
+        probs.append("category 须为 %s 之一" % "/".join(DECISION_CATEGORIES))
+    opts = d.get("options_considered")
+    if not isinstance(opts, list) or not opts or len(opts) > 20 or not all(isinstance(x, str) and x.strip() for x in opts):
+        probs.append("options_considered 应为 1–20 项的非空字符串数组")
+    rev = d.get("reversible")
+    if not isinstance(rev, bool):
+        probs.append("reversible 应为 true 或 false")
+    rb = d.get("rollback_hint")
+    if not isinstance(rb, str) or len(rb) > 500:
+        probs.append("rollback_hint 应为字符串（≤500 字）")
+    elif rev is True and not rb.strip():
+        probs.append("reversible=true 时必须填写 rollback_hint（如何撤回/回滚）")
+    return probs
+
+
+def render_decisions(items):
+    if not items:
+        return "（本批暂无已记录的自主决策）"
+    L = ["| 时间 | 范围/任务 | 类别 | 选择 | 理由 | 可撤回 / 回滚 |",
+         "|------|-----------|------|------|------|---------------|"]
+    for d in items:
+        who = "%s/%s" % (d.get("scope") or "-", d.get("task_id")) if d.get("task_id") else (d.get("scope") or "-")
+        rev = "是：%s" % d.get("rollback_hint") if d.get("reversible") else ("否" + ("（%s）" % d.get("rollback_hint") if d.get("rollback_hint") else ""))
+        L.append("| %s |" % " | ".join(cell(x) for x in (d.get("timestamp"), who, d.get("category"), d.get("chosen"), d.get("rationale"), rev)))
+    return "\n".join(L)
+
+
+def cmd_decision(a):
+    path = decisions_path(a)
+    if a.list:
+        if not a.all_runs and not a.run:
+            die("decision --list 需指定 --run <run_id> 或 --all-runs")
+        items = load_decisions(a, run_id=a.run, all_runs=a.all_runs, category=a.category, task=a.task)
+        if a.markdown:
+            print(render_decisions(items))
+        else:
+            print(json.dumps({"ok": True, "file": path, "count": len(items), "decisions": items}, ensure_ascii=False, indent=2))
+        return 0
+    if not a.run:
+        die("记录决策需指定 --run <run_id>")
+    if a.file:
+        raw = read_input(a.file)
+        if not isinstance(raw, dict):
+            die("decision --file 应是一个 JSON 对象")
+        d = dict(raw)
+        d.setdefault("schema", DECISION_SCHEMA)
+        d.setdefault("timestamp", now())
+        d.setdefault("run_id", a.run)
+        if "task_id" not in d:
+            d["task_id"] = a.task or None
+        if not d.get("scope"):
+            d["scope"] = "task" if d.get("task_id") else "batch"
+        if "rollback_hint" not in d:
+            d["rollback_hint"] = ""
+    else:
+        if a.reversible and a.irreversible:
+            die("--reversible 和 --irreversible 不能同时指定")
+        opts = [x.strip() for x in (a.option or []) if x.strip()]
+        if a.options:
+            s = a.options.strip()
+            if s.startswith("["):
+                try:
+                    parsed = json.loads(s)
+                except ValueError as e:
+                    die("--options JSON 解析失败：%s" % e)
+                if not isinstance(parsed, list) or not all(isinstance(x, str) for x in parsed):
+                    die("--options 应为字符串数组或逗号分隔文本")
+                opts.extend(x.strip() for x in parsed if x.strip())
+            else:
+                opts.extend(x.strip() for x in s.split(",") if x.strip())
+        d = {
+            "schema": DECISION_SCHEMA,
+            "timestamp": now(),
+            "run_id": a.run,
+            "scope": a.scope or ("task" if a.task else "batch"),
+            "task_id": a.task or None,
+            "category": a.category,
+            "context": a.context,
+            "options_considered": opts,
+            "chosen": a.chosen,
+            "rationale": a.rationale,
+            "reversible": False if a.irreversible else True,
+            "rollback_hint": a.rollback_hint or "",
+        }
+    probs = validate_decision(d)
+    if probs:
+        die("决策记录校验没通过，未写入：\n  - " + "\n  - ".join(probs))
+    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(d, ensure_ascii=False) + "\n")
+    count_in_run = len(load_decisions(a, run_id=d["run_id"]))
+    print(json.dumps({"ok": True, "file": path, "count_in_run": count_in_run, "decision": d}, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_ledger(a):
     reg = load_reg(a)
     fs = all_facts(reg, a.repo, a.integration)
@@ -1501,8 +1680,12 @@ def cmd_ledger(a):
         die("台账 %s 里没有 %s … %s 标记：任务表由记录渲染、写在这两行之间（SKILL.md 台账格式）；先把标记加在任务表的位置" % (
             a.write, MARK_BEGIN, MARK_END))
     new = text[:i + len(MARK_BEGIN)] + "\n" + table + "\n" + text[j:]
+    dec_items = load_decisions(a, run_id=a.run)
+    di, dj = new.find(DEC_BEGIN), new.find(DEC_END)
+    if di >= 0 and dj > di:
+        new = new[:di + len(DEC_BEGIN)] + "\n" + render_decisions(dec_items) + "\n" + new[dj:]
     atomic_write(a.write, new)
-    print(json.dumps({"ok": True, "ledger": a.write, "tasks": len(reg["order"])}, ensure_ascii=False))
+    print(json.dumps({"ok": True, "ledger": a.write, "tasks": len(reg["order"]), "decisions": len(dec_items)}, ensure_ascii=False))
     return 0
 
 
@@ -1560,15 +1743,36 @@ def main(argv=None):
     s = sub.add_parser("close", help="收口：按登记表核对，通过才写 run 行")
     common(s, repo=True, integration=True)
     s.add_argument("--file", required=True)
-    s = sub.add_parser("ledger", help="渲染台账任务表")
+    s = sub.add_parser("decision", help="记录或查询常规战术自主决策（写入 .hq/decisions.jsonl）")
+    s.add_argument("--runs", default=".hq/runs", help="记录目录（默认 .hq/runs）")
+    s.add_argument("--run", default=None, help="run_id（--list --all-runs 时可省）")
+    s.add_argument("--decisions-file", help="决策日志路径（默认 <runs 同级>/decisions.jsonl）")
+    s.add_argument("--file", help="从 JSON 文件或 - 读取一条决策")
+    s.add_argument("--list", action="store_true", help="查询已记录的决策")
+    s.add_argument("--all-runs", action="store_true", help="配合 --list 查看所有 run")
+    s.add_argument("--markdown", action="store_true", help="配合 --list 输出 Markdown 表格")
+    s.add_argument("--category", choices=DECISION_CATEGORIES, help="决策类别")
+    s.add_argument("--scope", help="决策作用域（默认 batch 或 task）")
+    s.add_argument("--task", help="关联任务号")
+    s.add_argument("--context", help="决策背景")
+    s.add_argument("--option", action="append", help="考虑过的备选方案（可重复）")
+    s.add_argument("--options", help="备选方案 JSON 数组或逗号分隔文本")
+    s.add_argument("--chosen", help="最终选择")
+    s.add_argument("--rationale", help="选择理由")
+    s.add_argument("--reversible", action="store_true", help="可撤回（默认）")
+    s.add_argument("--irreversible", action="store_true", help="不可撤回")
+    s.add_argument("--rollback-hint", help="如何撤回/回滚（可撤回时必填）")
+    s = sub.add_parser("ledger", help="渲染台账任务表（及可选的决策摘要）")
     common(s, repo=True, integration=True)
+    s.add_argument("--decisions-file", help="决策日志路径（默认 <runs 同级>/decisions.jsonl）")
     s.add_argument("--write")
     s = sub.add_parser("show", help="读回登记表（中断恢复）")
     common(s, integration=True)
     s.add_argument("--task")
     a = ap.parse_args(argv)
     return {"register": cmd_register, "mark": cmd_mark, "ready": cmd_ready, "status": cmd_status,
-            "finish": cmd_finish, "late": cmd_late, "close": cmd_close, "ledger": cmd_ledger, "show": cmd_show}[a.cmd](a)
+            "finish": cmd_finish, "late": cmd_late, "close": cmd_close, "decision": cmd_decision,
+            "ledger": cmd_ledger, "show": cmd_show}[a.cmd](a)
 
 
 if __name__ == "__main__":

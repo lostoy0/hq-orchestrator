@@ -25,7 +25,7 @@
 
 ---
 
-## 未发布
+## v0.37.0（2027-01-01）
 
 ### 常驻连续推进一等模式（批间自动规划与接力）
 - **改动**（`skills/hq/SKILL.md`、`skills/hq/references/modes/standing.md`、`skills/hq/references/dispatch.md`、`skills/hq/references/playbook-template.md`、`skills/hq/references/handoff-template.md`、`skills/hq/scripts/preflight.py`、`skills/hq/scripts/coord.py`）：

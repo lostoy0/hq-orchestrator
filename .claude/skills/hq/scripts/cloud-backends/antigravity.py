@@ -25,6 +25,7 @@ of 15 running environments`，界面写 `Failed to send message: …`；之后 a
 在同一个终端里输入提示词，约 1 秒后日志写 `Created conversation`，云端正常回复。没输入提示词之前没有建会话。
 没有实机运行过：1.6.5 上项目不存在或名字不符的情况（只有事故日志和假 agy）；预热时名额已满会不会报（报错文字取自程序里的字符串）。
 这几处不如预期时，结果都是不发送，或者照常等开工标记，不会发错项目。
+父目录信任实机核实（agy 1.6.7，macOS，2027-01-01）：本地模式与 `--remote-agent` 模式**均不继承父目录信任**——`trustedWorkspaces` 只有父目录时，子目录仍弹 `Do you trust the contents of this project?`，仅精确匹配当前目录才放行。因此 `trusted()` 改为精确匹配（保留 worktree 回退到主仓库目录）。
 """
 import json
 import os
@@ -71,11 +72,16 @@ def trusted(dirs):
     try:
         with open(path, encoding="utf-8") as fh:
             known = json.load(fh)["trustedWorkspaces"]
-        known = [os.path.realpath(x) for x in known]
+        known = {os.path.realpath(x) for x in known}
     except (OSError, ValueError, KeyError, TypeError):
         return dirs[0]
-    exact = [d for d in dirs if os.path.realpath(d) in known]        # 先用原样登记过的目录，再考虑它的子目录
-    return next(iter(exact + [d for d in dirs if any(os.path.realpath(d).startswith(k + os.sep) for k in known)]), None)
+    # agy 1.6.7 实测（2027-01-01，macOS，本地与 --remote-agent 均复核）：不继承父目录信任，只认精确匹配的目录
+    return next((d for d in dirs if os.path.realpath(d) in known), None)
+
+
+def trust_argv():
+    """Interactive official CLI invocation for the user to confirm workspace trust themselves."""
+    return [binary()]
 
 
 def probe(dirs, checks=False):

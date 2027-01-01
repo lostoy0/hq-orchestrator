@@ -80,6 +80,12 @@ list_retro() {
   for f in "$(dirname "$DIR")"/retro/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*.md; do [ -s "$f" ] && printf '%s\n' "$f"; done
 }
 
+# 输出自主决策日志（<runs 同级>/decisions.jsonl，非空时保存）
+list_decisions() {
+  local f="$(dirname "$DIR")/decisions.jsonl"
+  [ -s "$f" ] && printf '%s\n' "$f"
+}
+
 # 姓名和邮箱都能从配置或环境变量确定（不让 git 猜）就用；缺任何一个就整个用兜底身份，不拼半个
 ensure_identity() {
   git -c user.useConfigOnly=true var GIT_AUTHOR_IDENT >/dev/null 2>&1 &&
@@ -149,7 +155,10 @@ build_commit() {
   fi
   while IFS= read -r f; do
     name=$(basename "$f"); dest=runs/$name
-    case $name in *.md) name=retro/$name; dest=$name;; esac
+    case $name in
+      *.md) name=retro/$name; dest=$name;;
+      decisions.jsonl) dest=decisions.jsonl;;
+    esac
     b=$(git hash-object -w "$f") || die "hash-object 失败: $f"
     r=""
     [ -n "$parent" ] && r=$(git rev-parse -q --verify "$parent:$dest" 2>/dev/null)
@@ -162,7 +171,7 @@ build_commit() {
     fi
     GIT_INDEX_FILE=$idx git update-index --add --cacheinfo "100644,$b,$dest" || die "update-index 失败: $name"
     printf '%s %s\n' "$b" "$name" >>"$WORK/record"
-  done < <(list_files; list_retro)
+  done < <(list_files; list_retro; list_decisions)
   tree=$(GIT_INDEX_FILE=$idx git write-tree) || die "write-tree 失败"
   if [ -n "$parent" ] && [ "$(git rev-parse "$parent^{tree}")" = "$tree" ]; then return 0; fi
   local n; n=$(list_files | wc -l | tr -d ' ')
@@ -241,11 +250,11 @@ save_branch() {
 
 save_commit() {
   local files=() f
-  while IFS= read -r f; do files+=("$f"); done < <(list_files; list_retro)
+  while IFS= read -r f; do files+=("$f"); done < <(list_files; list_retro; list_decisions)
   git add -f -- "${files[@]}" || die "git add 失败"
   if git diff --cached --quiet -- "${files[@]}"; then echo "NOCHANGE mode=commit"; return 0; fi
   ensure_identity
-  git commit -q -m "hq runs: 保存 ${#files[@]} 个文件（运行记录、复盘报告）" --only -- "${files[@]}" || die "git commit 失败"
+  git commit -q -m "hq runs: 保存 ${#files[@]} 个文件（运行记录、复盘报告、决策日志）" --only -- "${files[@]}" || die "git commit 失败"
   echo "SAVED mode=commit commit=$(git rev-parse HEAD) files=${#files[@]} pushed=no$([ "$NO_PUSH" = 1 ] && echo ' reason=no-push')"
 }
 
@@ -281,4 +290,16 @@ while IFS= read -r -d '' p; do
   git cat-file blob "$REF:$p" >"$RETRO/${p#retro/}" || die "读取失败: $p"
   m=$((m + 1))
 done < <(git ls-tree -r -z --name-only "$REF" -- retro/)
-echo "FETCHED branch=$BRANCH files=$n dir=$DIR$([ "$m" -gt 0 ] && echo " retro=$m")"
+d=0
+if git cat-file -e "$REF:decisions.jsonl" 2>/dev/null; then
+  DEC_LOCAL=$(dirname "$DIR")/decisions.jsonl
+  DEC_ARCH=$(dirname "$DIR")/decisions-archive.jsonl
+  mkdir -p "$(dirname "$DEC_LOCAL")" || die "无法创建目录 $(dirname "$DEC_LOCAL")"
+  if [ ! -e "$DEC_LOCAL" ]; then
+    git cat-file blob "$REF:decisions.jsonl" >"$DEC_LOCAL" || die "读取失败: decisions.jsonl"
+  else
+    git cat-file blob "$REF:decisions.jsonl" >"$DEC_ARCH" || die "读取失败: decisions.jsonl"
+  fi
+  d=1
+fi
+echo "FETCHED branch=$BRANCH files=$n dir=$DIR$([ "$m" -gt 0 ] && echo " retro=$m")$([ "$d" -gt 0 ] && echo " decisions=$d")"

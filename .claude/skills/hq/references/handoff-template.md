@@ -89,6 +89,8 @@ QUESTIONS: <需要用户决定的事；没有写 none>
 
 ## 2. 必须 100% 继承的联邦与宿主规约
 - federated_mode: <true | false>
+- auto_continue: <on | off>（常驻连续推进标记；与 `.hq/LEDGER.md` 头部保持一致）
+- auto_watch: <auto | on | off>（无被动通知宿主是否自动挂 `coord.py wait --timeout 15 --wake-on actionable --check-pending` 短切片轮询）
 - auto_relay: <true | false>（true = 收到【HQ 同步汇报卡片】审计释锁后不等追问，自动输出下一批成对启动包）
 - push_policy: <direct | branch>
 - 宿主形态与并发策略：<如 Antigravity 远程云端容器 2 vCPU / 7.8 GiB；纯代码 5–6 路，重构建/Docker 4–5 路；Docker 集成测试用 flock 串行，严禁 docker volume prune；A 通道默认 Model: "inherit"；预留独立只读审查员槽位，单会话接近 20 上限前再次 /hq --handoff>
