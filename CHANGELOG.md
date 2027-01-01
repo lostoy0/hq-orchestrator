@@ -25,7 +25,7 @@
 
 ---
 
-## 未发布
+## v0.37.1（2027-01-01）
 
 ### Antigravity 云端短切片轮询收紧至 8 分钟并补齐外部强杀兜底
 - **改动**（`skills/hq/references/dispatch.md`、`skills/hq/references/hosts/antigravity.md`、`skills/hq/references/modes/federated.md`、`skills/hq/references/handoff-template.md`、`README.md`、`README.zh-CN.md`）：
