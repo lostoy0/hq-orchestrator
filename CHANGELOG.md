@@ -26,7 +26,7 @@
 
 ---
 
-## 未发布
+## v0.38.0（2027-01-02）
 
 ### 非 inherit 模型缺 effort 警告与 lint 检查，审核 defer 漏写 followups 提醒
 - **改动**（`skills/hq/scripts/record.py`、`skills/hq/scripts/metrics.py`）：

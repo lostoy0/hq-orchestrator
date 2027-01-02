@@ -12,6 +12,7 @@ Usage: metrics.py <file|dir...> [--format md|json] [--last N] [--project NAME]
 --lint checks records across runs for data-hygiene warnings (corrupt lines, key-field coverage <50%,
 tasks with tier_score but missing score, invalid enums on task / found_issues / capability_gaps,
 unknown keys on capability_gaps, missing review_rounds on reworked/independently-reviewed/multi-round tasks,
+missing effort on tasks specifying a concrete (non-inherit) model,
 missing run project or task host metadata, and found_issues origin_task_id missing independent_review or
 mismatching findings/major counts) and exits 1 when any warning is found. It is read-only.
 --check-run validates one run's records (enum values, keys of nested objects, the run line and its task
@@ -1162,6 +1163,8 @@ def efficiency(rid, r):
     quarantined = len(r.get("quarantine") or [])
     conc = num(run.get("max_concurrency"))
     speedup = sum(sync_acts) / wall if sync_acts and wall else None
+    speedup_ceiling = sum(sync_acts) / crit if sync_acts and crit else None
+    cp_anomaly = bool(speedup is not None and speedup_ceiling is not None and speedup > speedup_ceiling * SPEEDUP_TOL + EPS)
     # Impossible combinations mean actual_min was measured differently (e.g. including review/merge waits)
     problems = []
     if speedup is not None and conc and speedup > conc * SPEEDUP_TOL:
@@ -1184,7 +1187,8 @@ def efficiency(rid, r):
         "wall_over_critical": wall / crit if wall is not None and crit else None,
         "speedup": speedup,
         # best speedup the task graph allowed: total synchronous work / critical path
-        "speedup_ceiling": sum(sync_acts) / crit if sync_acts and crit else None,
+        "speedup_ceiling": speedup_ceiling,
+        "critical_path_anomaly": cp_anomaly,
         "max_concurrency": conc,
         "throttle_events": num(run.get("throttle_events")),
         "inconsistent": problems,
@@ -1449,6 +1453,11 @@ def signals(tiers, models, overall_ratio, effs, plan=None, scale=None, cov=None)
                 % (e["tasks"], "，应有 %s 条" % f(e["declared_tasks"], "d") if e.get("declared_tasks") is not None else "",
                    record_issue_text(e)), e["tasks"], conf="strong")
             continue
+        if e.get("critical_path_anomaly"):
+            add("run %s" % e["run_id"],
+                "关键路径口径异常（并行加速比 %.2f > 加速比上限 %.2f × 1.1）：critical_path_min 应按同步任务依赖图最长链的"
+                "实际活跃耗时计算（勿填 est_min 之和或直接抄 wall_min）"
+                % (e["speedup"], e["speedup_ceiling"]), e["tasks"])
         if e["tasks"] < 3:
             continue
         if e["inconsistent"]:
@@ -1789,6 +1798,7 @@ AGG = {"median": med, "mean": mean, "max": lambda xs: max(xs) if xs else None,
 SEG_RE = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?:\[(?P<sel>[^\]]+)\])?$")
 # sample size of a selected value: the count that value was computed from, else the row's own size
 N_FIELD = {"missing_task_records": "checked_task_records", "extra_task_records": "checked_task_records",
+           "critical_path_anomalies": "runs",
            "ratio_median": "ratio_n", "avg_cost_usd": "cost_n", "avg_tokens": "tokens_n", "cost_per_est_min": "cost_n",
            "low_norm_ratio_median": "low_norm_ratio_n", "low_first_pass_rate": "low_first_pass_n",
            "low_eligible_norm_ratio_median": "low_eligible_n",
@@ -2696,6 +2706,7 @@ def build(runs, corrupt):
                      "extra_task_records": sum(more) if more else None,
                      "unknown_task_records": sum(e["unknown_records"] for e in effs),
                      "checked_task_records": sum(max(e["tasks"], e["declared_tasks"]) for e in effs if e["record_basis"]),
+                     "critical_path_anomalies": sum(1 for e in effs if e.get("critical_path_anomaly")),
                      "runs_with_record_issues": [e["run_id"] for e in effs if e["record_issues"]],
                      # partial / conflicting lines left out of the statistics (listed under `quarantine`)
                      "quarantined_records": len(quarantine),
@@ -2994,6 +3005,7 @@ def render_md(rep):
         mark = lambda v: f(v) + ("（记录异常）" if off and v is not None else "")
         n = "%d（应有 %s）" % (e["tasks"], f(e["declared_tasks"], "d")) if e.get("missing_records") or e.get("extra_records") else e["tasks"]
         note = ["数据矛盾：" + ", ".join(e["inconsistent"]) if e["inconsistent"] else "",
+                "关键路径口径异常" if e.get("critical_path_anomaly") else "",
                 "记录异常：%s，比率不用于校准" % record_issue_text(e) if off else ""]
         return ([e["run_id"], n, f(e["wall_over_critical"]), mark(e["speedup"]), mark(e["speedup_ceiling"]),
                  f(e["max_concurrency"], "d"), f(e["throttle_events"], "d")]
@@ -4053,7 +4065,7 @@ def render_check_run(res):
 
 # ---------- --lint: cross-run data-hygiene warnings (read-only) ----------
 LINT_TASK_ENUMS = ("risk", "kind", "verify_level", "review_outcome")
-LINT_KINDS = ("missing_records", "extra_records", "not_an_object", "corrupt_lines", "key_sparse", "missing_score", "invalid_enum", "unknown_key",
+LINT_KINDS = ("missing_records", "extra_records", "not_an_object", "corrupt_lines", "key_sparse", "missing_score", "missing_effort", "invalid_enum", "unknown_key",
               "review_mismatch", "review_conflict", "missing_review_rounds", "missing_run_meta")
 MULTI_ROUND_REV_RE = re.compile(r"(?:^|[-_])R[2-9]\d*(?:$|[-_])", re.I)
 
@@ -4069,7 +4081,8 @@ def lint_runs(runs, corrupt):
     6. missing run.project or task.host metadata;
     7. hand-written review fields that contradict severity_by_round (review_conflicts);
     8. task lines missing or extra against the run line's `tasks` (the same count --check-run compares);
-    9. capability_gaps items that are not objects (every count skips them).
+    9. capability_gaps items that are not objects (every count skips them);
+    10. tasks with a concrete (non-inherit/non-unknown) model but missing effort (missing_effort).
     """
     all_tasks = [t for r in runs.values() for t in r["tasks"]]
     cov = coverage(all_tasks)
@@ -4124,6 +4137,10 @@ def lint_runs(runs, corrupt):
             if ts_ is not None and not VALID["score"](t):
                 add_w("missing_score", "%s 有 tier_score=%s 但缺少 score（5 维打分）" % (where, f(ts_, "d")),
                       rid, tid, "score")
+            m_val = t.get("model")
+            if isinstance(m_val, str) and m_val.strip().lower() not in ("", "inherit", "unknown") and not VALID["effort"](t):
+                add_w("missing_effort", "%s 指定了模型（%s）但缺少 effort：补上实际思考深度，不能指定深度的模型写 none"
+                      % (where, m_val.strip()), rid, tid, "effort")
             for fld, text in review_conflicts(t):
                 add_w("review_conflict", "%s %s" % (where, text), rid, tid, fld)
             for k in LINT_TASK_ENUMS:

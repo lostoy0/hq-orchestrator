@@ -70,14 +70,49 @@ python3 <scripts>/dispatch.py --setup --watch [--allow-local] [--only <平台>]
   3. 全部就绪且带 `--watch` 时，原地直接进入常驻派发循环，无需退出后再敲第二条命令。
 - **安全红线**：**绝不由脚本代填 `yes`、静默修改 `~/.gemini/antigravity-cli/settings.json` 的 `trustedWorkspaces` / `~/.claude.json`，或代点信任确认框**。
 
-常驻也可以单独启动（已经初始化完时）：
+常驻也可以单独启动（已经初始化完时），常用场景：
 
 ```bash
+# 只读演练不认领不启动
 python3 <scripts>/dispatch.py --dry-run
+
+# 常驻只派 antigravity（已初始化时用；--setup --watch 也幂等）
+python3 <scripts>/dispatch.py --watch --only antigravity
+
+# 调高总并发、各平台并发与单进程累计启动上限（默认 --max 3、--limit 20）
+python3 <scripts>/dispatch.py --watch --only antigravity,claude --max 5 --max-platform antigravity=3,claude=2 --limit 50
+
+# 允许本机执行并限制本机并发（同时跑云端 + must_local 任务）
+python3 <scripts>/dispatch.py --watch --allow-local --max-local 2
+
+# 强制本批全部在本机执行
+python3 <scripts>/dispatch.py --watch --where local --allow-local --max-local 2
+
+# 只派一轮且开工即断开
+python3 <scripts>/dispatch.py --once --only antigravity --detach
+
+# 云端启动失败后改到本机重试单个任务
+python3 <scripts>/dispatch.py --where local --allow-local --task <会话ID> --retry <会话ID>
+
+# 只派指定批次 / 查看状态 / 紧急停止与恢复
+python3 <scripts>/dispatch.py --watch --pack <批次ID>
+python3 <scripts>/dispatch.py --status
+python3 <scripts>/dispatch.py --stop
+python3 <scripts>/dispatch.py --resume
 ```
 
-```bash
-python3 <scripts>/dispatch.py --watch --only antigravity
+会话内直接调用（`/hq --dispatch …`，参数原样透传；`--setup` / 首次授权仍需在真实终端跑，长时间 `--watch` 也建议放独立终端方便看日志与 `Ctrl-C`）：
+
+```text
+/hq --dispatch --preflight                                                      # 只读预检（缺授权/信任时会输出唯一一条终端命令）
+/hq --dispatch --status                                                         # 查看本机派发器与协同分支状态
+/hq --dispatch --dry-run                                                        # 只读演练：看会派什么、用什么命令
+/hq --dispatch --once --only antigravity --detach                               # 派一轮且开工即断开
+/hq --dispatch --watch --only antigravity --max 5 --limit 50 --allow-local      # 常驻派发并自定义并发/上限/允许本机
+/hq --dispatch --watch --where local --allow-local --max-local 2                # 强制本批全部在本机执行
+/hq --dispatch --where local --allow-local --task <会话ID> --retry <会话ID>     # 云端失败后改到本机重试单个任务
+/hq --dispatch --stop                                                           # 立即停止继续派发并写协同分支暂停标记
+/hq --dispatch --resume                                                         # 解除本机停止与远程暂停标记
 ```
 
 `--once`（默认）派一轮就退出；`--status`、`--stop`、`--resume` 看情况、停、恢复。筛选用 `--only`、`--pack`、`--task`，上限用 `--max`、`--max-platform`、`--max-local`、`--limit`；`--where` 让这次运行改用别的方式。全部参数见脚本开头的说明。
@@ -162,19 +197,22 @@ python3 <scripts>/dispatch.py --watch --only antigravity
 | 主会话 | 做法 |
 |---|---|
 | Codex 云端、Codex 本机、Claude Code 云端 | **派发器来叫**：什么都不用开。`publish` 输出的 `notify` 不是空就表示已登记。任务交付、失败、启动不明，或超时、自审过多该收回时，派发器给主会话发一句以【HQ 通知】开头的话 |
-| Antigravity 本机（形态 B） | **自己等**：把 `coord.py wait --timeout 8 --wake-on actionable --check-pending` 放后台运行然后结束这一轮，命令结束会把会话叫醒；另用 `schedule` 定一个兜底提醒 |
-| Antigravity 云端（形态 A） | **短切片主动轮询（2027-01-01 实测可自动唤醒）**：`create_trigger` 定时曾实测未唤醒，不能靠定时唤醒；非 daemon 后台命令结束可可靠自动唤醒当前会话，但存在约 10 分钟硬上限。按下面“主动轮询监控闭环”挂短切片 `coord.py wait --timeout 8 --wake-on actionable --check-pending`（须 < 10 分钟）；若遇长休眠或外部回收，回来时发 `/hq --sync --status` 看进度、`/hq --sync` 收结果 |
+| Antigravity 本机（形态 B） | **自己等**：把 `coord.py wait --timeout 15 --wake-on actionable --check-pending` 放后台运行然后结束这一轮，命令结束会把会话叫醒（2027-01-01 实测本机非 daemon 可运行 15m40s 正常结束，无 10 分钟上限）；另用 `schedule` 定一个兜底提醒 |
+| Antigravity 云端（形态 A） | **短切片主动轮询（2027-01-01 实测可自动唤醒）**：`create_trigger` 定时曾实测未唤醒，不能靠定时唤醒；非 daemon 后台命令结束可可靠自动唤醒当前会话，但存在约 10 分钟硬上限（2027-01-01 单次探针实测 600s 强杀，样本 n=1）。按下面“主动轮询监控闭环”挂短切片 `coord.py wait --timeout 8 --wake-on actionable --check-pending`（须 < 10 分钟）；若遇长休眠或外部回收，回来时发 `/hq --sync --status` 看进度、`/hq --sync` 收结果 |
 | 其他，或 `notify` 为空 | 宿主支持后台命令唤醒就同上（`/hq --watch` / `federated.auto_watch: auto` 默认启用）；不支持就用宿主的定时能力运行 `/hq --sync`；都没有就告诉用户手动发 |
 
 **主动轮询监控闭环（`/hq --watch [off]`、`/hq --sync --watch`、PLAYBOOK `federated.auto_watch: auto|on|off`）**：
 - `auto`（默认）：当 `publish` 输出的 `notify` 为空且宿主支持后台命令时，在 `publish` 或 `rework` 之后自动启用；`on` 强制启用；`off`（或 `/hq --watch off`）关闭。台账头部记 `auto_watch: auto|on|off`。
-- **单切片命令**：后台运行 `coord.py wait --timeout 8 --wake-on actionable --check-pending`（单切片超时须严格小于 10 分钟（推荐 ≤ 8 分钟），以规避 Antigravity 云端非 daemon 后台命令约 10 分钟硬上限、留足 git fetch 与收尾 JSON 吐出余量；默认 `--wake-on all` 保持旧脚本兼容；自动轮询传 `actionable`，忽略例行 `started`，只在 `delivered`/`failed`/`dispatch_unknown`/`anomaly` 及 `ALARMS` 如 `stuck`/`overdue`/`looping`/`undispatched` 上唤醒；`--check-pending` 在启动首轮立刻检查归属本主会话且尚未收口、也未被其他会话占位的待处理项，消除 `publish`/`sync` 与 `wait` 之间的漏事件竞态）。
+- **单切片命令**：后台运行 `coord.py wait --timeout <分钟> --wake-on actionable --check-pending`（切片时长按宿主上限分档，不要全宿主一刀切）：
+  - **本机 / 无 10 分钟上限宿主**（如 Antigravity 本机形态 B，2027-01-01 实测非 daemon 可运行 15m40s+）：默认 `--timeout 15`（长任务可至 `20–30`），减少主会话空等重加载上下文的 token 开销；
+  - **Antigravity 云端（形态 A） / 未知上限的云端宿主**：默认 `--timeout 8`（低于实测约 10 分钟上限，留足 `git fetch` 与收尾 JSON 吐出余量）。
+  - 参数语义：默认 `--wake-on all` 保持旧脚本兼容；自动轮询传 `actionable`，忽略例行 `started`，只在 `delivered`/`failed`/`dispatch_unknown`/`anomaly` 及 `ALARMS` 如 `stuck`/`overdue`/`looping`/`undispatched` 上唤醒；`--check-pending` 在启动首轮立刻检查归属本主会话且尚未收口、也未被其他会话占位的待处理项，消除 `publish`/`sync` 与 `wait` 之间的漏事件竞态。
 - **醒来后动作**：
   - 退出码 `0`（`changed` / `pending`）：运行 `coord.py sync` 审核/合入/处理异常；若仍有在途或待派发任务（`active > 0` 且未暂停）则继续挂下一片 `wait`。
   - 退出码 `124`（`timeout`）：直接读返回 JSON 里的精简摘要（`counts`、`active`、`max_silent_min`、`paused`、`basis.commit`），**无需再额外跑 `coord.py status`**；无异常且仍未触发护栏则续挂下一片。
-  - 退出码 `-1` 或空输出（宿主外部强杀切片）：兜底识别为宿主切片超时终止，不判失败；先补跑一次 `coord.py status --brief`（或有可收项时 `coord.py sync`）核对状态，再按下方空转护栏决定是否续挂下一片 `--timeout 8`。
-- **空转停止护栏（防止无限空转）**：① `active == 0` 或 `paused == true` 时立即退出轮询循环；② 连续 **8 个切片**（约 64 分钟）超时或被外部终止、期间 `basis.commit` 无任何变化且 `max_silent_min >= 60` 时，退出轮询循环并向用户汇报停滞/异常现状，不再空挂。
-- **云端容器边界**：实测（2027-01-01，Antigravity 云端形态 A）：非 daemon 后台命令结束（正常超时 `124` 与外部强杀 `-1`）均能可靠自动唤醒会话；`--timeout 2` 在约 2m05s 正常返回 `124` 与完整状态 JSON，`--timeout 15` 在约 9m54s 被外部强杀（退出码 `-1`、空输出，被杀前 3.3s 仍按 20s 轮询写 `.hq/dispatch-cursor.json` 且无残留进程），证实单次非 daemon 后台命令存在约 10 分钟硬上限。云端容器更长休眠及真实任务 `started`/`delivered` 跨切片闭环尚未实机运行。
+  - 退出码 `-1` 或空输出（宿主外部强杀切片）：兜底识别为宿主切片超时终止，不判失败；先补跑一次 `coord.py status --brief`（或有可收项时 `coord.py sync`）核对状态，并把本会话后续切片自适应缩短（取实际存活时长的约 70% 或上次 `--timeout` 减半，下限 2 分钟），避免在更短上限的宿主上反复撞墙，再按下方空转护栏决定是否续挂。
+- **空转停止护栏（防止无限空转）**：① `active == 0` 或 `paused == true` 时立即退出轮询循环；② 累计超时或被外部终止达 **≥ 60 分钟**、期间 `basis.commit` 无任何变化且 `max_silent_min >= 60` 时，退出轮询循环并向用户汇报停滞/异常现状，不再空挂（按累计时长而非固定片数判断，与切片长度解耦）。
+- **云端容器边界**：实测（2027-01-01，Antigravity 云端形态 A，样本 n=1）：非 daemon 后台命令结束（正常超时 `124` 与外部强杀 `-1`）均能可靠自动唤醒会话；`--timeout 2` 在约 2m05s 正常返回 `124` 与完整状态 JSON，`--timeout 15` 在约 9m54s 被外部强杀（发起 `16:14:27Z` → 终止 `16:24:27Z` 精确 600s，退出码 `-1`、空输出，被杀前 3.3s 仍按 20s 轮询写 `.hq/dispatch-cursor.json` 且无残留进程），证实单次非 daemon 后台命令存在约 10 分钟硬上限。反例：Antigravity 本机形态 B 无此 10 分钟限制，同日实测非 daemon 命令运行 15m40s 正常结束。云端容器更长休眠及真实任务 `started`/`delivered` 跨切片闭环尚未实机运行。
 
 **电脑断电断网时派发器叫不了人，所以云端主会话发布完必须另设一个定时检查**，不论上表是哪一行。`publish` 输出的 `patrol` 就是要放进定时任务的话，带着原来的主会话标识，容器重建了也能接着收：
 

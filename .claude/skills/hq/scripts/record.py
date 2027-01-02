@@ -328,6 +328,13 @@ def validate_task(t, known):
     return probs
 
 
+def missing_effort(t):
+    """True when a task names a concrete (non-inherit/non-unknown) model but omits a valid effort."""
+    m = t.get("model")
+    return (isinstance(m, str) and m.strip().lower() not in ("", "inherit", "unknown")
+            and not metrics.VALID["effort"](t))
+
+
 def take_effort(t):
     """A model name with "/" and no effort: take a misspelled effort out of it, in place. Returns (warning, problem);
     a name with nothing to take out is a problem, it would be reported as "<model>/unknown"."""
@@ -416,6 +423,8 @@ def cmd_register(a):
         t.pop("closed_as", None)
         save_reg(a, reg)
         warns = ([warn] if warn else []) + high_reason(reg, t)
+        if missing_effort(t):
+            warns.append("%s 指定了模型（%s）却缺 effort：补上实际思考深度，不能指定深度的模型写 none" % (a.retry, t.get("model")))
         print(json.dumps(dict({"ok": True, "retried": a.retry, "attempts": t["attempts"]}, **({"warnings": warns} if warns else {})),
                          ensure_ascii=False))
         return 0
@@ -491,10 +500,13 @@ def cmd_register(a):
     if no_score:
         warnings.append("%s 缺 score（5 维打分 %s，各 0–2，至少一维有效）：已照常登记，但打分维度表（3i）用不上这些任务，下次登记时带上"
                         % ("、".join(no_score), "/".join(metrics.SCORE_DIMS)))
-    no_model = [t["task_id"] for t in doc["tasks"] if not (metrics.VALID["model"](t) and metrics.VALID["effort"](t))]
+    no_model = [t["task_id"] for t in doc["tasks"] if not metrics.VALID["model"](t)]
     if no_model:
         warnings.append("%s 没写实际模型或思考深度（inherit 不算）：写派发时实际用的模型和深度，沿用主会话的就写主会话的；"
                         "不写就没法复盘选档对不对、省不省" % "、".join(no_model))
+    no_effort = [t["task_id"] for t in doc["tasks"] if missing_effort(reg["tasks"][t["task_id"]])]
+    if no_effort:
+        warnings.append("%s 指定了实际模型却缺 effort：补上实际思考深度，不能指定深度的模型写 none" % "、".join(no_effort))
     started = None
     if not os.path.exists(jsonl_path(a)) or os.path.getsize(jsonl_path(a)) == 0:
         res = metrics.start_run(a.runs, a.run)
@@ -839,6 +851,22 @@ def alerts(a, reg, rows):
 def review_path(a, tid):
     """Where the review record of a task is kept: .hq/reviews/<tid>.json, next to the runs directory."""
     return os.path.join(os.path.dirname(os.path.normpath(a.runs)), "reviews", tid + ".json")
+
+
+def review_deferred(path):
+    """Count findings with triage == 'defer' inside a review record JSON (0 if unreadable/malformed)."""
+    rv = read_json(path)
+    rounds = (rv or {}).get("rounds")
+    if not isinstance(rounds, list):
+        return 0
+    n = 0
+    for r in rounds:
+        fs = r.get("findings") if isinstance(r, dict) else None
+        if isinstance(fs, list):
+            for x in fs:
+                if isinstance(x, dict) and isinstance(x.get("triage"), str) and x["triage"].strip().lower() == "defer":
+                    n += 1
+    return n
 
 
 def review_facts(path):
@@ -1186,6 +1214,15 @@ def cmd_finish(a):
             e = entries[i] = dict(e, review_rounds=review_facts(bp)["review_rounds"])
             warnings.append("%s 没写 review_rounds，已按审核记录 %s 填 %d" % (tid, bp, e["review_rounds"]))
         row = build_row(a, reg, tid, e, prev_rows.get(tid), fs, prev_rows, entries)
+        if missing_effort(row):
+            warnings.append("%s 指定了模型（%s）却缺 effort：补上实际思考深度，不能指定深度的模型写 none（缺 effort 会拉低关键字段覆盖率）"
+                            % (tid, row.get("model")))
+        rev_file = e.get("review") or (rp if not is_rev and os.path.isfile(rp) else None)
+        if rev_file:
+            deferred = review_deferred(rev_file)
+            if deferred > 0 and not (isinstance(row.get("followups"), list) and any(isinstance(x, dict) for x in row["followups"])):
+                warnings.append("%s 的审核记录 %s 含 %d 条 triage=defer 意见，但 followups 为空：请将延后项记入 followups（已转待办写明 fixed_in），避免 6e 待修追踪失真"
+                                % (tid, rev_file, deferred))
         problems += metrics.check_task(row)
         (problems if reg.get("checks") else warnings).extend(x for _, x in required_problems(reg, row))
         warnings += minutes_warnings(row, e)
@@ -1339,6 +1376,38 @@ def version_warning(a, reg, run):
             "下一批开始前把落后的 hq 副本同步到同一版本：%s" % (start, end, start, "、".join(old) or "没找到版本不同的副本，核对 plugin_version 填得对不对")]
 
 
+def measured_critical_path(reg, rows):
+    """Longest dependency-chain duration (sum of synchronous actual_min) across the registered task DAG."""
+    tasks = reg.get("tasks") or {}
+    item_owner = all_item_ids(reg)
+    weights = {}
+    for tid in tasks:
+        r = rows.get(tid) or {}
+        m = metrics.num(r.get("actual_min")) if r.get("channel") != "F" else None
+        weights[tid] = float(m) if m is not None and m > 0 else 0.0
+    if not any(v > 0 for v in weights.values()):
+        return None
+    memo, visiting = {}, set()
+
+    def longest(tid):
+        if tid in memo:
+            return memo[tid]
+        if tid in visiting or tid not in tasks:
+            return 0.0
+        visiting.add(tid)
+        prev = 0.0
+        for dep in tasks[tid].get("deps") or []:
+            owner = dep if dep in tasks else item_owner.get(dep)
+            if owner and owner != tid and owner not in visiting:
+                prev = max(prev, longest(owner))
+        visiting.remove(tid)
+        memo[tid] = prev + weights[tid]
+        return memo[tid]
+
+    best = max((longest(tid) for tid in tasks), default=0.0)
+    return _fmt_min(best) if best > 0 else None
+
+
 def measured_peak(a, reg, rows):
     """Most synchronous tasks that were under way at the same moment. Each took its actual_min from dispatched_at on, and
     no longer than until it was handed in, so waiting for the review does not count."""
@@ -1408,6 +1477,10 @@ def cmd_close(a):
         logged = len(load_decisions(a, run_id=a.run))
         if logged > 0:
             run["decisions"] = logged
+    if run.get("critical_path_min") is None:
+        cp = measured_critical_path(reg, rows)
+        if cp is not None:
+            run["critical_path_min"] = cp
     peak, said = measured_peak(a, reg, rows), run.get("max_concurrency")
     if said is None and peak or metrics.num(said) is not None and peak > said:
         run["max_concurrency"] = peak
@@ -1420,10 +1493,13 @@ def cmd_close(a):
         need = required_problems(reg, r)
         (problems if reg.get("checks") else res["warnings"]).extend(x for _, x in need)
         idle = not metrics.undelivered(r) and not metrics.num(r.get("actual_min"))
-        for k in dict.fromkeys([k for k, _ in need] + ["actual_min"] * idle):
+        no_eff = missing_effort(r)
+        for k in dict.fromkeys([k for k, _ in need] + ["actual_min"] * idle + ["effort"] * no_eff):
             gaps.setdefault(k, []).append(tid)
     if gaps.get("actual_min"):
         res["warnings"].append("%s 没有用时（actual_min 为 0 或空）：按 finish 的提示补" % "、".join(gaps["actual_min"]))
+    if gaps.get("effort"):
+        res["warnings"].append("%s 指定了模型却缺 effort：补上实际思考深度，不能指定深度的模型写 none" % "、".join(gaps["effort"]))
     if not isinstance(run.get("capability_gaps"), list):
         problems.append("[run] 没写 capability_gaps（列表）：没有能力缺口也要显式写 \"capability_gaps\": []，补上后重跑 close")
     if not problems:
