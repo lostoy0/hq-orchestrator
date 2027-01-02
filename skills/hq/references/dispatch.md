@@ -101,6 +101,20 @@ python3 <scripts>/dispatch.py --stop
 python3 <scripts>/dispatch.py --resume
 ```
 
+会话内直接调用（`/hq --dispatch …`，参数原样透传；`--setup` / 首次授权仍需在真实终端跑，长时间 `--watch` 也建议放独立终端方便看日志与 `Ctrl-C`）：
+
+```text
+/hq --dispatch --preflight                                                      # 只读预检（缺授权/信任时会输出唯一一条终端命令）
+/hq --dispatch --status                                                         # 查看本机派发器与协同分支状态
+/hq --dispatch --dry-run                                                        # 只读演练：看会派什么、用什么命令
+/hq --dispatch --once --only antigravity --detach                               # 派一轮且开工即断开
+/hq --dispatch --watch --only antigravity --max 5 --limit 50 --allow-local      # 常驻派发并自定义并发/上限/允许本机
+/hq --dispatch --watch --where local --allow-local --max-local 2                # 强制本批全部在本机执行
+/hq --dispatch --where local --allow-local --task <会话ID> --retry <会话ID>     # 云端失败后改到本机重试单个任务
+/hq --dispatch --stop                                                           # 立即停止继续派发并写协同分支暂停标记
+/hq --dispatch --resume                                                         # 解除本机停止与远程暂停标记
+```
+
 `--once`（默认）派一轮就退出；`--status`、`--stop`、`--resume` 看情况、停、恢复。筛选用 `--only`、`--pack`、`--task`，上限用 `--max`、`--max-platform`、`--max-local`、`--limit`；`--where` 让这次运行改用别的方式。全部参数见脚本开头的说明。
 
 - **主会话就在这台电脑上时用一条命令**：`dispatch.py --plan <计划.json> [--where auto|local] [--allow-local]`，放后台运行。它发布、派发，等这批都有结果（或再等也没用）才退出，最后一行 JSON 写每个任务的状态和下一步；退出后走第 4 节。没授权过就先停下，什么都不发布。已有派发器在跑时由那个去派，这条命令只等。

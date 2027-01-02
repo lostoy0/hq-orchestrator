@@ -60,7 +60,7 @@ Other ways to install (in-project copies, cloud sessions, manual copying and mor
 | `/hq --fed` | Federated multi-session mode (Channel F): global write-locks, paired startup packs and automatic relay on sync; combines with `--stay` and `--backlog` | `/hq --stay --fed`<br>`/hq --fed --backlog R1` |
 | `/hq --lock` | Register an external session's write lock; pasting an `【HQ 开工报备】` check-in card also triggers it | `/hq --lock`, then paste the check-in card |
 | `/hq --pack [N] --publish [--where auto\|local]` | Same as `--pack`, but the batch goes to the coordination branch `hq/dispatch` instead of being pasted by hand. See [Automatic dispatch](#automatic-dispatch) | `/hq --pack 3 --model antigravity --publish` |
-| `/hq --dispatch [--preflight\|--setup [--watch]\|--once\|--watch\|--dry-run\|--status\|--stop\|--resume] [options]` | On your own machine: `--preflight` checks auth/CLIs/trust read-only; `--setup --watch` initializes auth + interactive CLI trust + watch in one terminal command; works with `--only`/`--max`/`--max-platform`/`--limit`/`--where`/`--allow-local`/`--max-local`/`--detach`. See [Automatic dispatch](#automatic-dispatch) | `/hq --dispatch --preflight`<br>`/hq --dispatch --setup --watch --only antigravity`<br>`/hq --dispatch --watch --only antigravity --max 5 --limit 50 --allow-local` |
+| `/hq --dispatch [--preflight\|--setup [--watch]\|--once\|--watch\|--dry-run\|--status\|--stop\|--resume] [options]` | On your own machine: `--preflight` checks auth/CLIs/trust read-only; `--setup --watch` initializes auth + interactive CLI trust + watch in one terminal command; works with `--only`/`--max`/`--max-platform`/`--limit`/`--where`/`--allow-local`/`--max-local`/`--detach`. See [Automatic dispatch](#automatic-dispatch) | `/hq --dispatch --preflight`<br>`/hq --dispatch --setup --watch --only antigravity`<br>`/hq --dispatch --watch --only antigravity --max 5 --limit 50 --allow-local`<br>`/hq --dispatch --status` / `--stop` / `--resume` |
 | `/hq --watch [off]` / `/hq --sync [--status\|--watch]` without a card | Collect results from the coordination branch; `--status` is read-only; `--watch` starts short-slice background polling (`--wake-on actionable --check-pending`, `/hq --watch off` stops it) | `/hq --sync --status`<br>`/hq --watch` |
 | `/hq --sync` | Fetch an external session's commits, audit scope, review, merge and release the lock, then issue the next packs; pasting an `【HQ 同步汇报卡片】` sync card also triggers it | `/hq --sync`, then paste the sync card |
 | `/hq --unlock <session-id>` | Release the lock of an aborted external session, or cancel a reserved pack that never started; unfinished tasks go back to the ready queue | `/hq --unlock S2` |
@@ -695,6 +695,22 @@ python3 "$D/dispatch.py" --status
 python3 "$D/dispatch.py" --stop
 python3 "$D/dispatch.py" --resume
 ```
+
+Calling directly from a chat session (copy as is; best for already-initialized repos, read-only checks, or stop/resume):
+
+```text
+/hq --dispatch --preflight                                                      # Read-only check (prints one terminal command if gaps exist)
+/hq --dispatch --status                                                         # Check local dispatcher and coordination branch status
+/hq --dispatch --dry-run                                                        # Dry-run: show what would launch and with which command
+/hq --dispatch --once --only antigravity --detach                               # Single round detaching right after start
+/hq --dispatch --watch --only antigravity --max 5 --limit 50 --allow-local      # Watch with custom concurrency, launch limit, and local permission
+/hq --dispatch --watch --where local --allow-local --max-local 2                # Force this run to execute all tasks locally
+/hq --dispatch --where local --allow-local --task <session-id> --retry <session-id>  # Retry one failed cloud launch locally
+/hq --dispatch --stop                                                           # Stop launching immediately and write remote pause marker
+/hq --dispatch --resume                                                         # Clear local stop and remote pause markers
+```
+
+> Note: `--setup` and first-time `--authorize` require a real terminal (TTY) — run `/hq --dispatch --preflight` in chat to get the exact terminal command. Long-running `--watch` is also best kept in a separate terminal for live logs and `Ctrl-C`.
 
 - Task state is read from GitHub only, never through the dispatcher. If your computer loses power or network, a cloud HQ session still sees how far each cloud task is and whether it finished. The status shows the current step and the time since the last sign of life, and flags tasks that look interrupted, stuck, on an offline computer, or not picked up by any dispatcher, each with what to do next. These are hints only; nothing is restarted by itself.
 - An HQ session can check on a timer: Codex and Claude cloud sessions woke up by themselves in our test. Antigravity cloud `create_trigger` did not wake in testing; background `coord.py wait` auto-wakeup was verified on 2027-01-01 (cloud probe `n=1` hit an exact 600s non-daemon command limit, so cloud uses `--timeout 8` plus adaptive shrinking on exit `-1`/empty stdout, while local Form B has no 10-min cap and uses `--timeout 15`; real-task delivery loop and long container sleep are not yet verified on a real host), or send `/hq --sync --status` when you come back.

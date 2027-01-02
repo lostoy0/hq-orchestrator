@@ -60,7 +60,7 @@ curl -fsSL https://raw.githubusercontent.com/lostoy0/hq-orchestrator/v0.37.1/ins
 | `/hq --fed` | 联邦多会话模式（F 通道）：开启全局写锁、成对启动包与收口自动接力；可和 `--stay`、`--backlog` 组合 | `/hq --stay --fed`<br>`/hq --fed --backlog R1` |
 | `/hq --lock` | 登记外部会话的写锁；直接粘贴 `【HQ 开工报备】` 也会自动触发 | `/hq --lock` 后粘贴开工报备 |
 | `/hq --pack [N] --publish [--where auto\|local]` | 和 `--pack` 一样选任务，但推到协同分支 `hq/dispatch`，不用手工贴。详见[自动派发和回收](#自动派发和回收) | `/hq --pack 3 --model antigravity --publish` |
-| `/hq --dispatch [--preflight\|--setup [--watch]\|--once\|--watch\|--dry-run\|--status\|--stop\|--resume] [选项]` | 在你本机运行：`--preflight` 只读预检授权/CLI/目录信任；`--setup --watch` 一条终端命令完成授权、交互式 CLI 信任引导并原地启动常驻；可配合 `--only`/`--max`/`--max-platform`/`--limit`/`--where`/`--allow-local`/`--max-local`/`--detach` 等。详见[自动派发和回收](#自动派发和回收) | `/hq --dispatch --preflight`<br>`/hq --dispatch --setup --watch --only antigravity`<br>`/hq --dispatch --watch --only antigravity --max 5 --limit 50 --allow-local` |
+| `/hq --dispatch [--preflight\|--setup [--watch]\|--once\|--watch\|--dry-run\|--status\|--stop\|--resume] [选项]` | 在你本机运行：`--preflight` 只读预检授权/CLI/目录信任；`--setup --watch` 一条终端命令完成授权、交互式 CLI 信任引导并原地启动常驻；可配合 `--only`/`--max`/`--max-platform`/`--limit`/`--where`/`--allow-local`/`--max-local`/`--detach` 等。详见[自动派发和回收](#自动派发和回收) | `/hq --dispatch --preflight`<br>`/hq --dispatch --setup --watch --only antigravity`<br>`/hq --dispatch --watch --only antigravity --max 5 --limit 50 --allow-local`<br>`/hq --dispatch --status` / `--stop` / `--resume` |
 | `/hq --watch [off]` / `/hq --sync [--status\|--watch]`（不带卡片） | 从协同分支收结果；`--status` 只读查看状态；`--watch` 启动短切片后台轮询（`--wake-on actionable --check-pending`，`/hq --watch off` 关闭） | `/hq --sync --status`<br>`/hq --watch` |
 | `/hq --sync` | 拉取外部会话的提交、零越界审计、审核合入并释锁，自动给出下一批包；直接粘贴 `【HQ 同步汇报卡片】` 也会自动触发 | `/hq --sync` 后粘贴同步卡片 |
 | `/hq --unlock <会话ID>` | 释放中止的外部会话的写锁，或撤销没开工的预留包；未完成任务回到就绪队列 | `/hq --unlock S2` |
@@ -695,6 +695,22 @@ python3 "$D/dispatch.py" --status
 python3 "$D/dispatch.py" --stop
 python3 "$D/dispatch.py" --resume
 ```
+
+在会话里直接调用（可直接复制，适合已初始化仓库或只读检查/启停）：
+
+```text
+/hq --dispatch --preflight                                                      # 只读预检（缺授权/信任时会输出唯一一条终端命令）
+/hq --dispatch --status                                                         # 查看本机派发器与协同分支状态
+/hq --dispatch --dry-run                                                        # 只读演练：看会派什么、用什么命令
+/hq --dispatch --once --only antigravity --detach                               # 派一轮且开工即断开
+/hq --dispatch --watch --only antigravity --max 5 --limit 50 --allow-local      # 常驻派发并自定义并发/上限/允许本机
+/hq --dispatch --watch --where local --allow-local --max-local 2                # 强制本批全部在本机执行
+/hq --dispatch --where local --allow-local --task <会话ID> --retry <会话ID>     # 云端失败后改到本机重试单个任务
+/hq --dispatch --stop                                                           # 立即停止继续派发并写协同分支暂停标记
+/hq --dispatch --resume                                                         # 解除本机停止与远程暂停标记
+```
+
+> 注：`--setup` 与首次 `--authorize` 强校验真实终端（TTY），需在终端运行（会话内先跑 `/hq --dispatch --preflight` 会直接打印那条终端命令）；长时间 `--watch` 也更推荐放在独立终端里，方便看实时日志和按 `Ctrl-C` 退出。
 
 - 任务的状态只从 GitHub 上读，不经过派发器：你的电脑断电断网，云端主会话照样知道云端任务做到哪、做完没有。状态里会写第几步、多久没消息，并标出疑似中断、疑似卡住、电脑可能离线、没有派发器来取，每种都写下一步怎么办。只提示，不自动重派。
 - 主会话能自己定时检查：Codex、Claude 云端主会话实测到点会自己醒。Antigravity 云端 `create_trigger` 实测没醒；2027-01-01 实测（样本 `n=1`）Antigravity 云端非 daemon 后台命令结束可自动唤醒，但存在约 10 分钟硬上限（精确 600s），故云端默认 `--timeout 8` 并在遇退出码 `-1`/空输出时补查状态且自适应缩片；本机形态 B 无 10 分钟上限，默认 `--timeout 15`（真实任务交付闭环与长休眠未实机运行）；否则回来发一句 `/hq --sync --status` 就能看到。
