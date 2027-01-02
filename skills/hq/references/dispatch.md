@@ -70,14 +70,35 @@ python3 <scripts>/dispatch.py --setup --watch [--allow-local] [--only <平台>]
   3. 全部就绪且带 `--watch` 时，原地直接进入常驻派发循环，无需退出后再敲第二条命令。
 - **安全红线**：**绝不由脚本代填 `yes`、静默修改 `~/.gemini/antigravity-cli/settings.json` 的 `trustedWorkspaces` / `~/.claude.json`，或代点信任确认框**。
 
-常驻也可以单独启动（已经初始化完时）：
+常驻也可以单独启动（已经初始化完时），常用场景：
 
 ```bash
+# 只读演练不认领不启动
 python3 <scripts>/dispatch.py --dry-run
-```
 
-```bash
+# 常驻只派 antigravity（已初始化时用；--setup --watch 也幂等）
 python3 <scripts>/dispatch.py --watch --only antigravity
+
+# 调高总并发、各平台并发与单进程累计启动上限（默认 --max 3、--limit 20）
+python3 <scripts>/dispatch.py --watch --only antigravity,claude --max 5 --max-platform antigravity=3,claude=2 --limit 50
+
+# 允许本机执行并限制本机并发（同时跑云端 + must_local 任务）
+python3 <scripts>/dispatch.py --watch --allow-local --max-local 2
+
+# 强制本批全部在本机执行
+python3 <scripts>/dispatch.py --watch --where local --allow-local --max-local 2
+
+# 只派一轮且开工即断开
+python3 <scripts>/dispatch.py --once --only antigravity --detach
+
+# 云端启动失败后改到本机重试单个任务
+python3 <scripts>/dispatch.py --where local --allow-local --task <会话ID> --retry <会话ID>
+
+# 只派指定批次 / 查看状态 / 紧急停止与恢复
+python3 <scripts>/dispatch.py --watch --pack <批次ID>
+python3 <scripts>/dispatch.py --status
+python3 <scripts>/dispatch.py --stop
+python3 <scripts>/dispatch.py --resume
 ```
 
 `--once`（默认）派一轮就退出；`--status`、`--stop`、`--resume` 看情况、停、恢复。筛选用 `--only`、`--pack`、`--task`，上限用 `--max`、`--max-platform`、`--max-local`、`--limit`；`--where` 让这次运行改用别的方式。全部参数见脚本开头的说明。
