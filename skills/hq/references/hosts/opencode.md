@@ -19,7 +19,7 @@
 | schedule_checkin | 文档未提供定时唤醒 | 依赖 `<subagent>` 通知；长时间无通知时主会话在下一回合用 `opencode session list` 检查 |
 | remote_workers | 不支持（OpenCode Console 不在本适配范围） | 只用本地子代理或 W |
 | local_machine | 不适用：OpenCode 在本地运行 | — |
-| concurrency_limit | 文档没有写并行子代理上限；按 `resources.sh` 的本地槽位控制。嵌套深度由 `experimental.subagent_depth` 控制（默认 1，不要调高） | — |
+| concurrency_limit | 文档没有写并行子代理上限；不设上限，`resources.sh` 只提醒。嵌套深度由 `experimental.subagent_depth` 控制（默认 1，不要调高） | — |
 
 ### 隔离（重要）
 

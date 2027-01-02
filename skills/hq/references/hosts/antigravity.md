@@ -28,7 +28,7 @@ nproc; free -g 2>/dev/null || true
 | 系统与环境标志 | `Linux` 容器；存在 `/opt/antigravity/bin` 或 `agy-plugin-proxy` | 用户本机（macOS / Linux / Windows） |
 | `agy` CLI（W 通道） | 无（`HAS_AGY_CLI=0`，W 不可用） | 有（或可设 `HQ_AGY_BIN`，W 可用） |
 | `invoke_subagent` 的 `Workspace` | `<subagent_workspace_modes>` 仅支持 `"inherit"`（必须手动 `git worktree add`） | 支持 `"inherit"`、`"branch"`、`"share"` |
-| 单会话子 Agent 上限与容器约束 | 典型 `2 vCPU / 7.8 GiB`、共享 Docker daemon、单会话上限 **20** | 受本机资源（`resources.sh`）约束 |
+| 单会话子 Agent 上限与容器约束 | 典型 `2 vCPU / 7.8 GiB`、共享 Docker daemon、单会话上限 **20** | 本机资源（`resources.sh`）只提醒、不约束 |
 | 本机能力缺口 | 有完整「本机专属线」（1Password、SSH、Stage 运维、真机/Xcode、浏览器登录） | 无（已在本机） |
 | 扩展并行通道 | **A（单容器 4–6 路）+ F（跨容器联邦并行）** | **A + W（按需）+ F（可选）** |
 
@@ -40,7 +40,7 @@ nproc; free -g 2>/dev/null || true
 | 子代理目录隔离 | A：`isolation="worktree"`；B：独立容器 | **手动 `git worktree add <repo 外路径>` + `Workspace="inherit"`** | `Workspace="branch"` / `"share"` 自动建 worktree |
 | W 通道（`cli-worker.sh`） | 可用（容器内有对应 CLI 时） | **不可用**（无 `agy` CLI） | 可用（`agy --new-project` + 自动清理） |
 | 直连用户电脑（C 通道） | 有（`_host` 挂载本机目录） | **无**（须走 `handoff_local_session` 本机专属线） | 不需要（已在本机） |
-| 单容器稳定并发 / 生命周期上限 | B 默认 ≤4（可调高），A 按 `resources.sh` | 纯代码/文档 **5–6 路**；重构建/Docker **4–5 路**；单会话上限 **20** | A 按 `resources.sh`；W 建议 ≤2（防 503） |
+| 单容器稳定并发 / 生命周期上限 | B 默认 ≤4（可调高），A 不设上限、`resources.sh` 只提醒 | 纯代码/文档 **5–6 路**；重构建/Docker **4–5 路**；单会话上限 **20** | A `resources.sh` 只提醒；W 建议 ≤2（防 503） |
 | 突破单容器物理上限的方式 | 派更多 B 云端容器 | **启用 F 通道（`/hq --fed` / `/hq --pack`）**：1 HQ + N 独立容器外部会话 | 叠加 W 通道或 F 通道 |
 | 子代理模型选择规约 | 按 T0–T4 显式传 haiku/sonnet/opus + effort | **A 通道默认 `Model: "inherit"`**（仅用户显式要求时切档） | **A 通道默认 `Model: "inherit"`**；W 通道按 `agy models` 显式映射 |
 
@@ -68,7 +68,7 @@ nproc; free -g 2>/dev/null || true
 | worker_usage | A（按形态区分）：`flags` 记 `billing:gemini`（默认未切档另记 `model:inherit`）。<br>• **形态 B（本地）**：从 `invoke_subagent` 返回的 `logAbsoluteUri`（或 `manage_subagents(Action="list")` 返回的 `transcript`）读 `transcript.jsonl`（`kill` 后仍保留），累加 `type == "PLANNER_RESPONSE"` 行的 `input_tokens + output_tokens`（`input_tokens` 已不含 `cache_read_tokens`）；`cost_usd` 填 `null`；拿不到再填 `null`。<br>• **形态 A（远程云端 devbox）**：容器内 `brain/<subagentId>/.system_generated/` 不落盘子代理 `logs/transcript.jsonl`，无法读取子代理 token，`tokens` 与 `cost_usd` 均填 `null`（不要估算）。<br>W（仅形态 B 本地）：`cli-worker.sh usage --id <id>`。剩余配额本地可用 `agy usage` 看。 | 填 null |
 | schedule_checkin | `schedule(DurationSeconds=N, Prompt="HQ 巡检：读取 .hq/LEDGER.md，检查 RUNNING 任务", TimerCondition="any")`：有消息到达提前取消；不要用 shell 的 sleep 计时。取消用 `manage_task`。 | A 有完成消息，一般不需要 |
 | remote_workers | **不用 B 通道**（Antigravity 会话里没有独立容器派生工具）。从用户本机启动云端会话用 `agy --remote-agent`，由 `dispatch.py` 接入，见本文“从本机派到 Antigravity 云端”。需要突破单容器上限时一律走 **F 通道（联邦外部会话，`../federated-sessions.md`）**。 | 只用单容器 A（或本地 W） |
-| concurrency_limit | **形态 A（远程云端容器，按 `resources.sh` cgroup 读数 / `nproc` 与 `free -g` 自适应；典型 `2 vCPU / 7.8 GiB`）**：<br>• 纯代码 / 文档 / 静态检查 / 轻构建：**5–6 路**稳定并行；<br>• 含 Next.js / Playwright / PG+Redis+ClickHouse 容器的重型任务：**4–5 路**最稳；<br>• **三条保护铁律**：① Docker 集成测试必须经 `flock`（如 `flock /tmp/hq-docker-it.lock <命令>`）串行容器防 OOM；② **严禁 `docker volume prune`**（同容器共享 Docker daemon，会误删其他并行任务数据卷）；③ 单会话子 Agent 生命周期上限 **20**，必须为**独立只读安全/质量审查员**预留槽位，接近上限前执行 `/hq --handoff` 换新 HQ 接班。<br>**形态 B（本地）**：按 `resources.sh`；W 通道并发 ≤2（服务端忙报 503 时降并发并计 `throttle_events`）。 | 降并发排队，不降档 |
+| concurrency_limit | **形态 A（远程云端容器，按 `resources.sh` cgroup 读数 / `nproc` 与 `free -g` 自适应；典型 `2 vCPU / 7.8 GiB`）**：<br>• 纯代码 / 文档 / 静态检查 / 轻构建：**5–6 路**稳定并行；<br>• 含 Next.js / Playwright / PG+Redis+ClickHouse 容器的重型任务：**4–5 路**最稳；<br>• **三条保护铁律**：① Docker 集成测试必须经 `flock`（如 `flock /tmp/hq-docker-it.lock <命令>`）串行容器防 OOM；② **严禁 `docker volume prune`**（同容器共享 Docker daemon，会误删其他并行任务数据卷）；③ 单会话子 Agent 生命周期上限 **20**，必须为**独立只读安全/质量审查员**预留槽位，接近上限前执行 `/hq --handoff` 换新 HQ 接班。<br>**形态 B（本地）**：`resources.sh` 只提醒；W 通道并发 ≤2（服务端忙报 503 时降并发并计 `throttle_events`）。 | 降并发排队，不降档 |
 
 **不用 `swarm` 工具**：它是预览功能，按工具说明只在用户输入 `/swarm` 或已有 swarm 时才能用，所有成员共享公开留言板且配额消耗大；hq 的编排用 `invoke_subagent` + 联邦 F 通道即可。用户自己开了 swarm 时，hq 不接管它。
 
@@ -181,7 +181,7 @@ A 通道实测（2026-12-09，桌面端 `transcript.jsonl`）各枚举值对应�
 | read-only | `--mode plan`：只在 `~/.gemini/antigravity-cli/brain/` 下写计划，工作区不变，命令被自动拒绝，退出码 0；结论在 `out.jsonl` 最后一行 `result.response` 里 |
 | workspace-write（默认） | `--sandbox`：能写工作区文件；命令在沙箱里跑，**不能写 `.git`**（`index.lock: Operation not permitted`）、**不联网**（`curl` 退出码 6/7）；需要提权的命令在无界面模式下被自动拒绝。worker 提交不了，由 cli-worker 在 CLI 退出码为 0 时在沙箱外代提交到 `hq/<id>` |
 | danger-full-access | `--dangerously-skip-permissions`，必须同时给 `--allow-dangerous`（已实机核实：可无提示写文件并自行执行 `git commit`） |
-| 隔离 | 独立 git worktree（分支 `hq/<id>`）+ `--new-project` 项目隔离；和其他 W worker 一样占本地资源，派发前过 `resources.sh` |
+| 隔离 | 独立 git worktree（分支 `hq/<id>`）+ `--new-project` 项目隔离；和其他 W worker 一样占本地资源，派发前跑 `resources.sh`（只提醒） |
 | 回报 | 没有回信通道，结果写在交付格式里，主会话用 `cli-worker.sh status/usage` 读取 |
 | 用量 | `result.usage`：`input_tokens` 不含 `cache_read_tokens`，`output_tokens` 已含 `thinking_tokens`，tokens = input + output；不给费用（`cost_usd` 为 null），按 Google 账号配额计，可用 `agy usage` 看剩余额度。被中断（`status: "ERROR"` 且用量为 0）时忽略 0 值，退回已完成步骤的 `step_update.usage` 或 `null` |
 | 记录 | `--label antigravity`；task 记录 `assist: antigravity`，model 写 `antigravity:<模型名>` |

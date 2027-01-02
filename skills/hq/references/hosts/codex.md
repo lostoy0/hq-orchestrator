@@ -21,7 +21,7 @@
 | schedule_checkin | **云端会话**：`automations_create` 能定时叫醒当前会话（2026-12-25 实测，10 分钟和约 60 分钟各一次都醒，见 `../dispatch.md` 第 5 节）。**本机会话**：没有定时唤醒，后台命令结束也不会叫醒会话（2026-12-25 实测，本机 0.180.0）。用 `/hq --pack … --publish` 派出去的任务，派发器会来叫醒主会话，见 `../dispatch.md` 第 5 节 | 主会话在等待期间运行 `cli-worker.sh wait --timeout <巡检间隔分钟>`：有 worker 结束就处理，超时就核对进度与资源后接着等；也可定期 `list` |
 | remote_workers | `codex exec --cloud --json -m <模型> --effort <深度>`，要 codex 0.180.0 或更新，见第 9 节。通常经 `dispatch.py` 用（`../dispatch.md`） | 用 W 通道在本机跑，或主会话串行 |
 | local_machine | 不适用：Codex CLI 本来就在本地运行 | — |
-| concurrency_limit | `agents.max_concurrent_threads_per_session`（旧名 `agents.max_threads`）；不设置时实测最多同时 3 个子代理（不含宿主），第 4 个 `spawn_agent` 返回 `agent thread limit reached`，等一个结束再派。并发数取它与 `resources.sh` 算出的槽位的较小值 | 无法读取配置时按 resources.sh 槽位 |
+| concurrency_limit | `agents.max_concurrent_threads_per_session`（旧名 `agents.max_threads`）；不设置时实测最多同时 3 个子代理（不含宿主），第 4 个 `spawn_agent` 返回 `agent thread limit reached`，等一个结束再派。并发数按它；`resources.sh` 只提醒 | 无法读取配置时不设上限，`resources.sh` 只提醒 |
 
 ## 3. 档位映射
 

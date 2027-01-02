@@ -21,7 +21,7 @@
 | schedule_checkin | B 场景：`send_later(delay_minutes=N, message="HQ 巡检：读取 .hq/LEDGER.md，检查 RUNNING 任务")`；回报到达或任务全部完成后 `delete_trigger` 取消未触发的提醒 | A 自动通知，不需要；本地 CLI 无定时能力时在每次主会话回合检查 |
 | remote_workers | 云端会话：B（`mcp__claude-code-remote__*`），默认继承主会话云环境；需要其他网络或密钥时用 `list_environments` 查 `environment_id` 再传入。本地 CLI：D（`claude --cloud`，见本文“从本机派到 Claude 云端”） | 只用 A 或 W |
 | local_machine | 主会话在本地：直接执行。主会话在云端：C，`list_computer_folders`（只选 `online:true`）→ `request_computer_folder(environment_id, computer_name, folder)`（用户批准）→ 之后 Bash/Read/Edit 等工具带 `_host:"<电脑名>"`；一次只能连一台电脑的一个文件夹 | 连不上就生成本地会话交接提示词（§6），任务标 BLOCKED，其余照常 |
-| concurrency_limit | B：默认远程并发 ≤4（预算项）。A、C、W：按 `resources.sh` 的本地槽位 | 串行 |
+| concurrency_limit | B：默认远程并发 ≤4（预算项）。A、C、W：不设资源上限，`resources.sh` 只提醒 | 串行 |
 
 ## 3 档位映射
 
@@ -95,7 +95,7 @@
 
 ### 通道细节
 
-- **A**：子代理和主会话同机，派发前必须过 `resources.sh`。worktree 需要 git 仓库，否则写操作只能串行。派 worktree 任务前确认 `.claude/worktrees/` 已被忽略（`git check-ignore -q .claude/worktrees/x`），没有就写进 `.git/info/exclude`。检查点：子代理没有回信通道，提前返回。**合入按交付报告里 BRANCH 写的分支**：子代理可能在 worktree 里自建分支（如 `hq/<id>`），宿主返回的 `worktree-agent-*` 分支可能还停在基线；删 worktree 前先确认要合的提交已合入（`git merge-base --is-ancestor <sha> HEAD`）。
+- **A**：子代理和主会话同机，派发前跑 `resources.sh`（资源紧张只提醒）。worktree 需要 git 仓库，否则写操作只能串行。派 worktree 任务前确认 `.claude/worktrees/` 已被忽略（`git check-ignore -q .claude/worktrees/x`），没有就写进 `.git/info/exclude`。检查点：子代理没有回信通道，提前返回。**合入按交付报告里 BRANCH 写的分支**：子代理可能在 worktree 里自建分支（如 `hq/<id>`），宿主返回的 `worktree-agent-*` 分支可能还停在基线；删 worktree 前先确认要合的提交已合入（`git merge-base --is-ancestor <sha> HEAD`）。
 - **B**：子会话只能看到已推送的代码；基线没推送就推到 `hq/base` 等 `hq/*` 分支。说明里写上主会话 session_id。
 - **C**：资源检测也要在那台电脑上跑：`Bash(_host=..., command="bash <路径>/resources.sh 1500 1")`，脚本需先拷过去或内联。子代理用不了 `_host` 时由主会话亲自执行这些本地步骤；能用的，派给 A 子代理的说明里要写明“本地步骤的工具调用带 `_host=<电脑>`”，否则子代理会在云端容器里执行。
 - **D**：主会话难以自动监控；需要强监控时建议把整个编排放到云端会话做（B + C）。

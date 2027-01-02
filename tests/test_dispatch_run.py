@@ -375,9 +375,7 @@ class Lifecycle(RunBase):
         self.write(self.tmp, "bin/codex", "#!/bin/sh\ncat >/dev/null\necho 'n = 1' > src/m1/local.py\necho '{}'\n")
         os.chmod(os.path.join(bin_, "codex"), 0o755)
         env = {"PATH": bin_ + os.pathsep + os.environ["PATH"], "HQ_FAKE_MEM_AVAIL_MB": "100", "HQ_FAKE_MEM_TOTAL_MB": "16000", "HQ_FAKE_LOAD1": "0"}
-        self.assertIn("资源不够", self.run_d("--once", "--allow-local", env=env))
-        env.update(HQ_FAKE_MEM_AVAIL_MB="12000", HQ_FAKE_MEM_PRESSURE="1", HQ_FAKE_DISK_FREE_MB="90000")
-        self.run_d("--once", "--allow-local", env=env)
+        self.assertIn("本机资源紧张", self.run_d("--once", "--allow-local", env=env))
         self.assertEqual(self.states(), {"p1-s1": ("delivered", "")})
         r = self.coord("sync")["review"][0]
         self.assertEqual((r["gate"]["ok"], r["gate"]["files"]), (True, ["src/m1/local.py"]))
