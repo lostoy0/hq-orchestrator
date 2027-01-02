@@ -34,7 +34,7 @@
   - `finish()` 检测到审核记录 JSON 含 `"triage": "defer"` 且 `followups` 为空时输出提醒，避免 6e 待修追踪失真。
 - **原因/假设**：`batch50..51` 有 16 条任务漏填 `effort` 导致关键字段覆盖率跌至 `46.7%`；`batch49..51` 有 9 个任务 / 25 条 `defer` 漏写 `followups` 致 6e 失真。改为即时警告与 lint 检查后可恢复 `effort` 与 6e 完整性。
 - **验收指标**：后续 ≥ 3 个 run 中 `coverage.fields.effort.rate == 1.0`，含 `defer` 意见任务的 `followups` 覆盖 100%（后一项人工核对）。
-- **验收判定**：`coverage.fields.effort.rate == 1 n>=10 since=0.37.2`
+- **验收判定**：`coverage.fields.effort.rate == 1 n>=10 since=0.38.0`
 - **验证方式**：指标（脚本行为已由 `tests/test_retro_20270102.py` 覆盖并实跑通过）
 - **状态**：待验证
 - **复盘报告**：`.hq/retro/2027-01-02.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
@@ -46,7 +46,7 @@
   - `metrics.py` 的 `efficiency()` 在 `speedup > speedup_ceiling × 1.1` 时标记 `critical_path_anomaly: true`（汇总于 `overview.critical_path_anomalies`，不排除出 `actual/est`），效率表备注与第 7 节信号报“关键路径口径异常”。
 - **原因/假设**：`batch45/48` 将 `sum(est_min)` 误填 `critical_path_min`，`batch46/47` 亦远大于墙钟，`batch49..51` 直接抄 `wall_min`（最近 10 个 run 中 5 个 `speedup > ceiling`）。自动回填与异常告警可恢复效率表可信度。
 - **验收指标**：后续 ≥ 3 个 run 中 `speedup > speedup_ceiling * 1.1` 的异常 run 数为 `0`。
-- **验收判定**：`overview.critical_path_anomalies <= 0 n>=3 since=0.37.2`
+- **验收判定**：`overview.critical_path_anomalies <= 0 n>=3 since=0.38.0`
 - **验证方式**：指标（脚本行为已由 `tests/test_retro_20270102.py` 覆盖并实跑通过）
 - **状态**：待验证
 - **复盘报告**：`.hq/retro/2027-01-02.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
@@ -277,7 +277,7 @@
 - **验收指标**：发布后连续 ≥ 3 个 run：所有 `independent: true` 都能追溯到 `reviewer`；审核任务自带 `independent_review.ran=true` 的为 0。
 - **验收判定**：不适用：报告里没有 `reviewer` 覆盖率，要人工核对记录。
 - **验证方式**：指标（脚本行为已由 `tests/test_retro_20261231b.py` 覆盖并实跑通过）
-- **状态**：待验证
+- **状态**：已验证（2027-01-02 维护者裁决：人工核对“达到”——batch48..51 连续 4 run 15/15 带合法 reviewer、审核任务自带 independent_review=0、6d 纯净排除 review；表面返工率 65%→87% p=0.15 系 100% risk: high 首创任务混杂，同口径 87.5%→86.7% 无退化）
 - **复盘报告**：`.hq/retro/2026-12-31.md`（在执行复盘的项目 Vaultia 里，不在本仓库）
 - **复盘记录**：2027-01-02 人工判定：`batch48..51` 15/15 带合法 `reviewer`、审核任务自带 `independent_review=0`、6d 纯净排除 `review`（返工率 `65%→87% p=0.15` 已核查系 100% `risk: high` 首创任务混杂，同口径为 `7/8=87.5%` vs `13/15=86.7%`）
 
@@ -690,7 +690,7 @@
 - **验收指标**：score 覆盖率 ≥ 80%。
 - **验收判定**：`coverage.fields.score.rate >= 0.8 n>=10 since=0.27.1`
 - **验证方式**：指标
-- **状态**：已撤回（2026-12-27 复盘：触发 quality_guard 35%→95% p=0.00，仅撤回效果声明、保留代码与字段；自身 score 覆盖已 100%，差异同“逐任务收尾”一条受混杂影响）
+- **状态**：已验证（2027-01-02 维护者裁决：x-miniapp 2026-12-26 与 x-argus 2026-12-27 自身 score 覆盖率均达 100% ≥ 80%；原 2026-12-27 撤回系旧版 quality_guard 混入审核行与单条归因所致，纯告警不拦截规则不会抬高返工率）
 - **复盘报告**：`.hq/retro/2026-12-24.md`
 - **复盘记录**：2026-12-27 待人工核对：护栏改为同口径、不再逐条归因后重跑，本条由“未达到”变为“待人工核对”（返工率 56% → 93%，同一段有 10 条改动）；自身指标达标，撤回依据只剩整段返工率，建议下次复盘改回“待验证”再判
 
@@ -904,6 +904,7 @@
 - **状态**：已验证（2026-12-27 复盘：人工核对“达到”，4 项机器表达式全达标，`high.escaped_major/n` 最坏 `1/110=0.0091≤0.25`，剔除 0.27.0 补录 run 后 `0/89=0.0`；`code.escaped_major=0 (n=17)`）
 - **复盘报告**：`.hq/retro/2026-12-17.md`（在执行复盘的项目 x-miniapp 里，不在本仓库）
 - **复盘记录**：2026-12-24 待人工核对：high 级漏网 major 为 0，但样本（n=54 至 65）里 0.27.0 的部分是补录，独立性不足，下次用当场记录的数据再核对
+- **复盘记录**：2027-01-02 维护者裁决：维持“已验证”——2026-12-27 大样本（n=89/17）四项表达式与人工条件全达标；2026-12-26 x-miniapp 小样本撤回建议不反转状态，高危三态漏网已由 v0.38.0 R2 三态核验补强
 
 ### 审核与返工记录口径：原地修复 major 计 `rework` 与 `attempts+1`，批量后审须补写覆盖行
 - **改动**（`skills/hq/references/metrics-schema.md` task 表格 `attempts`、`review_outcome`、`independent_review` 三行；`skills/hq/SKILL.md` 第 9 步）：
