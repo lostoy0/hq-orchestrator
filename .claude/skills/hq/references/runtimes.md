@@ -41,7 +41,7 @@
 ## 通道（通用规则）
 
 ### A：进程内子代理
-- 和主会话同一台机器，构建和测试会争用 CPU 和内存，派发前必须过一遍 `resources.sh`。
+- 和主会话同一台机器，构建和测试会争用 CPU 和内存，派发前跑一遍 `resources.sh`，资源紧张只提醒、不拦截。
 - 改代码的任务必须用 worktree 隔离；不是 git 仓库时写操作只能串行。worktree 临时目录要先确认被 git 忽略。
 - 通常没有回信通道：遇到检查点就提前返回，主会话处理后再派新的接着做。
 
@@ -95,7 +95,7 @@
   - **授权记录按项目保存**在主仓库自己的 git 配置里：`git config --local hq-unsandboxed.<cli>.<档位>`，值是“授权时间 实际权限”。它不随仓库提交，同一仓库的所有 worktree 共用，不同项目互不继承，全局 git 配置里的同名项不算；后端的实际权限比记录里的更宽时要重新授权。查看：`git config --local --get-regexp '^hq-unsandboxed\.'`；撤销：`cli-worker.sh revoke-unsandboxed --cli <cli> [--sandbox <档位>]`。
   - `start` 的输出和 `status` 都带 `sandbox`（`requested`、`actual`、`enforced`、`authorized_at`）。实际权限是 `danger-full-access` 的 worker（含用户明确要的 `danger-full-access`）启动前给主工作区拍快照，结束后 `status` 的 `main_workspace` 报告运行期间主工作区有没有变：按内容比较，本来就脏的文件被再改一次也看得出来（`git status` 的文本前后一样）。`changed: true` 时逐个核对 `paths`，也可能是主会话或别的会话自己改的。
 - **何时用**：宿主没有合适的子代理能力；需要真正的进程隔离；用户在 PLAYBOOK 授权区开启了跨厂商 worker（`worker_clis`，如 `[codex, claude, opencode, cursor, dsh, antigravity, kimi]`，默认关闭）。**宿主自己的 CLI 不算跨厂商**（如 Cursor 宿主用 `--cli cursor`、OpenCode 宿主用 `--cli opencode`、dsh 宿主用 `--cli dsh`、Antigravity 宿主用 `--cli antigravity`），不需要 `worker_clis` 授权。
-- 占本地资源，派发前过 `resources.sh`，按 A 的规则计槽位。
+- 占本地资源，派发前跑 `resources.sh`，资源紧张只提醒。
 - 没有回信通道：说明里不写宿主专有回报方式，结果写在交付格式里，主会话用 `status` / `usage` 读取。
 - 用到非宿主自带的模型时，task 记录的 model 写成 `<cli>:<模型名>`。
 - **辅助执行者**（`calibration.md` 规则 10）也走 W：`--label <profile>` 让 `status`/`usage` 带上 profile 名；`--env-file` 只给这个 worker 的 CLI 进程注入接口地址和密钥（文件必须 chmod 600，否则退出码 2；值不写进 `cmd`、`notes` 和输出，也不进 cli-worker 自己的环境和代提交）。env 文件按数据逐行解析 `KEY=VALUE`，不是脚本：不执行命令，值里的 `$` 和反引号按字面传递（`notes` 会提醒），可带 `export` 前缀，值两端成对的引号去一层，`#` 只在行首算注释；有不是 `KEY=VALUE` 的行时 `start` 以退出码 2 拒绝并报行号。

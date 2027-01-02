@@ -24,7 +24,7 @@
 | schedule_checkin | 不支持 | 等待期间运行 `cli-worker.sh wait --timeout <巡检间隔分钟>`：有 worker 结束就处理，超时就核对进度与资源后接着等；也可定期 `list` |
 | remote_workers | 不支持 | — |
 | local_machine | 不适用：这些工具在本地运行 | — |
-| concurrency_limit | 只用 `resources.sh` 算出的本地槽位 | — |
+| concurrency_limit | 不设资源上限，`resources.sh` 只提醒 | — |
 
 ## 3. 档位映射
 

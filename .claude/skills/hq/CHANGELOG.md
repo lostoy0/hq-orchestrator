@@ -26,6 +26,22 @@
 
 ---
 
+## v0.38.1（2027-01-02）
+
+### 本机资源紧张只提醒，不再拦截派发或停掉任务
+- **改动**（`skills/hq/scripts/dispatch.py` 的 `local_gap`、新增 `local_warning`；`skills/hq/scripts/resources.sh` 头注释；`skills/hq/SKILL.md` 第 5 步、第 4 步分片一条和规则 8；`references/runtimes.md`、`references/dispatch.md`、`references/hosts/{claude-code,codex,dsh,opencode,generic,antigravity}.md`）：
+  - `dispatch.py`：本机任务不再因 `resources.sh` 的 `new_local_slots` 为 0 而等待；资源紧张时照常启动，并输出“本机资源紧张”提醒（预演输出也带）。仍保留授权（`--allow-local`）和 `--max-local` 两个限制。
+  - `SKILL.md` 第 5 步：本地槽位改为“本地资源”，`YELLOW`/`RED`/`UNKNOWN` 照常派发，只在计划通知、台账“资源基线”和汇报里提醒；不再因资源停派、排队或 stop_worker 停掉已启动的任务。宿主并发上限、远程并发、预算、`--limit` 不变。`SKILL.md` 行数减少，没有变长。
+  - 各宿主文档和 `runtimes.md`：并发上限不再取 `resources.sh` 槽位的较小值，改为只提醒。
+- **原因/假设**：用户要求（2027-01-02）资源检测只给警告，不限制任务执行。预期：资源紧张时任务照常启动，警告仍可见；用户自己决定是否减并发。
+- **验收指标**：资源紧张时 `dispatch.py` 照常启动本机任务并输出“本机资源紧张”提醒；`SKILL.md` 第 5 步不再要求按 `resources.sh` 停派、排队或停任务。
+- **验收判定**：不适用：是否拦截由回归测试覆盖，不在运行记录字段内。
+- **验证方式**：回归（`tests/test_dispatch_run.py`、`tests/test_dispatch_where.py`、`tests/test_resource_advisory.py` 改前失败，改后通过）
+- **状态**：待验证
+- **复盘报告**：无（人工改动，来自用户要求）
+
+---
+
 ## v0.38.0（2027-01-02）
 
 ### 非 inherit 模型缺 effort 警告与 lint 检查，审核 defer 漏写 followups 提醒

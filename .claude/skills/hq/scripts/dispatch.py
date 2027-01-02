@@ -19,7 +19,7 @@
   local  在本机跑。标明必须本地的任务不管写的是什么，都在本机跑
   --where auto|local          这次运行改用这个方式（必须本地的任务除外）。云端没启动成、想改到本机时：
                               --where local --allow-local --task <会话ID> --retry <会话ID>
-  --allow-local               这次运行允许在本机执行（走 cli-worker.sh，受 resources.sh 限制）。没有这个权限，本机的任务只报告、不跑
+  --allow-local               这次运行允许在本机执行（走 cli-worker.sh；resources.sh 只提醒资源紧张，不拦截）。没有这个权限，本机的任务只报告、不跑
   --max-local N               本机同时最多跑几个（默认 PLAYBOOK federated.dispatch_max_local，再默认 2）
 
 筛选和上限：
@@ -723,8 +723,12 @@ class Dispatcher:
         n = sum(1 for j in self.active.values() if j["channel"] == "local")
         if n >= self.max_local:
             return "本机已在跑 %d 个，到了 --max-local，先等着" % n
+        return None
+
+    def local_warning(self):
+        """Resource pressure on this machine, as a reminder only: it never holds a task back."""
         n, why = self.local_slots()
-        return None if n >= 1 else "本机资源不够，先等着：%s" % why
+        return None if n >= 1 else "本机资源紧张（%s），照常启动，只提醒" % (why or "没有空余槽位")
 
     # ---------- claiming ----------
     def claim(self, v, channel):
@@ -1309,6 +1313,9 @@ class Dispatcher:
                     self.waiting = self.waiting or self.home.local_ok(self.a.allow_local)
                     self.note_once("slot:" + v["id"], "%s %s" % (v["id"], why))
                     continue
+                warn = self.local_warning()
+                if warn:
+                    self.note_once("res:" + v["id"], "%s %s" % (v["id"], warn))
             elif gap:
                 self.waiting = self.waiting or self.blocked.get(plat, (None,))[0] is not None
                 if plat not in self.blocked and v["id"] not in self.gaps:      # 探测就没过；启动后才发现的，当时已经报告过
@@ -1765,9 +1772,10 @@ class Dispatcher:
             full = self.room(views, v["platform"])
             if channel == "local":
                 why = self.local_gap(v)
-                print("- %s：%s在本机用 cli-worker.sh 执行%s" % (
+                warn = self.local_warning() if not why else None
+                print("- %s：%s在本机用 cli-worker.sh 执行%s%s" % (
                     head, "必须本地（%s），" % v["must_local"] if v["must_local"] else "",
-                    "。现在不行：" + why if why else ""))
+                    "。现在不行：" + why if why else "", "。注意：" + warn if warn else ""))
             elif gap:
                 print("- %s：%s，%s" % (head, gap[0], gap[1]))
             elif full:

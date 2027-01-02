@@ -19,7 +19,7 @@
 | schedule_checkin | dsh 的 Schedule（宿主级持久定时任务，时间类型 after、at、every、daily、weekly、cron、rrule；目标可复用已有 Session、新建 Session 或每次投递）。用“after/every + 复用当前 Session”做兜底巡检。面向模型的具体工具名：待核实 | 主会话在等待期间定期 `list_agents` |
 | remote_workers | 无云端子会话。外部后端（ACP、Codex、Claude Code）**不支持选择模型**（挂载会失败），只能做跨厂商的一次性任务，且需 PLAYBOOK `worker_clis` 授权 | 只用本地 `subagent` |
 | local_machine | 不适用：dsh 本来就在本地运行 | — |
-| concurrency_limit | 每棵子代理树同时在线的子代理上限是 `maxActiveSubagents`（默认 8，超了报 `ACTIVATION_LIMIT_REACHED`，不排队）；嵌套深度是 `subagent` 设置的 `maxDepth`（默认 1，只允许直接子代理），在桌面端“插件 → 子智能体”页面改（0.2.2-rc.5 随包文档，2026-12-04）。并发数取它与 `resources.sh` 算出的槽位的**较小值** | 读不到容量时按 resources.sh 槽位 |
+| concurrency_limit | 每棵子代理树同时在线的子代理上限是 `maxActiveSubagents`（默认 8，超了报 `ACTIVATION_LIMIT_REACHED`，不排队）；嵌套深度是 `subagent` 设置的 `maxDepth`（默认 1，只允许直接子代理），在桌面端“插件 → 子智能体”页面改（0.2.2-rc.5 随包文档，2026-12-04）。并发数按它；`resources.sh` 只提醒 | 读不到容量时不设上限，`resources.sh` 只提醒 |
 
 ## 3. 档位映射 T0–T4 →（模型, 思考深度）
 

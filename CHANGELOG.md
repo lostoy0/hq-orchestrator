@@ -26,7 +26,7 @@
 
 ---
 
-## 未发布
+## v0.38.1（2027-01-02）
 
 ### 本机资源紧张只提醒，不再拦截派发或停掉任务
 - **改动**（`skills/hq/scripts/dispatch.py` 的 `local_gap`、新增 `local_warning`；`skills/hq/scripts/resources.sh` 头注释；`skills/hq/SKILL.md` 第 5 步、第 4 步分片一条和规则 8；`references/runtimes.md`、`references/dispatch.md`、`references/hosts/{claude-code,codex,dsh,opencode,generic,antigravity}.md`）：
